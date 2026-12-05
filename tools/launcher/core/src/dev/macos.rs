@@ -373,6 +373,13 @@ pub fn run(exe: &Path, args: &[OsString]) -> Result<i32> {
         quiet(cmd(&["shutdown".as_ref()]))?;
     }
     link_roots(Path::new("/"), &lower, &prefix)?;
+    // a run that ended without its shutdown (a cancelled build) leaves darlingserver's socket: the next server's bind
+    // fails ("Address already in use") and no container starts. Under the lock nothing else uses the prefix: a socket
+    // no server answers on goes
+    let sock = prefix.join(".darlingserver.sock");
+    if sock.exists() && std::os::unix::net::UnixStream::connect(&sock).is_err() {
+        std::fs::remove_file(&sock)?;
+    }
     let guest = Path::new("/Volumes/SystemRoot").join(exe.strip_prefix("/").unwrap_or(exe));
     let st = cmd(&["shell".as_ref(), guest.as_os_str()]).args(args).status().context("running Darling");
     // the container stays up after its last process (and keeps the build's output open): stop it
