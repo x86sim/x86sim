@@ -312,10 +312,14 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 }
 
 /// Copy + rename (running processes keep their mapping), with the source's mtime (the age check compares build times)
-fn install(bytes: &[u8], when: Option<std::time::SystemTime>, dst: &Path) -> Result<()> {
+fn install(bytes: &[u8], when: Option<std::time::SystemTime>, mode: Option<std::fs::Permissions>, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst.parent().unwrap_or(Path::new("/")))?;
     let tmp = PathBuf::from(format!("{}.heal.{}", dst.display(), std::process::id()));
     std::fs::write(&tmp, bytes)?;
+    // the build output's mode: a new file is 0644, and darlingserver without its execute bit starts no container
+    if let Some(m) = mode {
+        std::fs::set_permissions(&tmp, m)?;
+    }
     if let Some(t) = when {
         std::fs::File::options().write(true).open(&tmp)?.set_modified(t)?;
     }
@@ -367,7 +371,7 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
                 kern_new = Some(new);
             }
             if new {
-                if let Err(e) = install(&bytes, mtime(&built), &inst) {
+                if let Err(e) = install(&bytes, mtime(&built), std::fs::metadata(&built).ok().map(|m| m.permissions()), &inst) {
                     warn!("prefix heal: {}: {e:#}", inst.display());
                 }
             } else {
@@ -380,7 +384,7 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
         }
         if let Ok(i) = std::fs::read(&inst) {
             if std::fs::read(&p).ok().as_deref() != Some(&i[..]) {
-                let _ = install(&i, mtime(&inst), &p);
+                let _ = install(&i, mtime(&inst), std::fs::metadata(&inst).ok().map(|m| m.permissions()), &p);
             }
         }
     }
@@ -442,5 +446,19 @@ mod tests {
         b[40..44].copy_from_slice(&1u32.to_le_bytes());
         let t = sim_platform(b).unwrap();
         assert_eq!(&t[40..52], &[7, 0, 0, 0, 0, 0, 14, 0, 0, 0, 14, 0]);
+    }
+}
+
+#[cfg(test)]
+mod heal_mode_tests {
+    #[test]
+    fn install_keeps_the_build_outputs_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("x86sim-heal-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dst = d.join("bin/darlingserver");
+        super::install(b"\x7fELF", None, Some(std::fs::Permissions::from_mode(0o755)), &dst).unwrap();
+        assert_eq!(std::fs::metadata(&dst).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
