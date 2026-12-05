@@ -10,6 +10,11 @@
 //! - sweetpad's SweetPadPackages manifest (the Xcode project's package references) has each requirement's version as
 //!   the project wrote it; Xcode takes "1.2" for 1.2.0, PackageDescription refuses it: padded to three components.
 //!
+//! - Manifests and package plugins are code for the machine SwiftPM runs on (SwiftPM compiles plugins with this
+//!   compiler too): an SDKROOT naming a Darwin SDK is dropped. On a Mac a script phase's `swift package plugin` takes
+//!   the macOS SDK it pins (WordPress's SwiftLint: SDKROOT=$(xcrun --sdk macosx --show-sdk-path)) or the build's own;
+//!   here that SDK's headers would stand in for Glibc's.
+//!
 //! SwiftPM hands the compiler the manifest through a VFS overlay (the manifest's path mapped to its temp copy): that
 //! copy is rewritten, so diagnostics keep the manifest's own path.
 use crate::dev::tools::strings;
@@ -73,6 +78,11 @@ pub fn padded_versions(src: &str) -> String {
         .join("\n")
 }
 
+/// Whether DIR is an Apple platform SDK (its SDKSettings)
+fn darwin_sdk(dir: &Path) -> bool {
+    dir.join("SDKSettings.json").is_file() || dir.join("SDKSettings.plist").is_file()
+}
+
 pub fn main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     let Some(swiftc) = real_swiftc() else {
@@ -96,7 +106,11 @@ pub fn main(argv: Vec<OsString>) -> Result<i32> {
             }
         }
     }
-    let e = Command::new(&swiftc).args(&args).exec();
+    let mut cmd = Command::new(&swiftc);
+    if crate::dev::var("SDKROOT").is_some_and(|s| darwin_sdk(Path::new(&s))) {
+        cmd.env_remove("SDKROOT");
+    }
+    let e = cmd.args(&args).exec();
     anyhow::bail!("{}: {e}", swiftc.display())
 }
 
@@ -112,6 +126,16 @@ mod tests {
         let want = "import PackageDescription\n#if true\nimport Glibc\n#elseif false\nimport Glibc\n#endif\n\
                     #if false\nlet t = 1\n#elseif true || false\nlet t = 2\n#endif\n#if !true && true\n#endif\nlet s = \"os(Linux)\"";
         assert_eq!(as_macos(src, &has), want);
+    }
+
+    #[test]
+    fn darwin_sdks_known_by_their_settings() {
+        let d = std::env::temp_dir().join(format!("x86sim-sdkroot-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("MacOSX.sdk")).unwrap();
+        std::fs::write(d.join("MacOSX.sdk/SDKSettings.json"), "{}").unwrap();
+        assert!(darwin_sdk(&d.join("MacOSX.sdk")));
+        assert!(!darwin_sdk(&d));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -81,7 +81,6 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "swbuild-events", places: &[Place::Shims("swiftbuild")], run: xb::helpers::swbuild_events_main },
     Tool { name: "manifest-swiftc", places: &[Place::Shims("swiftbuild")], run: xb::manifest::main },
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
-    Tool { name: "swift@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::swift_main },
     Tool { name: "ld@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::ld_main },
     Tool { name: "codesign@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::codesign_lines },
     Tool { name: "strip@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::strip_lines },

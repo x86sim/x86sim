@@ -29,9 +29,8 @@ pub fn swbuild_events() -> Result<PathBuf> {
     shim("swiftbuild", "swbuild-events")
 }
 
-/// the dir with the stand-in's ld and swift, first on Swift Build's PATH
+/// the dir with the stand-in's ld, first on Swift Build's PATH
 pub fn ld_dir() -> Result<PathBuf> {
-    shim("swiftbuild-bin", "swift@swiftbuild")?;
     Ok(shim("swiftbuild-bin", "ld@swiftbuild")?.parent().unwrap().to_path_buf())
 }
 
@@ -111,6 +110,8 @@ fn quote_toolsets(file: &Path) -> Result<()> {
 ///   its iPhone app, a dependency cycle). For the same reason a package framework product named $(WRAPPER_NAME) gets
 ///   its concrete name (<PRODUCT_NAME>.framework, when every configuration names the same product): Swift Build
 ///   resolves a Link Binary entry's name in the linking target's scope, where $(WRAPPER_NAME) is that target's own
+/// - an Icon Composer icon typed wrapper.icon (XcodeGen's and Tuist's type for .icon) is one, folder.iconcomposer.icon:
+///   Xcode gives it to actool (Element X's AppIcon.icon), Swift Build takes the PIF's type as it is
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -153,6 +154,20 @@ fn fix_pif(pif: &Path) -> Result<()> {
         }
         changed
     }
+    fn icons(v: &mut serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                let mut changed = false;
+                if o.get("fileType").and_then(|t| t.as_str()) == Some("wrapper.icon") {
+                    o.insert("fileType".into(), "folder.iconcomposer.icon".into());
+                    changed = true;
+                }
+                o.values_mut().fold(changed, |c, v| icons(v) | c)
+            }
+            serde_json::Value::Array(a) => a.iter_mut().fold(false, |c, v| icons(v) | c),
+            _ => false,
+        }
+    }
     let mut refs = std::collections::HashSet::new();
     models(&doc, &mut refs);
     // Swift Build keeps PIF objects by signature (a content hash) and objects name their children by it: a changed
@@ -185,6 +200,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
         if let Some(root) = obj.pointer("/contents/projectDirectory").and_then(|d| d.as_str()).map(PathBuf::from) {
             if let Some(tree) = obj.pointer_mut("/contents/groupTree") {
                 changed |= strings_encodings(tree, &root, &root);
+                changed |= icons(tree);
             }
         }
         let phases = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut());
@@ -436,29 +452,6 @@ pub fn ld_main(argv: Vec<OsString>) -> Result<i32> {
     let lld = bundle.join("toolset/bin/ld64.lld");
     let e = Command::new(&lld).arg0("ld64.lld").args(&out).exec();
     anyhow::bail!("{}: {e}", lld.display())
-}
-
-/// `x86sim tool swift@swiftbuild`: the next swift on PATH for script phases, without an SDKROOT that names a Darwin
-/// SDK. A script's `swift build` / `swift package plugin` builds tools for the machine it runs on: on a Mac that is the
-/// macOS SDK a script pins (WordPress's SwiftLint: SDKROOT=$(xcrun --sdk macosx --show-sdk-path)), or the build's own
-/// SDKROOT; here it is Linux, where the swiftc that SwiftPM runs would take that SDK's headers for Glibc's
-pub fn swift_main(argv: Vec<OsString>) -> Result<i32> {
-    let here = tools::dirs(Place::Shims("swiftbuild-bin"))[0].clone();
-    let Some(exe) = real_tool("swift", &here) else {
-        eprintln!("swift: no swift on PATH after {}", here.display());
-        return Ok(127);
-    };
-    let mut cmd = Command::new(&exe);
-    if env("SDKROOT").is_some_and(|s| darwin_sdk(Path::new(&s))) {
-        cmd.env_remove("SDKROOT");
-    }
-    let e = cmd.args(&argv).exec();
-    anyhow::bail!("{}: {e}", exe.display())
-}
-
-/// Whether DIR is an Apple platform SDK (its SDKSettings)
-fn darwin_sdk(dir: &Path) -> bool {
-    dir.join("SDKSettings.json").is_file() || dir.join("SDKSettings.plist").is_file()
 }
 
 // ------------------------------------------------------------------------------------------------ Apple's tool lines
@@ -983,14 +976,22 @@ mod atom_info_tests {
 }
 
 #[cfg(test)]
-mod swift_sdkroot_tests {
+mod icon_tests {
     #[test]
-    fn darwin_sdks_known_by_their_settings() {
-        let d = std::env::temp_dir().join(format!("x86sim-sdkroot-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("MacOSX.sdk")).unwrap();
-        std::fs::write(d.join("MacOSX.sdk/SDKSettings.json"), "{}").unwrap();
-        assert!(super::darwin_sdk(&d.join("MacOSX.sdk")));
-        assert!(!super::darwin_sdk(&d));
+    fn icon_composer_icons_typed_for_actool() {
+        let d = std::env::temp_dir().join(format!("x86sim-pificon-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let doc = serde_json::json!([
+            {"type": "workspace", "signature": "w0", "contents": {"projects": ["p0"]}},
+            {"type": "project", "signature": "p0", "contents": {"projectDirectory": d, "targets": [], "groupTree": {"type": "group", "sourceTree": "<group>", "path": "",
+                "children": [{"type": "file", "fileType": "wrapper.icon", "sourceTree": "<group>", "path": "AppIcon.icon"}]}}}
+        ]);
+        let pif = d.join("workspace.pif.json");
+        std::fs::write(&pif, doc.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        assert_eq!(out[1]["contents"]["groupTree"]["children"][0]["fileType"], "folder.iconcomposer.icon");
+        assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
