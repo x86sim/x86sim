@@ -586,7 +586,8 @@ and extension points its source uses. The apps are fetched at their commit into 
 (`~/scratch/corpus/src`) and never committed or shipped: they are development checks only.
 
 For each app, MCP `dev_test` builds it for its device (Swift Build for Xcode projects, the app's own kind otherwise),
-installs and launches it, waits (`--secs`, default 15), checks it still runs and takes a screenshot; when it died,
+installs and launches it, waits (`--secs`, default 15; an entry's `secs` for a slow starter such as a Flutter debug
+build), checks it still runs and takes a screenshot; when it died,
 `app_logs` adds the crash report. One device per kind (`corpus-iphone`, `-ipad`, `-tv`, `-watch`, `-vision`, made
 when missing) is booted while the run holds a phone slot and stopped after its apps. Results are
 `~/scratch/corpus/results/<id>.json` (+ the screenshot and the MCP log) and `~/scratch/corpus/report.md`: the table,
@@ -597,3 +598,6 @@ the frameworks the passing apps use and those no passing app covers yet.
   Provenance, Pocket Casts).
 - `--only ID,...`, `--device iphone,tv`, `--rerun` (a kept result is skipped otherwise), `--report` (rewrite the
   report only), `--list`, `--build-timeout S` (default 2400 per app).
+- An entry's `prep` steps run in a clean checkout before the build: `scene-manifest:<Info.plist>` (iOS 27 launches
+  no app without a UIScene life cycle) or `run:<command>` (the project's own setup). `apple` marks an app Xcode 27.2
+  fails to build too, `toolchain` one the swift.org toolchain fails (the report shows why).

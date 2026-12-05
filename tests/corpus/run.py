@@ -159,7 +159,7 @@ def run_app(app, a, work, phone, log):
     try:
         t0 = time.monotonic()
         try:
-            text, err = m.call("dev_test", project=os.path.join(src, app.get("dir") or ""), secs=a.secs, screenshot=shot)
+            text, err = m.call("dev_test", project=os.path.join(src, app.get("dir") or ""), secs=app.get("secs", a.secs), screenshot=shot)
         except TimeoutError as e:
             return dict(res, status="timeout", detail=str(e))
         res["run_s"] = round(time.monotonic() - t0)

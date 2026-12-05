@@ -1598,7 +1598,9 @@
    ],
    "extensions": [
     "com.apple.share-services"
-   ]
+   ],
+   "secs": 45,
+   "note": "Flutter debug (JIT) build: its first frame comes after ~20 s under translation"
   },
   {
    "id": "kotlinconf",
