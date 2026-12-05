@@ -112,8 +112,13 @@ pub fn scrub_manifest(text: &str) -> std::result::Result<String, String> {
 /// registrant's C flags for their headers. Returns the summary line.
 pub fn shell(app: &Path, out: &Path, min_ios: &str, pod_build: impl FnOnce(&[PodPlugin]) -> Result<Vec<String>>) -> Result<String> {
     let runner = app.join("ios/Runner");
+    // Flutter (3.50 and later) writes no .flutter-plugins-dependencies for an app without plugins
     let deps_file = app.join(".flutter-plugins-dependencies");
-    let deps: Deps = serde_json::from_slice(&std::fs::read(&deps_file).with_context(|| deps_file.display().to_string())?).with_context(|| deps_file.display().to_string())?;
+    let deps: Deps = match std::fs::read(&deps_file) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| deps_file.display().to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Deps { plugins: Platforms { ios: vec![] } },
+        Err(e) => return Err(anyhow::Error::new(e).context(deps_file.display().to_string())),
+    };
     let (mut plugins, mut pods) = (vec![], vec![]);
     for p in deps.plugins.ios.into_iter().filter(|p| p.native_build && !p.dev_dependency) {
         let root = Path::new(&p.path);
@@ -229,6 +234,12 @@ fn split(v: &str) -> Vec<String> {
     crate::dev::xcbuild::path::split(v).unwrap_or_else(|| v.split_whitespace().map(String::from).collect())
 }
 
+/// Where and how the CocoaPods plugins are built: the SDK (iphoneos, iphonesimulator) and configuration (Release, Debug)
+pub struct PodTarget<'a> {
+    pub sdk: &'a str,
+    pub configuration: &'a str,
+}
+
 fn ruby(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -316,9 +327,9 @@ struct Aggregate {
 }
 
 /// Installs the pods in SHELL/pods from [`podfile`] (`pod install` without integrating into the app's project) and
-/// builds, for iphoneos in Release by xcbuild, the aggregate target of the Runner and of each extension in EXTS that
-/// the Podfile gives pods. Output of pod and xcbuild goes to LOG.
-pub fn pods(app: &Path, shell: &Path, asm: &Path, plugins: &[PodPlugin], exts: &[String], min_ios: &str, log: &Path) -> Result<Pods> {
+/// builds, for T's SDK in T's configuration by xcbuild, the aggregate target of the Runner and of each extension in
+/// EXTS that the Podfile gives pods. Output of pod and xcbuild goes to LOG.
+pub fn pods(app: &Path, shell: &Path, asm: &Path, plugins: &[PodPlugin], exts: &[String], min_ios: &str, t: &PodTarget, log: &Path) -> Result<Pods> {
     let ios = app.join("ios");
     if plugins.is_empty() && !std::fs::read_to_string(ios.join("Podfile")).is_ok_and(|p| declares_pods(&p)) {
         return Ok(Pods::default());
@@ -370,14 +381,14 @@ end
     let xcbuild = |target: &str, extra: &[&str]| {
         let mut c = Command::new(crate::dev::tools::exe());
         c.args(["tool", "xcbuild", "-project"]).arg(pods.join("Pods/Pods.xcodeproj"));
-        c.args(["-target", target, "-sdk", "iphoneos", "-configuration", "Release", "-derivedDataPath"]).arg(pods.join("build/xcbuild")).args(extra).current_dir(&pods);
+        c.args(["-target", target, "-sdk", t.sdk, "-configuration", t.configuration, "-derivedDataPath"]).arg(pods.join("build/xcbuild")).args(extra).current_dir(&pods);
         // a pod's script phase may run cargo (cargokit's Rust libraries): the iOS linker and C toolchain, as Xcode
         // gives cargo on a Mac
-        crate::dev::build::rust::ios_env(&mut c, true, min_ios)?;
+        crate::dev::build::rust::ios_env(&mut c, t.sdk == "iphoneos", min_ios)?;
         anyhow::Ok(c)
     };
     let mut r = Pods::default();
-    let mut products = pods.join("build/xcbuild/Build/Products/Release-iphoneos");
+    let mut products = pods.join(format!("build/xcbuild/Build/Products/{}-{}", t.configuration, t.sdk));
     for a in &aggregates {
         let user = &a.target;
         if user != "Runner" && !exts.contains(user) {
@@ -387,7 +398,7 @@ end
         if !xcbuild(&a.name, &[])?.stdout(logf()?).stderr(logf()?).status()?.success() {
             bail!("building the pods of {user} failed (log: {})", log.display());
         }
-        let linked = linked(&pods, &a.name, &a.pods, &mut products, &xcbuild)?;
+        let linked = linked(&pods, &a.name, &a.pods, t.configuration, &mut products, &xcbuild)?;
         if user == "Runner" {
             r.runner = linked;
         } else {
@@ -432,8 +443,8 @@ end
 }
 
 /// The flags that give a target AGGREGATE's pods (product directories PODS): their modules and libraries, from the
-/// aggregate's build settings and xcconfig; sets PRODUCTS to where xcbuild put them
-fn linked(pods: &Path, aggregate: &str, pod_targets: &[String], products: &mut PathBuf, xcbuild: &dyn Fn(&str, &[&str]) -> Result<Command>) -> Result<Linked> {
+/// aggregate's build settings and its CONFIGURATION's xcconfig; sets PRODUCTS to where xcbuild put them
+fn linked(pods: &Path, aggregate: &str, pod_targets: &[String], configuration: &str, products: &mut PathBuf, xcbuild: &dyn Fn(&str, &[&str]) -> Result<Command>) -> Result<Linked> {
     let show = String::from_utf8_lossy(&xcbuild(aggregate, &["-showBuildSettings"])?.stderr(Stdio::null()).output()?.stdout).into_owned();
     let st: std::collections::HashMap<&str, &str> = show.lines().filter_map(|l| l.trim().split_once(" = ")).collect();
     if let Some(p) = st.get("PODS_CONFIGURATION_BUILD_DIR").filter(|v| !v.is_empty()) {
@@ -465,7 +476,7 @@ fn linked(pods: &Path, aggregate: &str, pod_targets: &[String], products: &mut P
         }
     }
     // the aggregate target clears OTHER_LDFLAGS for itself; the app's flags are in its xcconfig
-    let xcc = std::fs::read_to_string(pods.join(format!("Pods/Target Support Files/{aggregate}/{aggregate}.release.xcconfig"))).unwrap_or_default();
+    let xcc = std::fs::read_to_string(pods.join(format!("Pods/Target Support Files/{aggregate}/{aggregate}.{}.xcconfig", configuration.to_lowercase()))).unwrap_or_default();
     let ld = xcc.lines().rev().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "OTHER_LDFLAGS").map(|(_, v)| split(&v.replace("$(inherited)", ""))).unwrap_or_default();
     let mut i = 0;
     while i < ld.len() {
