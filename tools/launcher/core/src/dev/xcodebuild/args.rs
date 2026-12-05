@@ -173,7 +173,8 @@ impl Args {
         let mut here: Vec<String> = std::fs::read_dir(".").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         here.sort();
         let pj: Vec<&String> = here.iter().filter(|f| f.ends_with(".xcodeproj")).collect();
-        let ws: Vec<&String> = here.iter().filter(|f| f.ends_with(".xcworkspace")).collect();
+        // (a folder named .xcworkspace without contents.xcworkspacedata is no workspace)
+        let ws: Vec<&String> = here.iter().filter(|f| f.ends_with(".xcworkspace") && Path::new(f).join("contents.xcworkspacedata").is_file()).collect();
         // a workspace wins over the project next to it (CocoaPods: App.xcworkspace holds App.xcodeproj and Pods)
         if ws.len() > 1 {
             return die("the directory contains several workspaces; say which with -workspace", 66);

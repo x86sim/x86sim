@@ -6,10 +6,11 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 /// The workspace or project in D, as xcodebuild picks it: the .xcworkspace (a CocoaPods workspace sits next to its
-/// project: the workspace wins), else the .xcodeproj. (flag, path)
+/// project: the workspace wins), else the .xcodeproj. (flag, path). A folder named .xcworkspace with no
+/// contents.xcworkspacedata (only shared data left behind) is no workspace, for Xcode either
 pub fn container(d: &Path) -> Option<(&'static str, PathBuf)> {
     let e = entries(d);
-    let with = |x: &str| e.iter().find(|p| p.extension().is_some_and(|v| v == x)).cloned();
+    let with = |x: &str| e.iter().find(|p| p.extension().is_some_and(|v| v == x) && (x != "xcworkspace" || p.join("contents.xcworkspacedata").is_file())).cloned();
     with("xcworkspace").map(|p| ("-workspace", p)).or_else(|| with("xcodeproj").map(|p| ("-project", p)))
 }
 

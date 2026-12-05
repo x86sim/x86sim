@@ -298,11 +298,13 @@ pub fn sdk_version(sdk: &Path) -> Result<String> {
     Ok(v["Version"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no Version", p.display()))?.to_string())
 }
 
-/// The lowest deployment target the iPhoneOS SDK builds for (SDKSettings.json): Swift Build refuses one below it
+/// The lowest deployment target an iOS SDK (iPhoneOS or iPhoneSimulator) builds for (SDKSettings.json, its own
+/// SupportedTargets entry): Swift Build refuses one below it
 pub fn sdk_min_ios(sdk: &Path) -> Result<String> {
     let p = sdk.join("SDKSettings.json");
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?)?;
-    Ok(v["SupportedTargets"]["iphoneos"]["MinimumDeploymentTarget"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no iphoneos MinimumDeploymentTarget", p.display()))?.to_string())
+    let target = ["iphoneos", "iphonesimulator"].into_iter().find_map(|t| v["SupportedTargets"][t]["MinimumDeploymentTarget"].as_str());
+    Ok(target.ok_or_else(|| anyhow::anyhow!("{} has no iOS MinimumDeploymentTarget", p.display()))?.to_string())
 }
 
 /// Every string in V (nested ones too) through F
