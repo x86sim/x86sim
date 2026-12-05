@@ -391,8 +391,12 @@ pub fn install_darwin_tools(say: Say) -> Result<()> {
     Ok(())
 }
 
-/// The SDK's settings for Swift Build on Linux: .strings copies get an input encoding (Swift Build detects encodings
-/// only on macOS) and binary output; cross-import overlays on (StoreKit + SwiftUI = StoreView, ...); dylib links of
+/// .strings copies' input encoding: the file's own (the project's, or its byte order mark: xcodebuild's PIF fixes),
+/// else UTF-8. Swift Build detects encodings only on macOS
+pub const STRINGS_INPUT_ENCODING: &str = "$(InputFileTextEncoding:default=utf-8)";
+
+/// The SDK's settings for Swift Build on Linux: .strings copies get an input encoding (STRINGS_INPUT_ENCODING) and
+/// binary output; cross-import overlays on (StoreKit + SwiftUI = StoreView, ...); dylib links of
 /// `type: .dynamic` products get the Swift runtime and -all_load (SwiftPM builds their modules as archives); no
 /// text-based stubs (Linux has no tapi)
 pub fn patch_sdk(bundle: &Path) -> Result<()> {
@@ -400,7 +404,7 @@ pub fn patch_sdk(bundle: &Path) -> Result<()> {
         let info = bundle.join(format!("Developer/Platforms/{p}.platform/Info.plist"));
         if info.is_file() {
             let mut d = read_plist(&info)?;
-            dict(&mut d, "DefaultProperties").insert("STRINGS_FILE_INPUT_ENCODING".into(), "utf-8".into());
+            dict(&mut d, "DefaultProperties").insert("STRINGS_FILE_INPUT_ENCODING".into(), STRINGS_INPUT_ENCODING.into());
             d.sort_keys();
             write_plist(&info, &d, false)?;
         }
@@ -418,7 +422,7 @@ pub fn patch_sdk(bundle: &Path) -> Result<()> {
             let mut d: serde_json::Value = serde_json::from_slice(&std::fs::read(&j)?)?;
             let dp = d.as_object_mut().context("SDKSettings.json")?.entry("DefaultProperties").or_insert_with(|| serde_json::json!({}));
             let dp = dp.as_object_mut().context("DefaultProperties")?;
-            dp.insert("STRINGS_FILE_INPUT_ENCODING".into(), "utf-8".into());
+            dp.insert("STRINGS_FILE_INPUT_ENCODING".into(), STRINGS_INPUT_ENCODING.into());
             dp.insert("STRINGS_FILE_OUTPUT_ENCODING".into(), "binary".into());
             dp.entry("GENERATE_INTERMEDIATE_TEXT_BASED_STUBS").or_insert("NO".into());
             dp.entry("GENERATE_TEXT_BASED_STUBS").or_insert("NO".into());
@@ -444,7 +448,7 @@ pub fn patch_sdk(bundle: &Path) -> Result<()> {
 /// set instead.
 pub fn patch_toolchain(root: &Path) -> Result<Vec<String>> {
     const FIXES: &[(&str, &[(&str, &str)])] = &[
-        ("usr/share/pm/SwiftBuild_SWBUniversalPlatform.bundle/CopyStringsFile.xcspec", &[("STRINGS_FILE_INPUT_ENCODING", "utf-8")]),
+        ("usr/share/pm/SwiftBuild_SWBUniversalPlatform.bundle/CopyStringsFile.xcspec", &[("STRINGS_FILE_INPUT_ENCODING", STRINGS_INPUT_ENCODING)]),
         ("usr/share/pm/SwiftBuild_SWBCore.bundle/CoreBuildSystem.xcspec", &[("STRINGS_FILE_OUTPUT_ENCODING", "binary")]),
         ("usr/share/pm/SwiftBuild_SWBCore.bundle/NativeBuildSystem.xcspec", &[("STRINGS_FILE_OUTPUT_ENCODING", "binary")]),
     ];
@@ -459,7 +463,7 @@ pub fn patch_toolchain(root: &Path) -> Result<Vec<String>> {
             for i in 0..lines.len() {
                 if lines[i].contains(&quoted) || lines[i].contains(&bare) {
                     if let Some(j) = (i + 1..(i + 12).min(lines.len())).find(|&j| lines[j].contains("DefaultValue =")) {
-                        lines[j] = value.replace(&lines[j], format!("\"{v}\";").as_str()).into_owned();
+                        lines[j] = value.replace(&lines[j], regex_lite::NoExpand(&format!("\"{v}\";"))).into_owned();
                     }
                 }
             }
@@ -649,7 +653,7 @@ mod tests {
         plist::to_file_xml(sdkd.join("SDKSettings.plist"), &info).unwrap();
         patch_sdk(&t).unwrap();
         let i: plist::Dictionary = plist::from_file(plat.join("Info.plist")).unwrap();
-        assert_eq!(i["DefaultProperties"].as_dictionary().unwrap()["STRINGS_FILE_INPUT_ENCODING"].as_string(), Some("utf-8"));
+        assert_eq!(i["DefaultProperties"].as_dictionary().unwrap()["STRINGS_FILE_INPUT_ENCODING"].as_string(), Some(STRINGS_INPUT_ENCODING));
         let ts: serde_json::Value = serde_json::from_slice(&std::fs::read(t.join("toolset-swb.json")).unwrap()).unwrap();
         assert_eq!(ts["linker"]["path"], "ld64.lld");
         assert_eq!(ts["linker"]["extraCLIOptions"][2], "-all_load");
