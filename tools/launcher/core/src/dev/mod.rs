@@ -537,12 +537,25 @@ pub struct TestResult {
     pub passed: bool,
 }
 
+/// The bundle ids of APP's WatchKit extensions (PlugIns/*.appex with NSExtensionPointIdentifier com.apple.watchkit)
+fn watchkit_extensions(app: &Path) -> Vec<String> {
+    let info = |p: &Path| plist::Value::from_file(p.join("Info.plist")).ok().and_then(|v| v.into_dictionary());
+    project::entries(&app.join("PlugIns"))
+        .into_iter()
+        .filter_map(|x| info(&x))
+        .filter(|d| d.get("NSExtension").and_then(|e| e.as_dictionary()).and_then(|e| e.get("NSExtensionPointIdentifier")).and_then(|v| v.as_string()) == Some("com.apple.watchkit"))
+        .filter_map(|d| d.get("CFBundleIdentifier").and_then(|v| v.as_string()).map(String::from))
+        .collect()
+}
+
 /// A smoke test: run, wait `secs`, check the app is still running, take a screenshot
 pub fn smoke_test(dir: &Path, inst: &Instance, o: &RunOpts, secs: u64, shot: Option<&Path>, say: &mut dyn FnMut(&str)) -> Result<TestResult> {
     let r = run(dir, inst, o, say)?;
     say(&format!("== wait {secs} s"));
     std::thread::sleep(Duration::from_secs(secs));
-    let pid = x86sim_cli(&["pidof".as_ref(), inst.dir.as_os_str(), r.bundle_id.as_ref()]).ok().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+    // a WatchKit app (WKWatchKitApp) runs as its com.apple.watchkit extension, as on Apple's simulator
+    let ids = std::iter::once(r.bundle_id.clone()).chain(watchkit_extensions(&r.app));
+    let pid = ids.into_iter().find_map(|id| x86sim_cli(&["pidof".as_ref(), inst.dir.as_os_str(), id.as_ref()]).ok().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())));
     let out = shot.map(Path::to_path_buf).unwrap_or_else(|| work_dir().join(format!("test-{}-{}.png", r.bundle_id, inst.id)));
     let screenshot = x86sim_cli(&["io".as_ref(), inst.dir.as_os_str(), "screenshot".as_ref(), out.as_os_str()]).ok().map(|_| out).filter(|p| p.exists());
     say(&format!("pid: {}", pid.as_deref().unwrap_or("not running")));
