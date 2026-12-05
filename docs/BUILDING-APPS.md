@@ -118,7 +118,9 @@ Notes per toolchain:
   Xcode's (`tests/dev/fixtures/coremlc`: Apple's output for every feature type as goldens). Swift Build reads
   coremlc's version with `/usr/bin/what`, which Linux lacks: for a project with Core ML models the build runs in a
   bubblewrap namespace whose `/usr/bin` has x86Sim's `what` (needs `bwrap` with unprivileged user namespaces; Darling
-  then runs rootless for the compile). Needs an installed iOS runtime. Not done: encrypted models (`--encrypt`).
+  then runs rootless for the compile). sweetpad's project description gives a model no code generation, so
+  `swbuild-events` gives each model in a Sources phase Xcode's default (`project`: an internal class) before Swift
+  Build reads it. Needs an installed iOS runtime. Not done: encrypted models (`--encrypt`).
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads

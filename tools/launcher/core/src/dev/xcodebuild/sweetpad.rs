@@ -134,6 +134,32 @@ fn sanitizer_settings(a: &Args, out: &[String]) -> Result<Vec<String>> {
     ])
 }
 
+const HOST_FOUNDATION: &str = "X86SimHostFoundation";
+
+/// A module that imports Foundation without re-exporting it, imported implicitly into host targets: Foundation is
+/// loaded, so its extension members are visible as on a Mac, while its names are not imported (a file's own
+/// `@preconcurrency import Foundation` still decides Glibc's `stderr`). Built by the host swiftc once per compiler
+/// version into dev_home/cache/host-foundation; None without a swiftc
+fn host_foundation() -> Result<Option<PathBuf>> {
+    let Some(swiftc) = crate::dev::which("swiftc") else { return Ok(None) };
+    let v = Command::new(&swiftc).arg("--version").stdin(Stdio::null()).output().context("swiftc --version")?;
+    let id: String = <sha2::Sha256 as sha2::Digest>::digest([v.stdout, v.stderr].concat())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let dir = crate::dev::dev_home().join("cache/host-foundation").join(id);
+    if !dir.join(format!("{HOST_FOUNDATION}.swiftmodule")).is_file() {
+        let tmp = dir.with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp)?;
+        std::fs::write(tmp.join("m.swift"), "import Foundation\n")?;
+        let st = Command::new(&swiftc).current_dir(&tmp).args(["-parse-as-library", "-emit-module", "-module-name", HOST_FOUNDATION, "m.swift", "-emit-module-path"]).arg(format!("{HOST_FOUNDATION}.swiftmodule")).status().context("swiftc")?;
+        anyhow::ensure!(st.success(), "building {HOST_FOUNDATION} with {} failed", swiftc.display());
+        std::fs::remove_file(tmp.join("m.swift"))?;
+        // (a rename: another build never sees half a module)
+        if std::fs::rename(&tmp, &dir).is_err() {
+            std::fs::remove_dir_all(&tmp)?;
+        }
+    }
+    Ok(Some(dir))
+}
+
 /// The build settings and options the command line gives Swift Build
 pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     let a = &x.a;
@@ -150,10 +176,10 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
         out.push("ARCHS=arm64".into());
     }
     // code Swift Build compiles for this Linux host (macros, build tool plugins): on a Mac it is built for macOS, where
-    // the swift-syntax modules bring Foundation along, and packages lean on that (StatefulMacro's
-    // `replacingOccurrences` with no `import Foundation`). The same here: Foundation imported implicitly into host
-    // targets only, picked by PLATFORM_NAME (linux) through a setting only the host platform defines (sweetpad drops
-    // conditional `KEY[arch=...]` overrides)
+    // the swift-syntax modules load Foundation, and packages lean on its extension members (StatefulMacro's
+    // `replacingOccurrences` with no `import Foundation`). The same here (host_foundation), for host targets only,
+    // picked by PLATFORM_NAME (linux) through a setting only the host platform defines (sweetpad drops conditional
+    // `KEY[arch=...]` overrides)
     // SwiftUI's macros from the SDK bundle's OpenAppleMacrosServer (@State on a backticked property), ahead of
     // sweetpad's: the first plugin named wins
     if !out.iter().any(|s| key(s) == "OTHER_SWIFT_FLAGS") {
@@ -163,7 +189,9 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
             None => String::new(),
         };
         out.push(format!("OTHER_SWIFT_FLAGS={plugin}$(inherited) $(X86SIM_HOST_SWIFT_FLAGS_$(PLATFORM_NAME))"));
-        out.push("X86SIM_HOST_SWIFT_FLAGS_linux=-Xfrontend -import-module -Xfrontend Foundation".into());
+        if let Some(m) = host_foundation()? {
+            out.push(format!("X86SIM_HOST_SWIFT_FLAGS_linux=-I {} -Xfrontend -import-module -Xfrontend {HOST_FOUNDATION}", m.display()));
+        }
     }
     // Xcode's previews engine (XOJIT): a Debug app's code in <Name>.debug.dylib loaded by a stub executable, as Xcode
     // 27 builds it (sweetpad asks for the older dynamic-replacement previews); off for optimized builds and archives

@@ -77,6 +77,83 @@ pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
     Some((bwrap, a))
 }
 
+/// Core ML models' generated classes, which sweetpad's PIF leaves out: a model in a Sources phase gets Xcode's
+/// default code generation visibility, "project" (an internal Swift class, no headers copied), where the PIF names
+/// none (Swift Build reads no visibility as no code generation). The PIF file is rewritten only when that changes it
+fn model_codegen(pif: &Path) -> Result<()> {
+    let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
+    fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let (Some(t), Some(g)) = (o.get("fileType").and_then(|t| t.as_str()), o.get("guid").and_then(|g| g.as_str())) {
+                    if matches!(t, "file.mlmodel" | "folder.mlpackage") {
+                        out.insert(g.to_string());
+                    }
+                }
+                o.values().for_each(|v| models(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| models(v, out)),
+            _ => {}
+        }
+    }
+    let mut refs = std::collections::HashSet::new();
+    models(&doc, &mut refs);
+    if refs.is_empty() {
+        return Ok(());
+    }
+    // Swift Build keeps PIF objects by signature (a content hash) and objects name their children by it: a changed
+    // target gets a new one, and so do the project and workspace that list it
+    let mut renamed: std::collections::HashMap<String, String> = Default::default();
+    let resign = |sig: &str| -> String {
+        use md5::Digest;
+        let (head, _) = sig.split_once("hash=").unwrap_or((sig, ""));
+        let h: String = md5::Md5::digest(format!("{sig}:x86sim-model-codegen")).iter().map(|b| format!("{b:02x}")).collect();
+        format!("{head}hash={h}")
+    };
+    for obj in doc.as_array_mut().into_iter().flatten() {
+        let mut changed = false;
+        let phases = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut());
+        for ph in phases.into_iter().flatten().filter(|p| p["type"] == "com.apple.buildphase.sources") {
+            for bf in ph.get_mut("buildFiles").and_then(|b| b.as_array_mut()).into_iter().flatten() {
+                let model = bf.get("fileReference").and_then(|r| r.as_str()).is_some_and(|r| refs.contains(r));
+                if let (true, Some(o)) = (model, bf.as_object_mut()) {
+                    if !o.contains_key("intentsCodegenVisibility") {
+                        o.insert("intentsCodegenVisibility".into(), "project".into());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let (true, Some(sig)) = (changed, obj["signature"].as_str().map(String::from)) {
+            obj["signature"] = resign(&sig).into();
+            renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
+        }
+    }
+    let changed = !renamed.is_empty();
+    // (targets are listed by projects, projects by the workspace)
+    for list in ["targets", "projects"] {
+        for obj in doc.as_array_mut().into_iter().flatten() {
+            let mut hit = false;
+            for c in obj.pointer_mut(&format!("/contents/{list}")).and_then(|l| l.as_array_mut()).into_iter().flatten() {
+                if let Some(n) = c.as_str().and_then(|s| renamed.get(s)) {
+                    *c = n.clone().into();
+                    hit = true;
+                }
+            }
+            if let (true, Some(sig)) = (hit, obj["signature"].as_str().map(String::from)) {
+                obj["signature"] = resign(&sig).into();
+                renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    if changed {
+        let tmp = pif.with_extension("json.x86sim-tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&doc)?)?;
+        std::fs::rename(&tmp, pif)?;
+    }
+    Ok(())
+}
+
 pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     if args.first().is_some_and(|a| a == "--record") {
@@ -92,6 +169,9 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
                 }
             }
         }
+    }
+    for pif in args.iter().filter(|a| a.ends_with(".pif.json")) {
+        model_codegen(Path::new(pif))?;
     }
     let mut cmd = Command::new(&real);
     cmd.args(&args);
@@ -487,5 +567,40 @@ mod tests {
         assert_eq!(unit["simulatedEntitlements"], Value::Dictionary(Default::default()));
         let signed = xcode_answer(&d(&[("signingCertificateIdentifier", "ABC".into())]), ans.clone());
         assert_eq!(signed, ans);
+    }
+}
+
+#[cfg(test)]
+mod model_codegen_tests {
+    #[test]
+    fn model_build_files_get_project_codegen() {
+        let d = std::env::temp_dir().join(format!("x86sim-pif-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let pif = d.join("workspace.pif.json");
+        let doc = serde_json::json!([
+            {"type": "project", "signature": "PROJECT@v11_hash=p0", "contents": {"targets": ["TARGET@v11_hash=t0"], "groupTree": {"children": [
+                {"fileType": "file.mlmodel", "guid": "m", "type": "file"},
+                {"fileType": "sourcecode.swift", "guid": "s", "type": "file"},
+                {"fileType": "file.mlmodel", "guid": "n", "type": "file"}]}}},
+            {"type": "target", "signature": "TARGET@v11_hash=t0", "contents": {"buildPhases": [
+                {"type": "com.apple.buildphase.sources", "buildFiles": [
+                    {"fileReference": "m", "guid": "1"}, {"fileReference": "s", "guid": "2"},
+                    {"fileReference": "n", "guid": "3", "intentsCodegenVisibility": "no_codegen"}]},
+                {"type": "com.apple.buildphase.resources", "buildFiles": [{"fileReference": "m", "guid": "4"}]}]}}
+        ]);
+        std::fs::write(&pif, doc.to_string()).unwrap();
+        super::model_codegen(&pif).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        let files = &out[1]["contents"]["buildPhases"][0]["buildFiles"];
+        assert_eq!(files[0]["intentsCodegenVisibility"], "project");
+        assert!(files[1].get("intentsCodegenVisibility").is_none());
+        assert_eq!(files[2]["intentsCodegenVisibility"], "no_codegen");
+        assert!(out[1]["contents"]["buildPhases"][1]["buildFiles"][0].get("intentsCodegenVisibility").is_none());
+        // the target's new signature, listed by its project, whose own signature changed with it
+        let t = out[1]["signature"].as_str().unwrap();
+        assert!(t.starts_with("TARGET@v11_hash=") && t != "TARGET@v11_hash=t0");
+        assert_eq!(out[0]["contents"]["targets"][0], t);
+        assert_ne!(out[0]["signature"], "PROJECT@v11_hash=p0");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
