@@ -114,10 +114,12 @@ fn mkdirs(p: &str) -> Result<()> {
 
 /// A file copied with its mode and times (a link's target)
 pub fn copy2(src: &Path, dst: &Path) -> Result<()> {
+    // a read-only copy (CocoaPods' sources are 0444) is replaced, and its times set through a read-only handle
+    let _ = std::fs::remove_file(dst);
     std::fs::copy(src, dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
     let m = std::fs::metadata(src)?;
     let times = std::fs::FileTimes::new().set_accessed(m.accessed()?).set_modified(m.modified()?);
-    std::fs::File::options().write(true).open(dst)?.set_times(times)?;
+    std::fs::File::open(dst)?.set_times(times)?;
     Ok(())
 }
 
@@ -482,4 +484,26 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
         bail!(crate::exit::Exit(1, format!("error: actool failed for {}", catalogs.join(", "))));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn copy2_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("x86sim-copy2-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let (src, dst) = (t.join("a.h"), t.join("b.h"));
+        std::fs::write(&src, "one").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o444)).unwrap();
+        super::copy2(&src, &dst).unwrap();
+        // again over the read-only copy: the new text, the source's mtime
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&src, "two").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o444)).unwrap();
+        super::copy2(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "two");
+        assert_eq!(std::fs::metadata(&dst).unwrap().modified().unwrap(), std::fs::metadata(&src).unwrap().modified().unwrap());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 }

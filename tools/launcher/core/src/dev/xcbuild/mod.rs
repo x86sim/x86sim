@@ -333,7 +333,8 @@ impl Build {
     }
 
     /// The targets a target needs built first: its dependencies (in its project, or another project's by its proxy),
-    /// and the owners of built products its Frameworks phase links (libPods-App.a, a framework another target makes)
+    /// and, as Xcode's implicit dependencies, the owners of built products its Frameworks phase links (libPods-App.a, a
+    /// framework another target makes) or its Copy Files phases embed (an extension's .appex, an App Clip)
     fn deps(&self, t: usize) -> Vec<usize> {
         let tg = &self.ws.targets[t];
         let p = &self.ws.projects[tg.proj];
@@ -356,7 +357,7 @@ impl Build {
                 deps.extend(self.ws.targets.iter().position(|x| x.name == n));
             }
         }
-        for ph in self.ws.phases(t).into_iter().filter(|ph| s(ph, "isa") == "PBXFrameworksBuildPhase") {
+        for ph in self.ws.phases(t).into_iter().filter(|ph| matches!(s(ph, "isa"), "PBXFrameworksBuildPhase" | "PBXCopyFilesBuildPhase")) {
             for bf in project::ids(ph, "files") {
                 let r = p.obj(s(p.obj(bf), "fileRef"));
                 if let Some(&owner) = self.product_owner.get(path::basename(s(r, "path"))) {

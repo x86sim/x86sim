@@ -265,7 +265,11 @@ impl Gen {
         Ok(p)
     }
 
-    /// Xcode's header maps: the target's own headers (-iquote) and every target's public headers in its project (-I)
+    /// Xcode's header maps: the target's own headers (-iquote); the project's targets' Public / Private headers and
+    /// the target's own (-I: a framework's as Framework/Header.h only); every header of the project by name (-iquote,
+    /// Xcode's project-headers.hmap). Another target's Project headers (CocoaPods marks every pod header so) are in
+    /// no -I map, as Xcode 27's: folly's Stdlib.h would answer <stdlib.h> (header map lookups ignore case), Yoga's
+    /// real yoga/Yoga.h would load its folder's module.modulemap over CocoaPods' Yoga.modulemap
     fn hmaps(&self, b: &Build, t: usize) -> Result<Vec<String>> {
         let s = &b.ws.targets[t].s;
         if !s.yes("USE_HEADERMAP", true) {
@@ -279,16 +283,23 @@ impl Gen {
                 own.insert(path::basename(&p).to_string(), entry(&p));
             }
         }
-        // the project's targets' headers (CocoaPods puts private headers in no phase)
         let proj = b.ws.targets[t].proj;
-        let mut all = BTreeMap::new();
+        let (mut all, mut project) = (BTreeMap::new(), BTreeMap::new());
         for o in (0..b.ws.targets.len()).filter(|&o| b.ws.targets[o].proj == proj) {
             let module = b.ws.targets[o].s.get("PRODUCT_MODULE_NAME");
+            let framework = b.ws.targets[o].kind == Kind::Framework;
             for ph in b.ws.phases(o).into_iter().filter(|ph| s_isa(ph) == "PBXHeadersBuildPhase") {
-                for (p, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
+                for (p, settings, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
                     let base = path::basename(&p).to_string();
+                    project.entry(base.clone()).or_insert_with(|| entry(&p));
+                    let attrs = settings.and_then(|d| d.get("ATTRIBUTES")).and_then(plist::Value::as_array);
+                    if o != t && !attrs.is_some_and(|a| a.iter().any(|x| matches!(x.as_string(), Some("Public" | "Private")))) {
+                        continue;
+                    }
                     all.entry(format!("{module}/{base}")).or_insert_with(|| entry(&p));
-                    all.entry(base).or_insert_with(|| entry(&p));
+                    if o == t || !framework {
+                        all.entry(base).or_insert_with(|| entry(&p));
+                    }
                 }
             }
         }
@@ -296,10 +307,11 @@ impl Gen {
         let own_full: BTreeMap<String, (String, String)> = own.iter().flat_map(|(k, v)| [(k.clone(), v.clone()), (format!("{module}/{k}"), v.clone())]).collect();
         let tmp = s.get("TARGET_TEMP_DIR");
         let name = &b.ws.targets[t].name;
-        let (a, c) = (path::join(&tmp, &format!("{name}-own-target-headers.hmap")), path::join(&tmp, &format!("{name}-all-target-headers.hmap")));
+        let [a, c, p] = ["own-target-headers", "all-target-headers", "project-headers"].map(|m| path::join(&tmp, &format!("{name}-{m}.hmap")));
         write_if_changed(&a, &hmap(&own_full))?;
         write_if_changed(&c, &hmap(&all))?;
-        Ok(vec!["-iquote".into(), a, "-I".into(), c])
+        write_if_changed(&p, &hmap(&project))?;
+        Ok(vec!["-iquote".into(), a, "-I".into(), c, "-iquote".into(), p])
     }
 
     fn target(&mut self, b: &mut Build, t: usize) -> Result<()> {
@@ -315,7 +327,14 @@ impl Gen {
         let order_only = |prev: &[String]| format!(" || {}", nescs(prev));
         let cbd = g("CONFIGURATION_BUILD_DIR");
         let (mut objs, mut product, mut swiftmodule): (Vec<String>, Option<String>, Option<String>) = (vec![], None, None);
-        let phases = bb.ws.phases(t);
+        let mut phases = bb.ws.phases(t);
+        // Xcode links a target with no Frameworks phase too (Expo's extension targets have Sources and Resources only)
+        let no_frameworks: plist::Dictionary = [("isa".to_string(), plist::Value::from("PBXFrameworksBuildPhase"))].into_iter().collect();
+        if !phases.iter().any(|p| s_isa(p) == "PBXFrameworksBuildPhase") {
+            if let Some(i) = phases.iter().position(|p| s_isa(p) == "PBXSourcesBuildPhase") {
+                phases.insert(i + 1, &no_frameworks);
+            }
+        }
         let envf = if phases.iter().any(|p| s_isa(p) == "PBXShellScriptBuildPhase") { Some(self.env_file(bb, ts)?) } else { None };
         let mut hm: Option<Vec<String>> = None;
         let exe_path = Some(g("EXECUTABLE_PATH")).filter(|e| !e.is_empty()).map(|e| path::join(&tbd, &e));
@@ -557,18 +576,22 @@ impl Gen {
                         "6" => g("EXECUTABLE_FOLDER_PATH"),
                         "7" => g("UNLOCALIZED_RESOURCES_FOLDER_PATH"),
                         "10" => g("FRAMEWORKS_FOLDER_PATH"),
+                        "1" => g("WRAPPER_NAME"),
                         "11" => g("SHARED_FRAMEWORKS_FOLDER_PATH"),
                         "13" => g("PLUGINS_FOLDER_PATH"),
-                        "16" => format!("{}/Extensions", g("CONTENTS_FOLDER_PATH")),
+                        // 16, the Products Directory (CocoaPods' framework headers: dstPath $(PUBLIC_HEADERS_FOLDER_PATH)/...)
                         _ => String::new(),
                     };
-                    let dst = path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath")));
+                    // normalized: Rust's create_dir_all gives up on a missing a/b/. (CocoaPods' "$(PUBLIC_HEADERS_FOLDER_PATH)/React/.")
+                    let dst = path::normpath(&path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath"))));
                     let copies: Vec<(String, String)> = bb.phase_files(t, ph).into_iter().map(|f| (f.0.clone(), path::join(&dst, path::basename(&f.0)))).collect();
                     if copies.is_empty() {
                         continue;
                     }
                     let stamp = path::join(&stamps, &format!("copy-{phase_i}.stamp"));
-                    let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| c.0.clone()).filter(|c| c.starts_with(&bb.dd))).collect();
+                    // another target's product (an .appex, a .framework: a folder no build line makes) is its done stamp
+                    let built = |c: &String| bb.product_owner.get(path::basename(c)).and_then(|o| self.done.get(o)).unwrap_or(c).clone();
+                    let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| &c.0).filter(|c| c.starts_with(&bb.dd)).map(built)).collect();
                     let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap: None, swift_submodule: None })?;
                     self.build_step(&nesc(&stamp), &st, &order_only(&oo), format!("Copy {tname}"));
                     prev = vec![stamp];
