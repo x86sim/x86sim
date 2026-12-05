@@ -1703,7 +1703,8 @@
    "extensions": [
     "com.apple.share-services",
     "com.apple.usernotifications.service"
-   ]
+   ],
+   "toolchain": "swift.org clang 21: with -DDEBUG=1 a Swift-generated C++ header marks inline thunks __attribute__((used)); clang 21 instantiates them eagerly and swift::Optional<T> recurses (NitroModules-Swift.h); Apple clang-2100 compiles it"
   }
  ]
 }
