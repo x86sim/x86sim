@@ -284,6 +284,12 @@ def main():
                     report(json.load(open(os.path.join(HERE, "corpus.json")))["apps"], work)
                     if r["status"] in ("timeout", "error") and not mcp_dev.phone(m, phone):
                         break
+                    # an app that took the system shell down (SpringBoard / PineBoard gone): the next apps get a
+                    # restarted device instead of failing on this one
+                    if "is unresponsive" in (r.get("detail") or ""):
+                        print("restarting %s (unresponsive)" % phone, flush=True)
+                        m.call("sim_restart")
+                        print("home screen after %.0f s" % mcp_dev.wait_home(m), flush=True)
             finally:
                 if not a.keep:
                     m.call("sim_stop")
