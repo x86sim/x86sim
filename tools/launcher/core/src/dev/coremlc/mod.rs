@@ -169,6 +169,9 @@ fn generate(o: &Opts, m: &spec::Model) -> Result<i32> {
     Ok(0)
 }
 
+/// How long one model's compile may take (DeTeXt's 15 MB model: about 2 s)
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// What the guest compiler said
 struct Compiled {
     files: Vec<String>,
@@ -232,8 +235,14 @@ fn guest_compile(input: &Path, outdir: &Path, o: &Opts) -> Result<Compiled> {
     if rootless {
         cmd.env("DARLING_ROOTLESS", "1");
     }
-    let out = cmd
-        .args(["-n", "10"])
+    // output to files, not pipes: nothing the guest leaves running (Darling's server) can hold a caller's pipe (the
+    // build's output) open. Its own process group, killed past the time limit
+    let log = |n: &str| -> Result<(PathBuf, std::fs::File)> {
+        let p = scratch.join(format!("coremlc-{}.{n}", std::process::id()));
+        Ok((p.clone(), std::fs::File::create(&p)?))
+    };
+    let ((out_p, out_f), (err_p, err_f)) = (log("out")?, log("err")?);
+    cmd.args(["-n", "10"])
         .arg(root.join("tests/arm64/run.sh"))
         .arg(&guest)
         .args([sysroot(input), sysroot(outdir), arg(&o.platform), arg(&o.deployment_target), arg(&o.container)])
@@ -241,19 +250,46 @@ fn guest_compile(input: &Path, outdir: &Path, o: &Opts) -> Result<Compiled> {
         .env("X86SIM_ROOT", &root)
         .env("A64_DPREFIX", &prefix)
         .env("A64_RUNTIME", &rt)
-        .env("TIMEOUT", "900")
+        .env("TIMEOUT", LIMIT.as_secs().to_string())
         .stdin(std::process::Stdio::null())
-        .output()
-        .context("running Core ML's compiler")?;
+        .stdout(out_f)
+        .stderr(err_f);
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().context("running Core ML's compiler")?;
+    drop(cmd);
+    let end = std::time::Instant::now() + LIMIT + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break Some(st);
+        }
+        if std::time::Instant::now() > end {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let read = |p: &Path| {
+        let s = std::fs::read(p).unwrap_or_default();
+        let _ = std::fs::remove_file(p);
+        s
+    };
+    let out = (read(&out_p), read(&err_p));
     // the container stays up after its last process: stop it (by its prefix: `darling shutdown`)
     let darling = crate::config::get("X86SIM_DARLING").map(PathBuf::from).unwrap_or_else(|| root.join("darling-prefix/bin/darling"));
     let mut stop = std::process::Command::new(darling);
     if rootless {
         stop.env("DARLING_ROOTLESS", "1");
     }
-    let _ = stop.arg("shutdown").env("DPREFIX", &prefix).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let _ = stop.arg("shutdown").env("DPREFIX", &prefix).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     drop(lock);
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = String::from_utf8_lossy(&out.0);
     let mut c = Compiled { files: vec![], warnings: vec![], error: None };
     for l in text.lines() {
         if let Some(f) = l.strip_prefix("file ") {
@@ -264,10 +300,14 @@ fn guest_compile(input: &Path, outdir: &Path, o: &Opts) -> Result<Compiled> {
             c.error = Some(e.to_string());
         }
     }
-    if c.error.is_none() && !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    let Some(status) = status else {
+        c.error = Some(format!("Core ML's compiler did not finish in {} s", LIMIT.as_secs()));
+        return Ok(c);
+    };
+    if c.error.is_none() && !status.success() {
+        let err = String::from_utf8_lossy(&out.1);
         let tail: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        c.error = Some(format!("Core ML's compiler did not finish ({}): {}", out.status, tail[tail.len().saturating_sub(5)..].join(" / ")));
+        c.error = Some(format!("Core ML's compiler did not finish ({status}): {}", tail[tail.len().saturating_sub(5)..].join(" / ")));
     }
     Ok(c)
 }

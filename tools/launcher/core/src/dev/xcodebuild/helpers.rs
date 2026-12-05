@@ -69,7 +69,7 @@ pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
     let what = crate::dev::tools::shim_path("what", "what")?;
     let mut a: Vec<String> = ["--dev-bind", "/", "/", "--overlay-src", "/usr/bin", "--tmp-overlay", "/usr/bin", "--ro-bind"].map(String::from).to_vec();
     a.extend([what.display().to_string(), "/usr/bin/what".into(), "--die-with-parent".into(), "--".into()]);
-    let ok = Command::new(&bwrap).args(&a).arg("/usr/bin/what").arg("-q").arg(&what).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
         eprintln!("x86sim: bwrap cannot give Swift Build a /usr/bin/what here (unprivileged user namespaces with overlayfs are needed); Core ML models will not build");
         return None;

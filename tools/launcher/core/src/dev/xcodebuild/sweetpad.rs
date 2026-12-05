@@ -269,6 +269,8 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         None => Command::new(&sp),
     };
     let mut child = cmd.args(&full).envs(env).stdout(w.try_clone()?).stderr(w).spawn().with_context(|| sp.display().to_string())?;
+    // the Command keeps the pipe's write ends: without this the read below never ends
+    drop(cmd);
     x.last = super::LastBuild { started: Some(super::now()), events: Some(events), ..Default::default() };
     let (mut result, mut diags): (Option<J>, Vec<String>) = (None, vec![]);
     let mut glue = false;
