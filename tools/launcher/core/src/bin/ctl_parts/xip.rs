@@ -29,6 +29,14 @@ enum Cmd {
         #[arg(long, value_parser = member)]
         member: Vec<(String, PathBuf)>,
     },
+    /// The platforms' Library/Application Support (stub executables such as MessagesApplicationExtensionStub) into
+    /// the darwin SDK bundle (`x86sim dev setup sdk --xip` does it; this adds them to an SDK made before)
+    SdkSupport {
+        source: PathBuf,
+        /// the SDK bundle (default: the registered one, SwiftPM's darwin.artifactbundle)
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+    },
     /// Xcode DeviceHub's 3D device models (the iPhone Duo's V68.usdz) into ~/.local/share/x86sim/devicemodels
     Devicemodels {
         source: PathBuf,
@@ -51,6 +59,11 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Applesim { source, out, member } => {
             println!("{}", x86sim_core::applesim::extract_into(&source, &out.unwrap_or_else(x86sim_core::applesim::dir), &member, &mut say)?);
+        }
+        Cmd::SdkSupport { source, sdk } => {
+            let sdk = sdk.unwrap_or_else(x86sim_core::dev::sdk_bundle);
+            let sdk = std::fs::canonicalize(&sdk).unwrap_or(sdk);
+            println!("{} files into {}", x86sim_core::xip::platform_support(&source, &sdk)?, sdk.display());
         }
         Cmd::Devicemodels { source, out } => {
             for p in x86sim_core::devicemodel::extract_into(&source, &out.unwrap_or_else(x86sim_core::devicemodel::dir), &mut say)? {

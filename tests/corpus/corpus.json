@@ -195,7 +195,10 @@
     "SpriteKit",
     "UIKit"
    ],
-   "extensions": []
+   "extensions": [],
+   "prep": [
+    "scene-manifest:Spacequest/Info.plist"
+   ]
   },
   {
    "id": "flappy-fly-bird",
@@ -234,7 +237,10 @@
     "SpriteKit",
     "UIKit"
    ],
-   "extensions": []
+   "extensions": [],
+   "prep": [
+    "scene-manifest:Demo/GlideDemo_iOS/Info.plist"
+   ]
   },
   {
    "id": "glide-tv",
@@ -426,6 +432,9 @@
     "com.apple.usernotifications.service",
     "com.apple.widget-extension",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:scripts/setup_bundle_id ci"
    ]
   },
   {

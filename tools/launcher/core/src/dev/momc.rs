@@ -174,6 +174,19 @@ fn int(v: &str) -> R<i64> {
     super::py::int(v).map_or_else(|| crash(format!("invalid literal for int() with base 10: {}", repr_str(v))), Ok)
 }
 
+/// An integer attribute's default as Apple's momc reads it (NSString's integer value): leading spaces, a sign, the
+/// digits up to the first other character; none is 0 (Moonlight's Integer 32 with defaultValueString="YES": 0)
+fn ns_int(v: &str) -> i64 {
+    let t = v.trim_start();
+    let (neg, body) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let n = body.bytes().take_while(u8::is_ascii_digit).fold(0i64, |n, d| n.saturating_mul(10).saturating_add(i64::from(d - b'0')));
+    if neg { -n } else { n }
+}
+
 fn attr_of(el: &El) -> R<Attr> {
     let name = own(el.get("name"));
     let Some(ty) = el.get("attributeType").and_then(|t| super::ib::xib::num(ATTR_TYPES, t)) else { return die(format!("{} must have a defined type", s(name.as_deref()))) };
@@ -184,7 +197,7 @@ fn attr_of(el: &El) -> R<Attr> {
             700 | 1800 => Default::Str("string", v.into()),
             400 => Default::Str("decimal", v.into()),
             500 | 600 => Default::Float("float", super::py::float(v).map_or_else(|| crash(format!("could not convert string to float: {}", repr_str(v))), Ok)?),
-            _ => Default::Number(int(v)?),
+            _ => Default::Number(ns_int(v)),
         }),
     };
     if let Some(t) = el.get("defaultDateTimeInterval") {
@@ -1194,6 +1207,15 @@ mod tests {
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Integer defaults as Apple's momc 27 stores them (checked on a Mac: Moonlight's defaultValueString="YES" on an
+    /// Integer 32 is 0)
+    #[test]
+    fn integer_default_like_nsstring() {
+        for (v, n) in [("YES", 0), ("0", 0), ("10000", 10000), (" 42", 42), ("-7", -7), ("+3", 3), ("12abc", 12), ("", 0), ("1.9", 1)] {
+            assert_eq!(ns_int(v), n, "{v:?}");
+        }
     }
 
     /// The Python original's output for a model with every attribute type, defaults (decimal, date, boxed numbers and

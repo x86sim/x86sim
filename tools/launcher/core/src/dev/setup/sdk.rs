@@ -238,6 +238,12 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
                 let _ = std::fs::remove_dir_all(side("SiriSSUKitModel"));
                 say(&format!("could not read Xcode's SiriSSUKitModel resources from the .xip ({e:#}); ship builds with App Shortcuts need SSU_RESOURCES"));
             }
+            // the platforms' stub executables Swift Build copies into products (iMessage sticker / app extensions'
+            // MessagesApplicationExtensionStub); xtool's SDK has no Library/Application Support
+            match crate::xip::platform_support(x, &cached) {
+                Ok(n) => say(&format!("Xcode's platform stubs: {n} files")),
+                Err(e) => say(&format!("could not read the platforms' Library/Application Support from the .xip ({e:#}); Messages extensions will not build")),
+            }
         }
     }
     register(&cached, say)?;

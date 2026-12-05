@@ -87,6 +87,42 @@ def fetch(app, work):
     return d
 
 
+def scene_manifest(src, rel):
+    """iOS 27 refuses to launch an app built with its SDK that has no UIScene life cycle ("UIScene life cycle is
+    required", Apple's simulator too): a storyboard app gets the scene manifest Xcode's template writes, its main
+    storyboard as the scene's"""
+    import plistlib
+    path = os.path.join(src, rel)
+    with open(path, "rb") as f:
+        d = plistlib.load(f)
+    if "UIApplicationSceneManifest" in d:
+        return
+    board = d.get("UIMainStoryboardFile")
+    if not board:
+        raise RuntimeError("%s: no UIMainStoryboardFile for a scene manifest" % rel)
+    d["UIApplicationSceneManifest"] = {"UIApplicationSupportsMultipleScenes": False, "UISceneConfigurations": {
+        "UIWindowSceneSessionRoleApplication": [{"UISceneConfigurationName": "Default Configuration", "UISceneStoryboardFile": board}]}}
+    with open(path, "wb") as f:
+        plistlib.dump(d, f)
+
+
+def run_step(src, cmd):
+    """A command of the project's own (its CI setup), run with bash in the checkout"""
+    r = subprocess.run(["bash", "-c", cmd], cwd=src, capture_output=True, text=True, timeout=600)
+    if r.returncode:
+        raise RuntimeError("%s: %s" % (cmd, (r.stderr or r.stdout).strip()[-600:]))
+
+
+PREP = {"scene-manifest": scene_manifest, "run": run_step}
+
+
+def prep(app, src):
+    """The entry's prep steps ("NAME:ARG"), each one safe to run again"""
+    for step in app.get("prep", []):
+        name, _, arg = step.partition(":")
+        PREP[name](src, arg)
+
+
 def default_mcp():
     p = mcp_dev.default_mcp()
     return p if os.path.exists(p) else "/srv/projects/x86sim/tools/launcher/target/release/x86sim"
@@ -100,6 +136,10 @@ def run_app(app, a, work, phone, log):
     except Exception as e:  # noqa: BLE001
         return dict(res, status="fetch-failed", detail=str(e)[-800:])
     res["fetch_s"] = round(time.monotonic() - t0)
+    try:
+        prep(app, src)
+    except Exception as e:  # noqa: BLE001
+        return dict(res, status="prep-failed", detail=str(e)[-800:])
     env = dict(os.environ)
     env.pop("XCODE_SCHEME", None)
     if app.get("scheme"):

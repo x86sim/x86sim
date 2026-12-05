@@ -5,6 +5,7 @@
 use crate::aar::{skip, Pbzx};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
+use std::os::unix::ffi::OsStringExt;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
@@ -209,23 +210,65 @@ pub fn version_plist(xip: &Path) -> Result<(Vec<u8>, String)> {
 /// Xcode's SiriSSUKitModel resources (the App Shortcuts phrase lists ship builds train with) out of an Xcode.xip into
 /// DEST; false when the .xip has none
 pub fn siri_ssu(xip: &Path, dest: &Path) -> Result<bool> {
-    const DIR: &str = "Contents/Frameworks/SiriSSUKitModel.framework/Versions/A/Resources";
-    let mut found = false;
+    Ok(dirs(xip, &[(SIRI_SSU, dest)])? > 0)
+}
+
+pub const SIRI_SSU: &str = "Contents/Frameworks/SiriSSUKitModel.framework/Versions/A/Resources";
+
+/// Where a platform keeps the stub executables Swift Build copies into products (Messages app extensions'
+/// MessagesApplicationExtensionStub, ...): Xcode.app/Contents/Developer/Platforms/<P>.platform/<this>
+pub const PLATFORM_SUPPORT: &str = "Library/Application Support";
+
+/// Every platform's PLATFORM_SUPPORT dir out of an Xcode.xip into SDK (a darwin SDK bundle: SDK/Developer/Platforms/...),
+/// in one read; the number of files taken
+pub fn platform_support(xip: &Path, sdk: &Path) -> Result<usize> {
+    let mut n = 0;
     walk(xip, &mut |e, r| {
-        let Some(rel) = e.name.strip_prefix(DIR).filter(|r| r.is_empty() || r.starts_with('/')) else { return Ok(true) };
-        found = true;
-        let to = dest.join(rel.trim_start_matches('/'));
-        match e.mode & 0o170000 {
-            0o040000 => std::fs::create_dir_all(&to)?,
-            0o100000 => {
-                std::fs::create_dir_all(to.parent().unwrap())?;
-                std::io::copy(r, &mut std::fs::File::create(&to)?)?;
+        let Some(rest) = e.name.strip_prefix("Contents/Developer/Platforms/") else { return Ok(true) };
+        let Some((platform, rel)) = rest.split_once('/') else { return Ok(true) };
+        if !platform.ends_with(".platform") || !(rel == PLATFORM_SUPPORT || rel.starts_with(&format!("{PLATFORM_SUPPORT}/"))) {
+            return Ok(true);
+        }
+        n += take(e, r, &sdk.join("Developer/Platforms").join(platform).join(rel))?;
+        Ok(true)
+    })?;
+    Ok(n)
+}
+
+/// The members under each PREFIX of an Xcode.xip (paths as in Xcode.app) into its DEST, in one read; the number of
+/// files taken
+pub fn dirs(xip: &Path, map: &[(&str, &Path)]) -> Result<usize> {
+    let mut n = 0;
+    walk(xip, &mut |e, r| {
+        for (dir, dest) in map {
+            if let Some(rel) = e.name.strip_prefix(dir).filter(|r| r.is_empty() || r.starts_with('/')) {
+                n += take(e, r, &dest.join(rel.trim_start_matches('/')))?;
             }
-            _ => {}
         }
         Ok(true)
     })?;
-    Ok(found)
+    Ok(n)
+}
+
+/// One member written to TO (a dir, a file with its mode, a link): 1 for a file
+fn take(e: &Entry, r: &mut dyn Read, to: &Path) -> Result<usize> {
+    use std::os::unix::fs::PermissionsExt;
+    match e.mode & 0o170000 {
+        0o040000 => std::fs::create_dir_all(to)?,
+        0o100000 => {
+            std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+            std::io::copy(r, &mut std::fs::File::create(to)?)?;
+            std::fs::set_permissions(to, std::fs::Permissions::from_mode(e.mode & 0o777))?;
+            return Ok(1);
+        }
+        0o120000 => {
+            std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+            let _ = std::fs::remove_file(to);
+            std::os::unix::fs::symlink(std::ffi::OsString::from_vec(read_all(r)?), to)?;
+        }
+        _ => {}
+    }
+    Ok(0)
 }
 
 /// All of a member's data
