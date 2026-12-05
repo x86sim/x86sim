@@ -461,17 +461,26 @@ pub fn patch_toolchain(root: &Path) -> Result<Vec<String>> {
     Ok(warn)
 }
 
-/// OpenAppleMacros at the pinned commit (+ tools/dev/patches: @State on a backticked property) as the SDK's macro
+/// OpenAppleMacros at the pinned commit (+ tools/dev/patches: @State on a backticked property, @Entry on an optional
+/// without a default) as the SDK's macro
 /// plugin server, its modules outranking the toolchain's through empty plugin stubs
 pub fn install_oam(say: Say) -> Result<()> {
     let p = pins::get("oam");
     let bundle = sdk_bundle();
     let src = home().join(".cache/omarchy-apple-dev").join(format!("oam-{}", p.commit));
     fetch_commit(&p.repo, &p.commit, &src)?;
-    let patch = assets().join("patches/OpenAppleMacros-backticked-state.patch");
-    let applied = Command::new("git").arg("-C").arg(&src).args(["apply", "--reverse", "--check"]).arg(&patch).stderr(Stdio::null()).status()?.success();
-    if !applied {
-        super::pods::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(&patch))?;
+    // every tools/dev/patches/OpenAppleMacros-*.patch, in name order, each once
+    let mut patches: Vec<PathBuf> = std::fs::read_dir(assets().join("patches"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("OpenAppleMacros-") && n.to_string_lossy().ends_with(".patch")))
+        .collect();
+    patches.sort();
+    for patch in &patches {
+        let applied = Command::new("git").arg("-C").arg(&src).args(["apply", "--reverse", "--check"]).arg(patch).stderr(Stdio::null()).status()?.success();
+        if !applied {
+            super::pods::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(patch))?;
+        }
     }
     say(&format!("Building OpenAppleMacrosServer {} (first run: about 5 minutes)", p.commit));
     swift_build(&src, &["-c", "release", "--build-system", "native", "--static-swift-stdlib", "--product", "OpenAppleMacrosServer"], say)?;

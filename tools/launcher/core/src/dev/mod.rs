@@ -376,7 +376,13 @@ pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<Pat
         }
         _ => {}
     }
-    let app = logged(&p, say, |say| build::build(&p, &o.platform, false, o.release, say))?;
+    // Flutter builds for devices only (its iOS AOT compiler makes no simulator code here); x86Sim's install converts a
+    // device build for the simulator, so dev build / run / test on an iPhone or iPad take that build
+    let device = p.kind == Kind::Flutter && o.platform == "ios";
+    if device {
+        say("== Flutter: a device build (x86sim dev flutter build), which the install converts for the simulator");
+    }
+    let app = logged(&p, say, |say| build::build(&p, &o.platform, device, o.release, say))?;
     remember(&p.dir, None);
     Ok(app)
 }

@@ -765,6 +765,9 @@
     "com.apple.share-services",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp IceCubesApp.xcconfig.template IceCubesApp.xcconfig"
    ]
   },
   {
@@ -815,6 +818,9 @@
     "com.apple.share-services",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp IceCubesApp.xcconfig.template IceCubesApp.xcconfig"
    ]
   },
   {
@@ -864,7 +870,11 @@
     "UserNotifications",
     "os"
    ],
-   "extensions": []
+   "extensions": [],
+   "prep": [
+    "run:git lfs install --local >/dev/null && git lfs pull && make audio fonts secrets && W=$(mktemp) && curl -sfL https://raw.githubusercontent.com/dwyl/english-words/20f5cc9b3f0ccc8ce45d814c532b7c2031bba31c/words_alpha.txt | tr -d '\\r' > $W && sed \"s#/usr/share/dict/words#$W#\" Makefile > Makefile.corpus && make -f Makefile.corpus words-import-sqlite && rm -f $W Makefile.corpus"
+   ],
+   "note": "make bootstrap-client (README) with a public word list: its dictionary import reads macOS's /usr/share/dict/words"
   },
   {
    "id": "mastodon",
@@ -1582,7 +1592,7 @@
    "commit": "2e543d696f2916d1de652fd6df1772d370f7c65d",
    "license": "Apache-2.0",
    "dir": "app/iosApp",
-   "scheme": "",
+   "scheme": "KotlinConfAppScheme",
    "device": "iphone",
    "tier": 2,
    "kind": "kmp",

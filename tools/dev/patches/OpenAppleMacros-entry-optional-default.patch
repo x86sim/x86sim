@@ -1,0 +1,18 @@
+diff --git a/Sources/SwiftUIMacros/EntryMacro.swift b/Sources/SwiftUIMacros/EntryMacro.swift
+index fd2ed6b..be36237 100644
+--- a/Sources/SwiftUIMacros/EntryMacro.swift
++++ b/Sources/SwiftUIMacros/EntryMacro.swift
+@@ -59,7 +59,12 @@ struct EntryMacro: PeerMacro, AccessorMacro {
+             ]
+         }
+ 
+-        guard let initializer = binding.initializer else {
++        // an optional without a default is nil, as Apple's EntryMacro (Xcode 27.2) expands it: `static var
++        // defaultValue: T? = nil` (LNPopupUI's `@Entry var x: Consumer<CGFloat>?`)
++        let nilDefault: InitializerClauseSyntax? = binding.typeAnnotation?.type.is(OptionalTypeSyntax.self) == true
++            || binding.typeAnnotation?.type.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true
++            ? InitializerClauseSyntax(value: NilLiteralExprSyntax()) : nil
++        guard let initializer = binding.initializer ?? nilDefault else {
+             let position = binding.endPositionBeforeTrailingTrivia
+             context.diagnose(Diagnostic(
+                 node: pattern,
