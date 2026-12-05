@@ -190,9 +190,15 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
             // a collection cell's content view in the old <view key="contentView"> form: Interface Builder archives a
             // plain Auto Layout view pinned to the cell's edges, whatever the element says
             let old = kind == Kind::CollectionCell && cv.tag == "view";
-            let c = if old { old_content_view(g, cv, el)? } else { view_as(g, cv, cls, Kind::View, cvsize)? };
+            let c = if old {
+                old_content_view(g, cv, el)?
+            } else if kind == Kind::CardView {
+                card_content(g, cv)?
+            } else {
+                view_as(g, cv, cls, Kind::View, cvsize)?
+            };
             content_obj = Some(c);
-            if kind != Kind::Effect && kind != Kind::CardView {
+            if kind != Kind::Effect {
                 subs.push(c);
             }
         }
@@ -268,7 +274,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     children.extend(cons);
     children.extend(guides);
     children.extend(legacy_guides.iter().copied());
-    if let (Some(c), Kind::Effect | Kind::CardView) = (content_obj, kind) {
+    if let (Some(c), Kind::Effect) = (content_obj, kind) {
         children.push(c);
     }
     children.extend(subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)));
@@ -296,6 +302,13 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Kind::WebView => web_view(g, el, o)?,
         Kind::ArScn => ar_scn(g, el, o)?,
         Kind::TabBar => tab_bar(g, el, o)?,
+        Kind::CardView => {
+            control(g, el, o)?;
+            if let Some(c) = content_obj {
+                g.r(o, "TVContentView", c);
+            }
+            g.s(o, "TVFocusSizeIncrease", "{-20, -20, -20, -20}");
+        }
         Kind::Refresh => {
             control(g, el, o)?;
             g.i(o, "UIRefreshControlStyle", 2);
@@ -978,6 +991,10 @@ fn scroll<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 
 fn switch<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
+    // a switch sizes itself: its document frame comes back as a key-value pair
+    if let Some(f) = g.frame_of(el) {
+        g.frames.push((o, f));
+    }
     g.flag(o, "UISwitchEnabled", true);
     g.flag(o, "UISwitchOn", g.yes(el, "on"));
     if let Some(c) = g.color_key(el, "onTintColor")? {
@@ -1235,7 +1252,18 @@ pub fn accessibility(g: &mut G) -> R<Vec<usize>> {
 
 /// UINibKeyValuePairsKey's entries: userDefinedRuntimeAttributes
 pub fn runtime_attributes(g: &mut G) -> R<Vec<usize>> {
-    let mut out = vec![];
+    let mut out = std::mem::take(&mut g.made_kv);
+    for (o, [x, y, w, h]) in std::mem::take(&mut g.frames) {
+        let v = g.obj("NSValue");
+        g.i(v, "NS.special", 3);
+        let f = |n: f64| crate::dev::py::fmt_g(n, 17);
+        g.s(v, "NS.rectval", &format!("{{{{{}, {}}}, {{{}, {}}}}}", f(x), f(y), f(w), f(h)));
+        let p = g.obj("UINibKeyValuePair");
+        g.r(p, "UIObject", o);
+        g.r(p, "UIValue", v);
+        g.s(p, "UIKeyPath", "frame");
+        out.push(p);
+    }
     for (o, el) in std::mem::take(&mut g.kv) {
         let Some(u) = g.kid(el, "userDefinedRuntimeAttributes") else { continue };
         for a in g.kids(u, "userDefinedRuntimeAttribute") {
@@ -1280,18 +1308,19 @@ pub fn runtime_attributes(g: &mut G) -> R<Vec<usize>> {
                     let n = |k| g.num(p, k).map(|v| v.unwrap_or(0.0));
                     let (x, y, w, h) = (n("x")?, n("y")?, n("width")?, n("height")?);
                     let v = g.obj("NSValue");
+                    let f = |n: f64| crate::dev::py::fmt_g(n, 17);
                     match ty {
                         "point" => {
                             g.i(v, "NS.special", 1);
-                            g.geom(v, "NS.pointval", &[x, y]);
+                            g.s(v, "NS.pointval", &format!("{{{}, {}}}", f(x), f(y)));
                         }
                         "size" => {
                             g.i(v, "NS.special", 2);
-                            g.geom(v, "NS.sizeval", &[w, h]);
+                            g.s(v, "NS.sizeval", &format!("{{{}, {}}}", f(w), f(h)));
                         }
                         _ => {
                             g.i(v, "NS.special", 3);
-                            g.geom(v, "NS.rectval", &[x, y, w, h]);
+                            g.s(v, "NS.rectval", &format!("{{{{{}, {}}}, {{{}, {}}}}}", f(x), f(y), f(w), f(h)));
                         }
                     }
                     v
@@ -1779,7 +1808,7 @@ fn tab_bar<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 /// An old-form collection cell content view: frame, subviews and constraints only, opaque, not translating its mask
 fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     g.take(cv);
-    g.skip(cv, &["key", "opaque", "clipsSubviews", "multipleTouchEnabled", "contentMode"]);
+    g.skip(cv, &["key", "opaque", "clipsSubviews", "multipleTouchEnabled", "contentMode", "insetsLayoutMarginsFromSafeArea"]);
     if let Some(m) = g.keyed(cv, "autoresizingMask", "autoresizingMask") {
         g.skip(m, &RESIZE.map(|r| r.0));
     }
@@ -1902,4 +1931,27 @@ fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     g.flag(o, "UITextAllowsNumberPadPopover", true);
     Ok(())
+}
+
+/// A tvOS card's content view: Apple's wrapper (rounded, clipped) around the document's content view
+fn card_content<'a>(g: &mut G<'a>, cv: &'a El) -> R<usize> {
+    let inner = view_as(g, cv, "UIView", Kind::View, None)?;
+    let w = g.obj("_TVCardContentView");
+    g.flag(w, "UIDeepDrawRect", true);
+    g.flag(w, "UIOpaque", true);
+    g.flag(w, "UIAutoresizeSubviews", true);
+    g.flag(w, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
+    g.s(w, "UIViewContentHuggingPriority", "{1000, 1000}");
+    g.set(w, "UIViewSemanticContentAttribute", Val::I8(0));
+    g.r(w, "TVCustomSubviewContainerView", inner);
+    for (k, v) in [("layer.masksToBounds", 1), ("layer.cornerRadius", 12)] {
+        let n = g.number_i(v);
+        let p = g.obj("UINibKeyValuePair");
+        g.r(p, "UIObject", w);
+        g.r(p, "UIValue", n);
+        g.s(p, "UIKeyPath", k);
+        g.made_kv.push(p);
+    }
+    g.tree.push((w, vec![inner]));
+    Ok(w)
 }

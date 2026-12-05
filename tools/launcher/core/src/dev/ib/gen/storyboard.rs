@@ -56,6 +56,8 @@ struct Board<'a> {
     parent: HashMap<&'a str, &'a str>,
     /// the device's size for root views
     size: Option<(f64, f64)>,
+    /// a scene's other top-level objects (extra views), by its controller's id: they live in the controller's nib
+    extras: HashMap<&'a str, Vec<&'a El>>,
 }
 
 impl<'a> Board<'a> {
@@ -91,9 +93,14 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         let (w, h) = DEVICES.iter().find(|(n, _)| Some(*n) == d.get("id")).map(|(_, s)| *s)?;
         Some(if d.get("orientation") == Some("landscape") { (h, w) } else { (w, h) })
     });
-    let mut board = Board { doc, vcs: HashMap::new(), parent: HashMap::new(), size };
+    let mut board = Board { doc, vcs: HashMap::new(), parent: HashMap::new(), size, extras: HashMap::new() };
     for sc in &scenes {
-        for o in sc.find("objects").map(|o| o.kids.iter().collect::<Vec<_>>()).unwrap_or_default() {
+        let objs: Vec<&El> = sc.find("objects").map(|o| o.kids.iter().collect()).unwrap_or_default();
+        if let Some(vc) = objs.iter().find(|o| base_class(&o.tag).is_some()) {
+            let ex: Vec<&El> = objs.iter().filter(|o| o.tag != "placeholder" && base_class(&o.tag).is_none()).copied().collect();
+            board.extras.insert(vc.get("id").unwrap_or(""), ex);
+        }
+        for o in objs {
             if base_class(&o.tag).is_some() {
                 if let Some(id) = o.get("id") {
                     board.vcs.insert(id, o);
@@ -196,7 +203,9 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
     let fr = g.proxy("IBFirstResponder");
     let sb = g.proxy("UIStoryboardPlaceholder");
     let c = controller(&mut g, board, vc, None, true, sb)?;
-    let top = [fo, fr, sb, c];
+    let mut top = vec![fo, fr, sb];
+    top.extend(std::mem::take(&mut g.extra_top));
+    top.push(c);
     g.resolve_items()?;
     let mut conns = vec![];
     for cn in std::mem::take(&mut g.conns) {
@@ -218,7 +227,8 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     let base = base_class(&vc.tag).unwrap();
     g.a(vc, "customClass");
     let cls = super::super::swift_class(&g.ctx, vc);
-    let swap = top || cls.as_deref().is_some_and(|c| c != base);
+    // top-level controllers are class swappers (an AVKit player controller without a subclass is not)
+    let swap = (top && base != "AVPlayerViewController") || cls.as_deref().is_some_and(|c| c != base);
     let o = g.obj(if swap { "UIClassSwapper" } else { base });
     let id = vc.get("id").unwrap_or("");
     g.ids.insert(id.into(), o);
@@ -261,6 +271,17 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
         g.r(o, "UIExternalObjectsTableForViewLoading", d);
         g.s(o, "UINibName", &vn);
         g.pending_ext.push((d, up, vc));
+    }
+    // the scene's extra top-level objects: kept alive by the controller, in this nib
+    let extras = board.extras.get(id).cloned().unwrap_or_default();
+    if !extras.is_empty() {
+        let mut objs = vec![];
+        for e in extras {
+            objs.push(view::object(g, e)?);
+        }
+        let a = g.array("NSArray", &objs);
+        g.r(o, "UITopLevelObjectsToKeepAliveFromStoryboard", a);
+        g.extra_top.extend(objs);
     }
     if let Some(si) = g.a(vc, "storyboardIdentifier") {
         g.s(o, "UIStoryboardIdentifier", si);
@@ -329,7 +350,8 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
                 let Some(d) = g.a(s, "destination").and_then(|d| board.vcs.get(d)) else { gen_refuse!("{}: relationship segue to a missing controller", g.path) };
                 children.push((rel, *d));
             } else {
-                templates.push(segue_template(g, board, s)?);
+                let t = segue_template(g, board, s)?;
+                templates.push(t);
             }
         }
     }
@@ -381,6 +403,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if !templates.is_empty() {
         let a = g.array("NSArray", &templates);
         g.r(o, "UIStoryboardSegueTemplates", a);
+        for &t in &templates {
+            let c = g.outlet("viewController", t, o);
+            g.conns.push(Conn::Made(c));
+        }
     }
     for (d, up, _) in std::mem::take(&mut g.pending_ext) {
         for (name, what) in up {
@@ -400,7 +426,7 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if let Some(cs) = vc.kids.iter().find(|k| k.tag == "connections") {
         g.take(cs);
         for k in &cs.kids {
-            if k.tag == "outlet" && k.get("destination").is_some_and(|d| in_controller_nib(vc, d)) {
+            if k.tag == "outlet" && k.get("destination").is_some_and(|d| in_controller_nib(board, vc, d)) {
                 g.take(k);
                 g.conns.push(Conn::Outlet { src: o, el: k });
             }
@@ -422,9 +448,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     Ok(o)
 }
 
-/// Whether an object id lives in a controller's own nib (its navigation item and bar items)
-fn in_controller_nib(vc: &El, id: &str) -> bool {
-    vc.kids.iter().filter(|k| !matches!(k.get("key"), Some("view" | "refreshControl"))).any(|k| k.iter().iter().any(|e| e.get("id") == Some(id)))
+/// Whether an object id lives in a controller's own nib (its navigation item, bar items, the scene's extra objects)
+fn in_controller_nib(board: &Board, vc: &El, id: &str) -> bool {
+    let extra = board.extras.get(vc.get("id").unwrap_or("")).is_some_and(|ex| ex.iter().any(|e| e.iter().iter().any(|x| x.get("id") == Some(id))));
+    extra || vc.kids.iter().filter(|k| !matches!(k.get("key"), Some("view" | "refreshControl"))).any(|k| k.iter().iter().any(|e| e.get("id") == Some(id)))
 }
 
 const MODAL_STYLES: [(&str, i64); 9] = [
@@ -640,6 +667,12 @@ fn segue_template<'a>(g: &mut G<'a>, board: &Board<'a>, s: &'a El) -> R<usize> {
             g.s(o, "UISegueClassName", &c);
             o
         }
+        "embed" => {
+            let o = g.obj("UIStoryboardEmbedSegueTemplate");
+            g.flag(o, "UIPerformOnViewLoad", true);
+            g.nil(o, "UIContainerView");
+            o
+        }
         "presentation" | "modal" => {
             let o = g.obj("UIStoryboardPresentationSegueTemplate");
             if let Some(v) = g.enum_attr(s, "modalPresentationStyle", &MODAL_STYLES)? {
@@ -735,10 +768,7 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
         let r = view::view(&mut g, rc, None)?;
         g.r(v, "UIRefreshControl", r);
     }
-    // other scene objects: gesture recognizers, extra views
-    for o in objs.kids.iter().filter(|o| o.tag != "placeholder" && base_class(&o.tag).is_none()) {
-        top.push(view::object(&mut g, o)?);
-    }
+    let _ = objs;
     if let Some(lg) = vc.find("layoutGuides") {
         g.take(lg);
     }
@@ -748,7 +778,7 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     let mut view_outlet = None;
     if let Some(cs) = vc.kids.iter().find(|k| k.tag == "connections") {
         for k in cs.kids.iter().filter(|k| k.tag == "outlet" || k.tag == "outletCollection") {
-            if k.get("destination").is_some_and(|d| in_controller_nib(vc, d)) {
+            if k.get("destination").is_some_and(|d| in_controller_nib(board, vc, d)) {
                 continue;
             }
             g.take(k);

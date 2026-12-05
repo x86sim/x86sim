@@ -104,6 +104,12 @@ pub struct G<'a> {
     /// objects with accessibility, runtime attributes, trait variations: (object, element)
     pub access: Vec<(usize, &'a El)>,
     pub kv: Vec<(usize, &'a El)>,
+    /// switches' document frames, archived as key-value pairs
+    pub frames: Vec<(usize, [f64; 4])>,
+    /// key-value pairs made already (a tvOS card's layer settings)
+    pub made_kv: Vec<usize>,
+    /// a storyboard controller nib's extra top-level objects
+    pub extra_top: Vec<usize>,
     /// the IB object tree as (object, children), for UINibObjectsKey
     pub tree: Vec<(usize, Vec<usize>)>,
     pub colors: HashMap<String, usize>,
@@ -151,6 +157,9 @@ impl<'a> G<'a> {
             conns: vec![],
             access: vec![],
             kv: vec![],
+            frames: vec![],
+            made_kv: vec![],
+            extra_top: vec![],
             tree: vec![],
             colors: HashMap::new(),
             fonts: HashMap::new(),
@@ -668,6 +677,10 @@ impl<'a> G<'a> {
                 let id = el.get("id").unwrap_or("");
                 let dst = self.ids[id];
                 self.skip(el, &["destination", "kind", "identifier", "id", "customClass", "modalPresentationStyle", "animates"]);
+                // an embed segue: its template learns the container view
+                if el.get("kind") == Some("embed") {
+                    return Ok(self.outlet("containerView", dst, src));
+                }
                 let o = self.obj("UIRuntimeEventConnection");
                 self.s(o, "UILabel", "perform:");
                 self.r(o, "UISource", src);
