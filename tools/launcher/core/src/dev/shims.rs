@@ -519,8 +519,8 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
     Err(e).with_context(|| real.display().to_string())
 }
 
-/// `metal` / `metallib` for Swift Build's Metal compile and link tasks (it runs them by name from the platform's
-/// Developer/usr/bin): Apple's own Metal toolchain under Darling, build/linux-metal.sh (sdks/metal-toolchain-<build>,
+/// `metal` / `metallib` for Swift Build's Metal compile and link tasks (it runs them by name from the SDK's
+/// Developer/usr/bin; xcrun from the platform's): Apple's own Metal toolchain under Darling, build/linux-metal.sh (sdks/metal-toolchain-<build>,
 /// fetched from Apple by build/metal-toolchain.py; same output as a Mac's)
 pub fn metal(args: Vec<OsString>) -> Result<i32> {
     metal_tool("metal", args)
