@@ -33,6 +33,21 @@ pub fn cache_dir() -> PathBuf {
     home().join(".cache/xtool")
 }
 
+/// The newest (by time) entry of the SDK cache named darwin-*SUFFIX
+fn newest_cached(suffix: &str) -> Option<PathBuf> {
+    crate::dev::ship::glob_dir(&cache_dir(), "darwin-", suffix).into_iter().filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max().map(|x| x.1)
+}
+
+/// Xcode's SiriSSUKitModel resources (App Shortcuts training): $SSU_RESOURCES, else as kept beside the newest SDK cache
+pub fn ssu_resources() -> Option<PathBuf> {
+    std::env::var_os("SSU_RESOURCES").filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| newest_cached(".xtoolsdk.SiriSSUKitModel"))
+}
+
+/// Where the SiriSSUKitModel resources of the newest SDK cache go
+pub fn ssu_dir() -> Option<PathBuf> {
+    newest_cached(".xtoolsdk").map(|p| PathBuf::from(format!("{}.SiriSSUKitModel", p.display())))
+}
+
 /// An extracted Xcode.app to build the SDK from when no .xip is given (~/xcode-apple-sdk-src/Xcode.app)
 pub fn source_app() -> Option<PathBuf> {
     Some(home().join("xcode-apple-sdk-src/Xcode.app")).filter(|p| p.is_dir())

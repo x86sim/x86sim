@@ -37,6 +37,14 @@ enum Cmd {
         #[arg(long)]
         sdk: Option<PathBuf>,
     },
+    /// Xcode's SiriSSUKitModel resources (App Shortcuts training) beside the newest darwin SDK cache
+    /// (~/.cache/xtool/darwin-*.xtoolsdk.SiriSSUKitModel; `x86sim dev setup sdk --xip` does it)
+    SiriSsu {
+        source: PathBuf,
+        /// where to put them (default: beside the newest SDK cache)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Xcode DeviceHub's 3D device models (the iPhone Duo's V68.usdz) into ~/.local/share/x86sim/devicemodels
     Devicemodels {
         source: PathBuf,
@@ -64,6 +72,15 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             let sdk = sdk.unwrap_or_else(x86sim_core::dev::sdk_bundle);
             let sdk = std::fs::canonicalize(&sdk).unwrap_or(sdk);
             println!("{} files into {}", x86sim_core::xip::platform_support(&source, &sdk)?, sdk.display());
+        }
+        Cmd::SiriSsu { source, out } => {
+            let out = match out {
+                Some(o) => o,
+                None => x86sim_core::dev::setup::sdk::ssu_dir().ok_or_else(|| anyhow::anyhow!("no darwin SDK cache in ~/.cache/xtool: pass --out"))?,
+            };
+            let _ = std::fs::remove_dir_all(&out);
+            anyhow::ensure!(x86sim_core::xip::siri_ssu(&source, &out)?, "{}: no SiriSSUKitModel resources", source.display());
+            println!("{}", out.display());
         }
         Cmd::Devicemodels { source, out } => {
             for p in x86sim_core::devicemodel::extract_into(&source, &out.unwrap_or_else(x86sim_core::devicemodel::dir), &mut say)? {

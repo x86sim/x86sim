@@ -26,6 +26,9 @@ pub struct Opts {
     /// the linked executable: nothing is extracted unless it loads AppIntents
     #[arg(long)]
     pub binary_file: Option<PathBuf>,
+    /// extract without looking at the binary (a package's object file)
+    #[arg(long)]
+    pub force: bool,
     /// the iPhoneOS SDK (UTType identifiers)
     #[arg(long)]
     pub sdk_root: Option<PathBuf>,
@@ -776,54 +779,151 @@ fn get<'a>(y: &'a Y, k: &str) -> Option<&'a Y> {
     }
 }
 
+/// The languages with SiriSSUKitModel resources and the region each is spoken in by default (CLDR likely subtags)
+const DEFAULT_REGION: [(&str, &str); 19] = [
+    ("ar", "EG"),
+    ("da", "DK"),
+    ("de", "DE"),
+    ("en", "US"),
+    ("es", "ES"),
+    ("fi", "FI"),
+    ("fr", "FR"),
+    ("he", "IL"),
+    ("it", "IT"),
+    ("ja", "JP"),
+    ("ko", "KR"),
+    ("ms", "MY"),
+    ("nb", "NO"),
+    ("nl", "NL"),
+    ("pt", "BR"),
+    ("ru", "RU"),
+    ("sv", "SE"),
+    ("th", "TH"),
+    ("tr", "TR"),
+];
+
+/// A locale's SiriSSUKitModel resource of KIND (prefix, standardAppShortcutNegatives), as Xcode 27 picks it: the
+/// locale's own file ("pt", "zh_CN"); for "en_GB" the language's; for a BCP 47 tag the language's only in its
+/// default region ("pt-BR", "de-DE"; not "en-GB", "pt-PT", "zh-Hans")
 fn resource_ref(res: &Path, kind: &str, locale: &str) -> Option<String> {
-    res.join(kind).join(format!("{locale}.yaml")).is_file().then(|| format!("ssu://Resources/{kind}/{locale}.yaml"))
+    let file = |n: &str| res.join(kind).join(format!("{n}.yaml")).is_file().then(|| format!("ssu://Resources/{kind}/{n}.yaml"));
+    if let Some(f) = file(locale) {
+        return Some(f);
+    }
+    if let Some((lang, _)) = locale.split_once('_') {
+        return file(lang);
+    }
+    match locale.split_once('-') {
+        Some((lang, region)) if DEFAULT_REGION.contains(&(lang, region)) => file(lang),
+        _ => None,
+    }
 }
 
-/// None when there are no App Shortcuts (Xcode: "No AppShortcuts found - Skipping.")
-fn ssu_model(data: &Value, bundle_id: &str, app_name: &str, locale: Option<&str>, res: &Path) -> Result<Option<Y>> {
+/// A strings table of a bundle's .lproj: compiled (binary / XML property list) or text; empty when there is none
+fn strings_table(p: &Path) -> Result<plist::Dictionary> {
+    let Ok(b) = std::fs::read(p) else { return Ok(Default::default()) };
+    if let Ok(d) = plist::from_bytes::<plist::Dictionary>(&b) {
+        return Ok(d);
+    }
+    let text = match b.as_slice() {
+        [0xff, 0xfe, r @ ..] => String::from_utf16_lossy(&r.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        [0xfe, 0xff, r @ ..] => String::from_utf16_lossy(&r.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        _ => String::from_utf8_lossy(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).into_owned(),
+    };
+    let v = crate::dev::pbxproj::parse(&format!("{{{text}}}")).with_context(|| p.display().to_string())?;
+    Ok(v.into_dictionary().unwrap_or_default())
+}
+
+/// What App Shortcuts training reads for one locale
+pub struct Locale {
+    pub name: String,
+    app_name: String,
+    /// Localizable.strings (enum cases' and entities' names)
+    names: plist::Dictionary,
+    /// AppShortcuts.strings (phrases)
+    phrases: plist::Dictionary,
+    prefix: Option<String>,
+    negatives: Option<String>,
+}
+
+impl Locale {
+    /// LOCALE of a bundle: its LPROJ dir's strings (when the bundle has one), APP_NAME unless InfoPlist.strings names it
+    pub fn read(name: &str, lproj: Option<&Path>, app_name: &str, res: &Path) -> Result<Locale> {
+        let table = |t: &str| lproj.map(|d| strings_table(&d.join(t))).transpose().map(Option::unwrap_or_default);
+        let info = table("InfoPlist.strings")?;
+        let s = |k: &str| info.get(k).and_then(plist::Value::as_string).filter(|v| !v.is_empty());
+        Ok(Locale {
+            name: name.to_string(),
+            app_name: s("CFBundleDisplayName").or(s("CFBundleName")).unwrap_or(app_name).to_string(),
+            names: table("Localizable.strings")?,
+            phrases: table("AppShortcuts.strings")?,
+            prefix: resource_ref(res, "prefix", name),
+            negatives: resource_ref(res, "standardAppShortcutNegatives", name),
+        })
+    }
+
+    fn name_of(&self, key: &str) -> String {
+        self.names.get(key).and_then(plist::Value::as_string).unwrap_or(key).to_string()
+    }
+
+    /// A shortcut's phrases in this locale: the ones AppShortcuts.strings translates, else all of them as written
+    fn phrases(&self, keys: &[&str]) -> Vec<String> {
+        let t: Vec<String> = keys.iter().filter_map(|k| self.phrases.get(*k).and_then(plist::Value::as_string)).map(String::from).collect();
+        if t.is_empty() { keys.iter().map(|k| k.to_string()).collect() } else { t }
+    }
+}
+
+/// The entity and enum parameters of an action: (parameter name, variable name, its names' keys)
+fn shortcut_parameters(data: &Value, aid: &str) -> Result<Vec<(String, String, Vec<String>)>> {
+    let mut out = vec![];
+    for p in data["actions"][aid]["parameters"].as_array().into_iter().flatten() {
+        let vt = &p["valueType"];
+        let (var, keys) = if let Some(e) = vt.get("entity") {
+            let n = st(&e["wrapper"], "typeName").to_string();
+            let k = vec![st(&data["entities"][&n]["displayTypeName"], "key").to_string()];
+            (n, k)
+        } else if let Some(e) = vt.get("linkEnumeration") {
+            let n = st(&e["wrapper"], "identifier").to_string();
+            let en = data["enums"].as_array().into_iter().flatten().find(|e| e["identifier"] == n.as_str()).context("enum")?;
+            (n, en["cases"].as_array().into_iter().flatten().map(|c| st(&c["displayRepresentation"]["title"], "key").to_string()).collect())
+        } else {
+            continue;
+        };
+        out.push((st(p, "name").to_string(), var, keys));
+    }
+    Ok(out)
+}
+
+fn phrase_keys(sc: &Value) -> Vec<&str> {
+    sc["phraseTemplates"].as_array().into_iter().flatten().map(|ph| st(ph, "key")).collect()
+}
+
+/// None when there are no App Shortcuts (Xcode: "No AppShortcuts found - Skipping."). LOCALES in the order the model
+/// lists them; the lines Xcode logs while it builds the model
+fn ssu_model(data: &Value, bundle_id: &str, locales: &[Locale]) -> Result<Option<(Y, Vec<String>)>> {
     let shortcuts = data["autoShortcuts"].as_array().cloned().unwrap_or_default();
     if shortcuts.is_empty() {
         return Ok(None);
     }
-    let prefix = locale.and_then(|l| resource_ref(res, "prefix", l));
-    let negatives = locale.and_then(|l| resource_ref(res, "standardAppShortcutNegatives", l));
-    // (variable, synonyms) in first-use order (Xcode's Swift hash order varies between its runs)
+    let mut log = vec![];
+    // (variable, its names' keys) in first-use order (Xcode's Swift hash order varies between its runs)
     let mut params: Vec<(String, Vec<String>)> = vec![];
-    let mut variable_for = |vt: &Value| -> Result<String> {
-        let (name, syn) = if let Some(e) = vt.get("entity") {
-            let n = st(&e["wrapper"], "typeName").to_string();
-            let s = vec![st(&data["entities"][&n]["displayTypeName"], "key").to_string()];
-            (n, s)
-        } else {
-            let n = st(&vt["linkEnumeration"]["wrapper"], "identifier").to_string();
-            let en = data["enums"].as_array().into_iter().flatten().find(|e| e["identifier"] == n.as_str()).context("enum")?;
-            (n, en["cases"].as_array().into_iter().flatten().map(|c| st(&c["displayRepresentation"]["title"], "key").to_string()).collect())
-        };
-        if !params.iter().any(|p| p.0 == name) {
-            params.push((name.clone(), syn));
-        }
-        Ok(name)
-    };
     let slot = regex_lite::Regex::new(r"\$\{([^}]*)\}").unwrap();
     let mut intents = vec![];
     for (i, sc) in shortcuts.iter().enumerate() {
         let aid = st(sc, "actionIdentifier");
-        let act = &data["actions"][aid];
-        let mut by_name = vec![];
-        for p in act["parameters"].as_array().into_iter().flatten() {
-            if p["valueType"].get("entity").is_some() || p["valueType"].get("linkEnumeration").is_some() {
-                by_name.push((st(p, "name").to_string(), variable_for(&p["valueType"])?));
+        let by_name = shortcut_parameters(data, aid)?;
+        for (_, var, keys) in &by_name {
+            if !params.iter().any(|p| &p.0 == var) {
+                params.push((var.clone(), keys.clone()));
             }
         }
-        let mut utterances = vec![];
-        for ph in sc["phraseTemplates"].as_array().into_iter().flatten() {
-            let key = st(ph, "key");
+        let template = |phrase: &str| -> Result<String> {
             let mut text = String::new();
             let mut last = 0;
-            for c in slot.captures_iter(key) {
+            for c in slot.captures_iter(phrase) {
                 let m = c.get(0).unwrap();
-                text += &key[last..m.start()];
+                text += &phrase[last..m.start()];
                 let k = &c[1];
                 text += &if k == "applicationName" {
                     "${+applicationName}".to_string()
@@ -832,33 +932,45 @@ fn ssu_model(data: &Value, bundle_id: &str, app_name: &str, locale: Option<&str>
                 };
                 last = m.end();
             }
-            text += &key[last..];
-            utterances.push(ys(if prefix.is_some() { format!("{{${{+prefix}} }}{text}") } else { text }));
+            Ok(text + &phrase[last..])
+        };
+        let mut corpus = vec![];
+        for l in locales {
+            let texts = l.phrases(&phrase_keys(sc)).iter().map(|p| template(p)).collect::<Result<Vec<_>>>()?;
+            log.push(format!("Training '{}' for {}", texts.join("|"), l.name));
+            let utterances = texts.into_iter().map(|t| ys(if l.prefix.is_some() { format!("{{${{+prefix}} }}{t}") } else { t })).collect();
+            corpus.push(ymap(vec![("locale", ys(&l.name)), ("utterances", Y::List(utterances))]));
         }
-        let corpus = locale.map(|l| vec![ymap(vec![("locale", ys(l)), ("utterances", Y::List(utterances))])]).unwrap_or_default();
-        intents.push(ymap(vec![("metadata", ymap(vec![("name", ys(format!("{aid}_{i}"))), ("title", ys(st(&act["title"], "key")))])), ("corpuses", ymap(vec![("training", Y::List(corpus))]))]));
+        intents.push(ymap(vec![("metadata", ymap(vec![("name", ys(format!("{aid}_{i}"))), ("title", ys(st(&data["actions"][aid]["title"], "key")))])), ("corpuses", ymap(vec![("training", Y::List(corpus))]))]));
     }
-    let negative = match (&negatives, &prefix) {
+    let negative = |l: &Locale| match (&l.negatives, &l.prefix) {
         (None, _) => vec![],
         (Some(_), Some(_)) => vec![ys("{${+prefix} }${+standardAppShortcutNegatives}")],
         (Some(_), None) => vec![ys("${+standardAppShortcutNegatives}")],
     };
-    let ncorpus = locale.map(|l| vec![ymap(vec![("locale", ys(l)), ("utterances", Y::List(negative))])]).unwrap_or_default();
+    let ncorpus = locales.iter().map(|l| ymap(vec![("locale", ys(&l.name)), ("utterances", Y::List(negative(l)))])).collect();
     intents.push(ymap(vec![("metadata", ymap(vec![("name", ys("+negative"))])), ("corpuses", ymap(vec![("training", Y::List(ncorpus))]))]));
     let mut model = vec![("apiVersion", ys("ssu/v1")), ("nlu", ymap(vec![("shortcuts", ymap(vec![("bundleIdentifier", ys(bundle_id)), ("intents", Y::List(intents))]))]))];
-    if let Some(l) = locale {
-        let var = |name: &str, kind: &str, syn: Y| ymap(vec![("name", ys(name)), ("type", ys(kind)), ("definitions", Y::List(vec![ymap(vec![("locale", ys(l)), ("synomyms", syn)])]))]);
-        let mut vars = vec![var("+applicationName", "ssu/expansion", Y::List(vec![ys(app_name)]))];
-        vars.extend(params.iter().map(|(n, s)| var(n, "ssu/parameter", Y::List(s.iter().map(ys).collect()))));
-        if let Some(p) = &prefix {
-            vars.push(var("+prefix", "ssu/expansion", ymap(vec![("$ref", ys(p))])));
+    if !locales.is_empty() {
+        let def = |l: &Locale, syn: Y| ymap(vec![("locale", ys(&l.name)), ("synomyms", syn)]);
+        let var = |name: &str, kind: &str, defs: Vec<Y>| ymap(vec![("name", ys(name)), ("type", ys(kind)), ("definitions", Y::List(defs))]);
+        log.extend(locales.iter().map(|l| format!("Application name '{}' for {}", l.app_name, l.name)));
+        let mut vars = vec![var("+applicationName", "ssu/expansion", locales.iter().map(|l| def(l, Y::List(vec![ys(&l.app_name)]))).collect())];
+        for (n, keys) in &params {
+            vars.push(var(n, "ssu/parameter", locales.iter().map(|l| def(l, Y::List(keys.iter().map(|k| ys(l.name_of(k))).collect()))).collect()));
         }
-        if let Some(n) = &negatives {
-            vars.push(var("+standardAppShortcutNegatives", "ssu/expansion", ymap(vec![("$ref", ys(n))])));
+        // the resources' definitions by locale name
+        let mut sorted: Vec<&Locale> = locales.iter().collect();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        for (name, pick) in [("+prefix", (|l: &Locale| l.prefix.clone()) as fn(&Locale) -> Option<String>), ("+standardAppShortcutNegatives", |l: &Locale| l.negatives.clone())] {
+            let defs: Vec<Y> = sorted.iter().filter_map(|l| pick(l).map(|r| def(l, ymap(vec![("$ref", ys(r))])))).collect();
+            if !defs.is_empty() {
+                vars.push(var(name, "ssu/expansion", defs));
+            }
         }
         model.push(("variables", Y::List(vars)));
     }
-    Ok(Some(ymap(model)))
+    Ok(Some((ymap(model), log)))
 }
 
 /// 'path.to.key=value' lines; the MD5 of them, newline-joined, names the NLU archive
@@ -966,12 +1078,43 @@ fn yaml_dump(y: &Y) -> String {
 
 // --- the NLU archive: every phrase expanded into a FlatBuffer, LZFSE-compressed --------------------------------------
 
+/// A YAML flow scalar as libyaml reads it: plain (trimmed), 'single' or "double" quoted (escapes)
+fn yaml_value(s: &str) -> Result<String> {
+    let s = s.trim();
+    if let Some(q) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+        return Ok(q.replace("''", "'"));
+    }
+    let Some(q) = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) else { return Ok(s.to_string()) };
+    let (mut out, mut it) = (String::new(), q.chars());
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let hex = |it: &mut std::str::Chars, n: usize| -> Result<char> {
+            let h: String = it.by_ref().take(n).collect();
+            u32::from_str_radix(&h, 16).ok().and_then(char::from_u32).with_context(|| format!("bad escape in {s}"))
+        };
+        out.push(match it.next() {
+            Some('x') => hex(&mut it, 2)?,
+            Some('u') => hex(&mut it, 4)?,
+            Some('U') => hex(&mut it, 8)?,
+            Some('n') => '\n',
+            Some('t') => '\t',
+            Some('0') => '\0',
+            Some(c @ ('"' | '\\' | '/' | ' ')) => c,
+            c => bail!("unsupported escape \\{} in {s}", c.unwrap_or(' ')),
+        });
+    }
+    Ok(out)
+}
+
 fn load_resource_list(res: &Path, r: &str) -> Result<Vec<String>> {
     let p = res.join(r.strip_prefix("ssu://Resources/").unwrap_or(r));
     let mut out = vec![];
     for line in std::fs::read_to_string(&p).with_context(|| p.display().to_string())?.lines() {
         if let Some(x) = line.strip_prefix("- ") {
-            out.push(x.to_string());
+            out.push(yaml_value(x).with_context(|| p.display().to_string())?);
         } else {
             ensure!(line.trim().is_empty(), "{}: unsupported resource line {line:?}", p.display());
         }
@@ -985,17 +1128,18 @@ fn expand(t: &str, vars: &[(String, Vec<String>)]) -> Result<Vec<String>> {
     let mut parts: Vec<Vec<String>> = vec![];
     let mut i = 0;
     while i < b.len() {
-        if t[i..].starts_with("${") {
+        if b[i..].starts_with(b"${") {
             let j = i + t[i..].find('}').context("unclosed ${")?;
             let name = &t[i + 2..j];
             let syn = &vars.iter().find(|v| v.0 == name).with_context(|| format!("undefined SSU variable {name}"))?.1;
-            parts.push(syn.iter().map(|s| expand(s, vars)).collect::<Result<Vec<_>>>()?.concat());
+            // (a value goes in trimmed; the template's own spaces stay)
+            parts.push(syn.iter().map(|s| expand(s.trim(), vars)).collect::<Result<Vec<_>>>()?.concat());
             i = j + 1;
         } else if b[i] == b'{' {
             let (mut depth, mut j) = (1, i + 1);
             while depth > 0 {
                 ensure!(j < b.len(), "unbalanced braces in {t:?}");
-                if t[j..].starts_with("${") {
+                if b[j..].starts_with(b"${") {
                     j += t[j..].find('}').context("unclosed ${")? + 1;
                     continue;
                 }
@@ -1012,7 +1156,7 @@ fn expand(t: &str, vars: &[(String, Vec<String>)]) -> Result<Vec<String>> {
             i = j;
         } else {
             let mut j = i;
-            while j < b.len() && b[j] != b'{' && !t[j..].starts_with("${") {
+            while j < b.len() && b[j] != b'{' && !b[j..].starts_with(b"${") {
                 j += 1;
             }
             parts.push(vec![t[i..j].to_string()]);
@@ -1161,7 +1305,7 @@ fn nlu_archive(model: &Y, res: &Path, timestamp: i64, hash: &str) -> Result<Vec<
         let mut out = vec![];
         for u in us {
             for text in expand(u, &vars)? {
-                let s = b.string(&text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+                let s = b.string(&text);
                 let inner = b.table(&[(0, F::Off(s))]);
                 out.push(b.table(&[(0, F::U8(1)), (1, F::Off(inner))]));
             }
@@ -1230,9 +1374,11 @@ fn lzfse_compress(src: &[u8]) -> Result<Vec<u8>> {
 
 // --- inputs and the run ----------------------------------------------------------------------------------------------
 
-/// A Mach-O (thin or fat) that loads AppIntents.framework
+/// A Mach-O (thin or fat) that loads AppIntents.framework, itself or through the debug dylib a Debug build's stub
+/// executable loads (ENABLE_DEBUG_DYLIB: "@rpath/<name>.debug.dylib" beside it)
 fn links_app_intents(bin: &Path) -> Result<bool> {
     let d = std::fs::read(bin)?;
+    let mut debug_dylib = None;
     // each slice's offset (0 for an entry cut short); a thin file is its own slice
     let bases: Vec<usize> = match Fat::parse(&d) {
         Some(fat) => (0..fat.count.unwrap_or(0))
@@ -1255,13 +1401,19 @@ fn links_app_intents(bin: &Path) -> Result<bool> {
                 if memchr::memmem::find(name, b"/AppIntents.framework/").is_some() {
                     return Ok(true);
                 }
+                if name.ends_with(b".debug.dylib") {
+                    debug_dylib = name.rsplit(|&c| c == b'/').next().map(|n| bin.with_file_name(String::from_utf8_lossy(n).as_ref()));
+                }
             }
             ensure!(c.size > 0, "{}: a zero-size load command", bin.display());
         }
         // a command header past the end reads as a zero size
         ensure!(cmds.left == 0, "{}: a zero-size load command", bin.display());
     }
-    Ok(false)
+    match debug_dylib.filter(|p| p != bin && p.is_file()) {
+        Some(p) => links_app_intents(&p),
+        None => Ok(false),
+    }
 }
 
 fn write_file(p: &Path, b: &[u8]) -> Result<()> {
@@ -1269,13 +1421,24 @@ fn write_file(p: &Path, b: &[u8]) -> Result<()> {
     std::fs::write(p, b).with_context(|| p.display().to_string())
 }
 
-/// Writes OUTPUT/Metadata.appintents for the module (nothing when the binary does not load AppIntents or the module
-/// declares nothing App Intents reads); the lines to print
-pub fn run(o: &Opts) -> Result<Vec<String>> {
-    if let Some(b) = &o.binary_file {
+/// What appintentsmetadataprocessor found for a module
+pub enum Extraction {
+    /// the binary does not load AppIntents
+    Skipped,
+    /// nothing App Intents reads
+    Empty,
+    /// the metadata, and where the module's App Shortcuts are declared (file, line)
+    Found(Value, Option<(String, i64)>),
+}
+
+pub const SKIPPED: &str = "warning: Metadata extraction skipped, no AppIntents.framework dependency found";
+pub const EMPTY: &str = "Extracted no relevant App Intents symbols, skipping writing output";
+
+/// The module's App Intents metadata from its const values
+pub fn extract(o: &Opts) -> Result<Extraction> {
+    if let (Some(b), false) = (&o.binary_file, o.force) {
         if !links_app_intents(b)? {
-            eprintln!("warning: Metadata extraction skipped, no AppIntents.framework dependency found");
-            return Ok(vec![]);
+            return Ok(Extraction::Skipped);
         }
     }
     let mut paths = o.const_values.clone();
@@ -1295,46 +1458,171 @@ pub fn run(o: &Opts) -> Result<Vec<String>> {
     ensure!(foreign.is_empty(), "const values are not from module {}: {foreign:?}", o.module_name);
     let m = Module { entries };
     let data = actions_data(&m, &o.xcode_version, &uttypes(o.sdk_root.as_deref()))?;
-    let count = |k: &str| data[k].as_object().map(|x| x.len()).or(data[k].as_array().map(|x| x.len())).unwrap_or(0);
-    if ["actions", "entities", "queries", "enums", "autoShortcuts"].iter().all(|k| count(k) == 0) {
-        eprintln!("Extracted no relevant App Intents symbols, skipping writing output");
-        return Ok(vec![]);
+    if ["actions", "entities", "queries", "enums", "autoShortcuts"].iter().all(|k| count(&data, k) == 0) {
+        return Ok(Extraction::Empty);
     }
+    let at = m.of("AppIntents.AppShortcutsProvider").first().and_then(|p| prop(p, "appShortcuts")).map(|p| (st(p, "file").to_string(), p["line"].as_i64().unwrap_or(0)));
+    Ok(Extraction::Found(data, at))
+}
+
+fn count(data: &Value, k: &str) -> usize {
+    data[k].as_object().map(|x| x.len()).or(data[k].as_array().map(|x| x.len())).unwrap_or(0)
+}
+
+/// ROOT (a Metadata.appintents): extract.actionsdata and version.json
+pub fn write_metadata(root: &Path, data: &Value, xcode_version: &str) -> Result<()> {
+    write_file(&root.join("extract.actionsdata"), &swift_json(data))?;
+    write_file(&root.join("version.json"), format!("{{\n  \"toolsVersion\" : \"{xcode_version}\",\n  \"version\" : \"3.0\"\n}}").as_bytes())
+}
+
+/// A value as Foundation's JSONSerialization writes it pretty-printed with sorted keys
+fn apple_pretty(v: &Value, depth: usize, out: &mut String) {
+    let (pad, end) = ("  ".repeat(depth + 1), "  ".repeat(depth));
+    let items: Vec<(Option<&String>, &Value)> = match v {
+        Value::Object(m) => m.iter().map(|(k, v)| (Some(k), v)).collect(),
+        Value::Array(a) => a.iter().map(|v| (None, v)).collect(),
+        v => return out.push_str(&v.to_string().replace('/', "\\/")),
+    };
+    let (open, close) = if v.is_object() { ("{\n", '}') } else { ("[\n", ']') };
+    out.push_str(open);
+    if items.is_empty() {
+        out.push('\n');
+    }
+    for (i, (k, x)) in items.iter().enumerate() {
+        out.push_str(&pad);
+        if let Some(k) = k {
+            out.push_str(&Value::from(k.as_str()).to_string().replace('/', "\\/"));
+            out.push_str(" : ");
+        }
+        apple_pretty(x, depth + 1, out);
+        out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+    }
+    out.push_str(&end);
+    out.push(close);
+}
+
+/// ExtractedAppShortcutsMetadata.stringsdata: the App Shortcuts' phrases for string catalogs (AppShortcuts.xcstrings),
+/// from the metadata and where the shortcuts are declared; an empty table without them
+pub fn stringsdata(data: Option<&Value>, at: Option<&(String, i64)>) -> Result<Vec<u8>> {
+    let shortcuts = data.and_then(|d| d["autoShortcuts"].as_array()).filter(|a| !a.is_empty());
+    let v = match (data, shortcuts, at) {
+        (Some(data), Some(shortcuts), Some((file, line))) => {
+            let mut table = vec![];
+            for (i, sc) in shortcuts.iter().enumerate() {
+                let aid = st(sc, "actionIdentifier");
+                let params = shortcut_parameters(data, aid)?;
+                let keys = phrase_keys(sc);
+                table.push(json!({
+                    "appShortcutMetadata": [{
+                        "actionIdentifier": aid, "index": i,
+                        "parameterDisplayRepresentations": params.iter().map(|(_, v, k)| (v.clone(), json!(k))).collect::<Map<_, _>>(),
+                        "parameterTypes": params.iter().map(|(n, v, _)| (n.clone(), json!(v))).collect::<Map<_, _>>(),
+                        "title": st(&data["actions"][aid]["title"], "key"),
+                    }],
+                    "key": keys.first().copied().unwrap_or_default(), "location": {"startingColumn": 0, "startingLine": line}, "values": keys,
+                }));
+            }
+            json!({"source": file, "tables": {"AppShortcuts": table}, "version": 2})
+        }
+        _ => json!({"source": "ExtractedAppShortcutsMetadata", "tables": {}, "version": 2}),
+    };
+    let mut out = String::new();
+    apple_pretty(&v, 0, &mut out);
+    Ok(out.into_bytes())
+}
+
+/// Writes OUTPUT/Metadata.appintents for the module and trains its App Shortcuts (nothing when the binary does not
+/// load AppIntents or the module declares nothing App Intents reads); the lines to print
+pub fn run(o: &Opts) -> Result<Vec<String>> {
+    let data = match extract(o)? {
+        Extraction::Skipped => {
+            eprintln!("{SKIPPED}");
+            return Ok(vec![]);
+        }
+        Extraction::Empty => {
+            eprintln!("{EMPTY}");
+            return Ok(vec![]);
+        }
+        Extraction::Found(d, _) => d,
+    };
     let root = o.output.join("Metadata.appintents");
-    write_file(&root.join("extract.actionsdata"), &swift_json(&data))?;
-    write_file(&root.join("version.json"), format!("{{\n  \"toolsVersion\" : \"{}\",\n  \"version\" : \"3.0\"\n}}", o.xcode_version).as_bytes())?;
-    let mut lines = vec![format!(
-        "{}: {} intents, {} entities, {} queries, {} enums, {} App Shortcuts",
-        root.display(),
-        count("actions"),
-        count("entities"),
-        count("queries"),
-        count("enums"),
-        count("autoShortcuts")
-    )];
+    write_metadata(&root, &data, &o.xcode_version)?;
+    let c = |k: &str| count(&data, k);
+    let mut lines = vec![format!("{}: {} intents, {} entities, {} queries, {} enums, {} App Shortcuts", root.display(), c("actions"), c("entities"), c("queries"), c("enums"), c("autoShortcuts"))];
     // Xcode trains App Shortcuts for iOS targets only
-    if o.platform_family != "iOS" || count("autoShortcuts") == 0 {
-        return Ok(lines);
+    if o.platform_family == "iOS" {
+        let info = o.info_plist.clone().unwrap_or_else(|| o.output.join("Info.plist"));
+        let t = Training { product: &o.output, metadata: &root, temp_dir: None, bundle_id: &o.bundle_identifier, info_plist: &info, ssu_resources: o.ssu_resources.as_deref(), timestamp: o.timestamp };
+        for (l, _, v) in train(&t, &data)?.map(|r| r.archives).unwrap_or_default() {
+            lines.push(format!("{}: App Shortcuts trained for {l}", v.display()));
+        }
     }
-    let info_p = o.info_plist.clone().unwrap_or_else(|| o.output.join("Info.plist"));
-    let info = super::dict(&info_p)?;
+    Ok(lines)
+}
+
+/// What appintentsnltrainingprocessor reads
+pub struct Training<'a> {
+    /// the bundle (its .lproj dirs are the locales trained besides the development region)
+    pub product: &'a Path,
+    /// its Metadata.appintents (extract.actionsdata in, root.ssu.yaml out)
+    pub metadata: &'a Path,
+    /// Xcode's $(TARGET_TEMP_DIR)/ssu: a copy of root.ssu.yaml
+    pub temp_dir: Option<&'a Path>,
+    pub bundle_id: &'a str,
+    pub info_plist: &'a Path,
+    /// Xcode's SiriSSUKitModel resources
+    pub ssu_resources: Option<&'a Path>,
+    /// the NLU archives' timestamp (default: SOURCE_DATE_EPOCH, else now)
+    pub timestamp: Option<i64>,
+}
+
+/// What training wrote: Xcode's log lines, and each locale's archive (locale, nlu dir, its .version file)
+pub struct Trained {
+    pub log: Vec<String>,
+    pub archives: Vec<(String, PathBuf, PathBuf)>,
+}
+
+/// appintentsnltrainingprocessor: root.ssu.yaml for every locale of the bundle (its .lproj dirs and its development
+/// region) and one NLU archive per locale: <locale>.lproj/nlu.appintents, or Metadata.appintents/nlu for a development
+/// region with no .lproj. Phrases come from each locale's AppShortcuts.strings, enum and entity names from its
+/// Localizable.strings, the app's name from its InfoPlist.strings. None without App Shortcuts
+pub fn train(t: &Training, data: &Value) -> Result<Option<Trained>> {
+    if data["autoShortcuts"].as_array().is_none_or(|a| a.is_empty()) {
+        return Ok(None);
+    }
+    let info = super::dict(t.info_plist)?;
     let s = |k: &str| info.get(k).and_then(plist::Value::as_string).filter(|v| !v.is_empty());
-    let app_name = s("CFBundleDisplayName").or(s("CFBundleName")).with_context(|| format!("{}: no CFBundleDisplayName or CFBundleName (Unable to parse Info.plist)", info_p.display()))?;
-    let res = o.ssu_resources.as_deref().context("App Shortcuts need --ssu-resources (Xcode.app/Contents/Frameworks/SiriSSUKitModel.framework/Versions/A/Resources)")?;
-    let locale = info.get("CFBundleDevelopmentRegion").and_then(plist::Value::as_string);
-    let model = ssu_model(&data, &o.bundle_identifier, app_name, locale, res)?.context("no model")?;
-    write_file(&root.join("root.ssu.yaml"), yaml_dump(&model).as_bytes())?;
-    // no locale: nothing to train (Xcode writes no nlu/ either)
-    let Some(locale) = locale else { return Ok(lines) };
-    let hash = model_hash(&model);
-    let ts = match o.timestamp {
-        Some(t) => t,
+    let app_name = s("CFBundleDisplayName").or(s("CFBundleName")).with_context(|| format!("{}: no CFBundleDisplayName or CFBundleName (Unable to parse Info.plist)", t.info_plist.display()))?;
+    let res = t.ssu_resources.context("App Shortcuts need Xcode's SiriSSUKitModel resources (x86sim dev setup sdk --xip, or x86sim ctl xip siri-ssu <Xcode.xip>)")?;
+    let mut names: Vec<String> = super::glob_dir(t.product, "", ".lproj").iter().filter(|p| p.is_dir()).map(|p| p.file_stem().unwrap().to_string_lossy().into_owned()).collect();
+    names.extend(info.get("CFBundleDevelopmentRegion").and_then(plist::Value::as_string).map(String::from));
+    names.sort();
+    names.dedup();
+    let lproj = |n: &str| Some(t.product.join(format!("{n}.lproj"))).filter(|d| d.is_dir());
+    let locales = names.iter().map(|n| Locale::read(n, lproj(n).as_deref(), app_name, res)).collect::<Result<Vec<_>>>()?;
+    let (model, mut log) = ssu_model(data, t.bundle_id, &locales)?.context("no model")?;
+    let yaml = yaml_dump(&model);
+    if let Some(tmp) = t.temp_dir {
+        write_file(&tmp.join("root.ssu.yaml"), yaml.as_bytes())?;
+        log.push(format!("Generated AppIntents SSU YAML files in {}", crate::simctl::file_url(&tmp.to_string_lossy())));
+    }
+    write_file(&t.metadata.join("root.ssu.yaml"), yaml.as_bytes())?;
+    log.push(format!("Copied AppIntents SSU YAML files to {}", crate::simctl::file_url(&t.metadata.to_string_lossy())));
+    let ts = match t.timestamp {
+        Some(ts) => ts,
         None => std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64),
     };
-    write_file(&root.join(format!("nlu/{hash}.version")), b"\0")?;
-    write_file(&root.join("nlu/nlu.lzfse"), &lzfse_compress(&nlu_archive(&model, res, ts, &hash)?)?)?;
-    lines.push(format!("{}: App Shortcuts trained for {locale}, nlu/{hash}.version", root.display()));
-    Ok(lines)
+    let mut archives = vec![];
+    for l in &locales {
+        let (one, _) = ssu_model(data, t.bundle_id, std::slice::from_ref(l))?.context("no model")?;
+        let hash = model_hash(&one);
+        let dir = lproj(&l.name).map(|d| d.join("nlu.appintents")).unwrap_or_else(|| t.metadata.join("nlu"));
+        let version = dir.join(format!("{hash}.version"));
+        write_file(&version, b"\0")?;
+        write_file(&dir.join("nlu.lzfse"), &lzfse_compress(&nlu_archive(&one, res, ts, &hash)?)?)?;
+        archives.push((l.name.clone(), dir, version));
+    }
+    Ok(Some(Trained { log, archives }))
 }
 
 #[cfg(test)]
@@ -1364,6 +1652,25 @@ mod tests {
         let vars = vec![("+p".to_string(), vec!["hey".to_string(), "ok".to_string()]), ("X".to_string(), vec!["a".to_string(), "b".to_string()])];
         assert_eq!(expand("{${+p} }open ${X}", &vars).unwrap(), vec!["open a", "open b", "hey open a", "hey open b", "ok open a", "ok open b"]);
         assert!(expand("${nope}", &vars).is_err());
+        assert_eq!(expand("Öffne ${X} ö", &vars).unwrap(), vec!["Öffne a ö", "Öffne b ö"]);
+        for (s, want) in [(r#""h\xE9 Siri""#, "hé Siri"), (r#""\u5582Siri""#, "喂Siri"), ("' it''s '", " it's "), ("  a  b ", "a  b")] {
+            assert_eq!(yaml_value(s).unwrap(), want, "{s}");
+        }
+    }
+
+    /// Which locales get a SiriSSUKitModel resource (Xcode 27.2's choices); the empty stringsdata as Xcode writes it
+    #[test]
+    fn locale_resources_and_stringsdata() {
+        let res = std::env::temp_dir().join(format!("x86sim-ai-res-{}", std::process::id()));
+        for n in ["en", "pt", "de", "zh_CN"] {
+            write_file(&res.join(format!("prefix/{n}.yaml")), b"- Siri\n").unwrap();
+        }
+        for (l, want) in [("en", Some("en")), ("en-US", Some("en")), ("en_GB", Some("en")), ("en-GB", None), ("pt-BR", Some("pt")), ("pt-PT", None), ("de-DE", Some("de")), ("zh_CN", Some("zh_CN")), ("zh-Hans", None), ("zh-Hans-CN", None), ("fr", None)] {
+            assert_eq!(resource_ref(&res, "prefix", l), want.map(|w| format!("ssu://Resources/prefix/{w}.yaml")), "{l}");
+        }
+        std::fs::remove_dir_all(&res).unwrap();
+        let empty = "{\n  \"source\" : \"ExtractedAppShortcutsMetadata\",\n  \"tables\" : {\n\n  },\n  \"version\" : 2\n}";
+        assert_eq!(String::from_utf8(stringsdata(None, None).unwrap()).unwrap(), empty);
     }
 
     /// The fork's tests/appintentsmeta goldens: Xcode 27.0's Metadata.appintents, byte for byte (SSU_RESOURCES:
