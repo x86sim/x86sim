@@ -110,6 +110,10 @@ fn quote_toolsets(file: &Path) -> Result<()> {
 ///   its iPhone app, a dependency cycle). For the same reason a package framework product named $(WRAPPER_NAME) gets
 ///   its concrete name (<PRODUCT_NAME>.framework, when every configuration names the same product): Swift Build
 ///   resolves a Link Binary entry's name in the linking target's scope, where $(WRAPPER_NAME) is that target's own
+/// - a target depends on every package product in its Link Binary phase: sweetpad makes dependencies only of the
+///   project's packageProductDependencies, which Xcode completes from the phase (Signal's SignalServiceKit links
+///   CocoaLumberjack there only). Without the dependency the product is not built first and its imparted settings
+///   (header search paths, module map) never reach the target.
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -186,6 +190,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
                 changed |= strings_encodings(tree, &root, &root);
             }
         }
+        changed |= link_package_dependencies(obj);
         let phases = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut());
         for ph in phases.into_iter().flatten().filter(|p| p["type"] == "com.apple.buildphase.sources") {
             for bf in ph.get_mut("buildFiles").and_then(|b| b.as_array_mut()).into_iter().flatten() {
@@ -231,6 +236,36 @@ fn fix_pif(pif: &Path) -> Result<()> {
         std::fs::rename(&tmp, pif)?;
     }
     Ok(())
+}
+
+/// Adds a dependency on each package product the target OBJ links and does not depend on; true when it added one
+fn link_package_dependencies(obj: &mut serde_json::Value) -> bool {
+    let Some(c) = obj.get_mut("contents").and_then(|c| c.as_object_mut()) else { return false };
+    let linked: Vec<serde_json::Value> = c.get("buildPhases").and_then(|p| p.as_array()).into_iter().flatten()
+        .filter(|p| p["type"] == "com.apple.buildphase.frameworks")
+        .flat_map(|p| p["buildFiles"].as_array().into_iter().flatten())
+        .filter_map(|bf| {
+            let guid = bf["targetReference"].as_str().filter(|g| g.starts_with("PACKAGE-PRODUCT:"))?;
+            let mut dep = serde_json::json!({"guid": guid, "name": guid.rsplit('.').next().unwrap_or(guid)});
+            if let Some(f) = bf.get("platformFilters") {
+                dep["platformFilters"] = f.clone();
+            }
+            Some(dep)
+        })
+        .collect();
+    if linked.is_empty() {
+        return false;
+    }
+    let deps = c.entry("dependencies").or_insert_with(|| serde_json::json!([]));
+    let Some(deps) = deps.as_array_mut() else { return false };
+    let mut added = false;
+    for dep in linked {
+        if !deps.iter().any(|d| d["guid"] == dep["guid"]) {
+            deps.push(dep);
+            added = true;
+        }
+    }
+    added
 }
 
 pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
@@ -928,6 +963,28 @@ mod package_product_tests {
         assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
         assert_ne!(out[1]["signature"], "pk");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn linked_package_products_become_dependencies() {
+        let bf = |g: &str| serde_json::json!({"guid": format!("bf-{g}"), "targetReference": g});
+        let mut t = serde_json::json!({"type": "target", "signature": "t0", "contents": {
+            "dependencies": [{"guid": "PACKAGE-PRODUCT:grdb_GRDB.GRDB", "name": "GRDB"}],
+            "buildPhases": [{"type": "com.apple.buildphase.frameworks", "buildFiles": [
+                bf("PACKAGE-PRODUCT:grdb_GRDB.GRDB"), bf("PACKAGE-PRODUCT:cocoalumberjack_CocoaLumberjack.CocoaLumberjack"),
+                bf("0c2d-own-framework-target"),
+                {"guid": "bf-w", "targetReference": "PACKAGE-PRODUCT:webp_libwebp.libwebp", "platformFilters": [{"platform": "ios"}]}]}]}});
+        assert!(super::link_package_dependencies(&mut t));
+        assert_eq!(t["contents"]["dependencies"], serde_json::json!([
+            {"guid": "PACKAGE-PRODUCT:grdb_GRDB.GRDB", "name": "GRDB"},
+            {"guid": "PACKAGE-PRODUCT:cocoalumberjack_CocoaLumberjack.CocoaLumberjack", "name": "CocoaLumberjack"},
+            {"guid": "PACKAGE-PRODUCT:webp_libwebp.libwebp", "name": "libwebp", "platformFilters": [{"platform": "ios"}]}]));
+        // complete now: nothing more to add
+        assert!(!super::link_package_dependencies(&mut t));
+        // objects linking nothing are left as they are
+        let mut p = serde_json::json!({"type": "project", "contents": {"targets": []}});
+        assert!(!super::link_package_dependencies(&mut p));
+        assert!(p["contents"].get("dependencies").is_none());
     }
 }
 
