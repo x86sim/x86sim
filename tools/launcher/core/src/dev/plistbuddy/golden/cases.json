@@ -1,0 +1,812 @@
+[
+ {
+  "name": "print-all",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "print-all-x",
+  "file": "a",
+  "args": [
+   "-x",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "print-bin",
+  "file": "bin",
+  "args": [
+   "-c",
+   "Print :Arr",
+   "-c",
+   "Print :Dt",
+   "-c",
+   "Print :R0",
+   "F"
+  ]
+ },
+ {
+  "name": "print-bin-x",
+  "file": "bin",
+  "args": [
+   "-x",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "print-scalars",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print :R",
+   "-c",
+   "Print :R0",
+   "-c",
+   "Print :Big",
+   "-c",
+   "Print :Dt",
+   "-c",
+   "Print :Data",
+   "-c",
+   "Print :B",
+   "-c",
+   "Print :I",
+   "-c",
+   "Print :Esc",
+   "-c",
+   "Print :CFBundleVersion",
+   "F"
+  ]
+ },
+ {
+  "name": "print-x-scalars",
+  "file": "a",
+  "args": [
+   "-x",
+   "-c",
+   "Print :R",
+   "-c",
+   "Print :Data",
+   "-c",
+   "Print :Dt",
+   "-c",
+   "Print :Esc",
+   "-c",
+   "Print :B",
+   "-c",
+   "Print :I",
+   "-c",
+   "Print :Nest",
+   "F"
+  ]
+ },
+ {
+  "name": "print-paths",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print :Arr:2",
+   "-c",
+   "Print :Arr:1x",
+   "-c",
+   "Print :Arr::1",
+   "-c",
+   "Print :Arr:x",
+   "-c",
+   "Print :a\\:b",
+   "-c",
+   "Print zeta",
+   "-c",
+   "Print CFBundleVersion",
+   "-c",
+   "Print ::I",
+   "-c",
+   "Print :I:",
+   "-c",
+   "Print :",
+   "-c",
+   "Print :D:",
+   "-c",
+   "Print :Nest:In:0:Deep",
+   "F"
+  ]
+ },
+ {
+  "name": "print-missing",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print :nope",
+   "-c",
+   "Print :Arr:9",
+   "-c",
+   "Print :Arr:-1",
+   "-c",
+   "Print :I:x",
+   "-c",
+   "Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "print-quotes",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print \":my key\"",
+   "-c",
+   "Print ':my key'",
+   "-c",
+   "Print :my\\ key",
+   "-c",
+   "Print :my key",
+   "-c",
+   "Print :I extra",
+   "F"
+  ]
+ },
+ {
+  "name": "commands-case",
+  "file": "a",
+  "args": [
+   "-c",
+   "print :I",
+   "-c",
+   "PRINT :I",
+   "-c",
+   "ls :I",
+   "-c",
+   "Bogus",
+   "-c",
+   "  Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "set-values-1",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :CFBundleVersion a  b",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "Set :CFBundleVersion \"q v\" tail",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "Set :CFBundleVersion 'a\\'b'",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "Set :CFBundleVersion x\\:y",
+   "-c",
+   "Print :CFBundleVersion",
+   "F"
+  ]
+ },
+ {
+  "name": "set-values-2",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :CFBundleVersion \"a\\\"b\\nc\\td\\\\e\"",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "Set :CFBundleVersion a\"b c\"d",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "Set :CFBundleVersion",
+   "-c",
+   "Print :CFBundleVersion",
+   "-c",
+   "= :CFBundleVersion 3.0",
+   "F"
+  ]
+ },
+ {
+  "name": "set-types",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :I abc",
+   "-c",
+   "Set :I 12abc",
+   "-c",
+   "Set :B yes",
+   "-c",
+   "Print :B",
+   "-c",
+   "Set :B 2",
+   "-c",
+   "Set :R 0.1",
+   "-c",
+   "Set :Dt \"Wed Jan 01 20:04:05 MST 2020\"",
+   "-c",
+   "Set :Data hi",
+   "-c",
+   "Set :Arr:1 7",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "set-errors",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :nope 1",
+   "-c",
+   "Set :D 1",
+   "-c",
+   "Set :Arr q",
+   "-c",
+   "Set :CFBundleVersion \"open",
+   "F"
+  ]
+ },
+ {
+  "name": "add-1",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :Arr: string y",
+   "-c",
+   "Add :Arr:0 integer 7",
+   "-c",
+   "Add :Arr:99 string end",
+   "-c",
+   "Add :N real 2.25",
+   "-c",
+   "Add :T bool YES",
+   "-c",
+   "Add :F bool no",
+   "-c",
+   "Add :Dd date 01/02/2020",
+   "-c",
+   "Add :Da data hello",
+   "-c",
+   "Add :E dict",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "add-2",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :E:k string v",
+   "-c",
+   "Add :X:Y string deep",
+   "-c",
+   "Add \":new key\" string \"two words\"",
+   "-c",
+   "Add :lead string   lead",
+   "-c",
+   "Add :U STRING up",
+   "-c",
+   "Add :Arr: dict",
+   "-c",
+   "Add :Arr: array",
+   "-c",
+   "Add :Arr: string",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "add-x",
+  "file": "a",
+  "args": [
+   "-x",
+   "-c",
+   "Add :N real 2.25",
+   "-c",
+   "Add :Da data hello",
+   "-c",
+   "Add :X:Y string deep",
+   "F"
+  ]
+ },
+ {
+  "name": "add-errors",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :CFBundleVersion string x",
+   "-c",
+   "Add :new foo x",
+   "-c",
+   "Add :new",
+   "-c",
+   "Add :I:k string z",
+   "-c",
+   "Add :R1 real abc",
+   "-c",
+   "Add :I1 integer abc",
+   "-c",
+   "Add :Dt1 date 2020-01-02",
+   "-c",
+   "Add :Arr:9:z string q",
+   "-c",
+   "Print :R1",
+   "F"
+  ]
+ },
+ {
+  "name": "add-numbers-1",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :a real .5",
+   "-c",
+   "Add :b real 1e-7",
+   "-c",
+   "Add :c real 123456789.123",
+   "-c",
+   "Add :d real 1,5",
+   "-c",
+   "Add :e real 3x",
+   "-c",
+   "Add :f real inf",
+   "-c",
+   "Add :g real nan",
+   "-c",
+   "Add :h real -2",
+   "-c",
+   "Add :i integer 007",
+   "-c",
+   "Add :j integer +5",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "add-numbers-2",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :k integer 9223372036854775808",
+   "-c",
+   "Add :l integer -9223372036854775809",
+   "-c",
+   "Add :m integer \" 4\"",
+   "-c",
+   "Add :n integer",
+   "-c",
+   "Add :o real",
+   "-c",
+   "Add :p bool",
+   "-c",
+   "Add :q bool 1",
+   "-c",
+   "Add :r bool TRUE",
+   "-c",
+   "Add :s date",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "add-numbers-x",
+  "file": "a",
+  "args": [
+   "-x",
+   "-c",
+   "Add :a real .5",
+   "-c",
+   "Add :b real 1e-7",
+   "-c",
+   "Add :c real 123456789.123",
+   "-c",
+   "Add :f real inf",
+   "-c",
+   "Add :g real nan",
+   "-c",
+   "Add :z real -0",
+   "F"
+  ]
+ },
+ {
+  "name": "add-dates",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :a date \"Wed Jan 01 20:04:05 MST 2020\"",
+   "-c",
+   "Add :b date \"Wed Jan 01 20:04:05 GMT 2020\"",
+   "-c",
+   "Add :c date \"Wed Jan  1 20:04:05 2020\"",
+   "-c",
+   "Add :d date \"Wed Jan 01 20:04:05 UTC 2020\"",
+   "-c",
+   "Add :e date \"Jan 01 2020\"",
+   "-c",
+   "Add :f date \"Sat Jul 04 12:00:00 MDT 2020\"",
+   "-c",
+   "Print :a",
+   "-c",
+   "Print :b",
+   "-c",
+   "Print :c",
+   "-c",
+   "Print :f",
+   "F"
+  ]
+ },
+ {
+  "name": "copy",
+  "file": "a",
+  "args": [
+   "-c",
+   "Copy :Arr :A2",
+   "-c",
+   "Copy :CFBundleVersion :Arr:5",
+   "-c",
+   "Copy :nope :x",
+   "-c",
+   "Copy :I :I",
+   "-c",
+   "Copy :I :Nest:I",
+   "-c",
+   "Copy :I :B:x",
+   "-c",
+   "cp :R :R2",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "delete",
+  "file": "a",
+  "args": [
+   "-c",
+   "Delete :Arr:0",
+   "-c",
+   "Delete :nope",
+   "-c",
+   "Delete :Nest",
+   "-c",
+   "rm :I",
+   "-c",
+   "- :B",
+   "-c",
+   "Delete :",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "clear",
+  "file": "a",
+  "args": [
+   "-c",
+   "Clear",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "clear-array",
+  "file": "a",
+  "args": [
+   "-c",
+   "Clear array",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "clear-string",
+  "file": "a",
+  "args": [
+   "-c",
+   "Clear string",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "clear-foo",
+  "file": "a",
+  "args": [
+   "-c",
+   "Clear foo",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "clear-integer",
+  "file": "a",
+  "args": [
+   "-c",
+   "Clear Integer",
+   "-c",
+   "Print",
+   "-c",
+   "Add :x string y",
+   "F"
+  ]
+ },
+ {
+  "name": "save-revert",
+  "file": "a",
+  "args": [
+   "-c",
+   "Add :Z string z",
+   "-c",
+   "Save",
+   "-c",
+   "Add :W string w",
+   "-c",
+   "Revert",
+   "-c",
+   "Print :W",
+   "-c",
+   "Print :Z",
+   "F"
+  ]
+ },
+ {
+  "name": "exit",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :I 1",
+   "-c",
+   "Exit",
+   "-c",
+   "Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "quit",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :I 1",
+   "-c",
+   "Quit",
+   "F"
+  ]
+ },
+ {
+  "name": "bye",
+  "file": "a",
+  "args": [
+   "-c",
+   "Set :I 1",
+   "-c",
+   "Bye",
+   "F"
+  ]
+ },
+ {
+  "name": "print-only",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "bin-set",
+  "file": "bin",
+  "args": [
+   "-c",
+   "Set :I 1",
+   "F"
+  ]
+ },
+ {
+  "name": "bin-print",
+  "file": "bin",
+  "args": [
+   "-c",
+   "Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "merge",
+  "file": "a",
+  "args": [
+   "-c",
+   "Merge D/m.plist",
+   "-c",
+   "Merge D/m.plist :D",
+   "-c",
+   "Merge D/ma.plist :Arr",
+   "-c",
+   "Merge D/ms.plist :Arr",
+   "-c",
+   "Merge D/ms.plist",
+   "-c",
+   "Merge D/ms.plist",
+   "-c",
+   "Merge D/m.plist :Arr",
+   "-c",
+   "Merge D/ma.plist",
+   "-c",
+   "Merge D/m.plist :I",
+   "-c",
+   "Merge D/m.plist :nope",
+   "-c",
+   "Merge D/nofile",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "import",
+  "file": "a",
+  "args": [
+   "-c",
+   "Import :Imp D/raw.bin",
+   "-c",
+   "Import :CFBundleVersion D/raw.bin",
+   "-c",
+   "Import :I D/num.txt",
+   "-c",
+   "Import :B D/raw.bin",
+   "-c",
+   "Import :Arr D/raw.bin",
+   "-c",
+   "Import :Data D/num.txt",
+   "-c",
+   "Import :X:Y D/num.txt",
+   "-c",
+   "Import :New D/nofile",
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "import-x",
+  "file": "a",
+  "args": [
+   "-x",
+   "-c",
+   "Import :Imp D/raw.bin",
+   "-c",
+   "Print :Imp",
+   "F"
+  ]
+ },
+ {
+  "name": "help",
+  "file": "a",
+  "args": [
+   "-c",
+   "Help",
+   "F"
+  ]
+ },
+ {
+  "name": "new-file",
+  "file": "none",
+  "args": [
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "new-file-add",
+  "file": "none",
+  "args": [
+   "-c",
+   "Add :a string b",
+   "F"
+  ]
+ },
+ {
+  "name": "empty-file",
+  "file": "empty",
+  "args": [
+   "-c",
+   "Print",
+   "F"
+  ]
+ },
+ {
+  "name": "no-args",
+  "file": "a",
+  "args": []
+ },
+ {
+  "name": "help-flag",
+  "file": "a",
+  "args": [
+   "-h"
+  ]
+ },
+ {
+  "name": "c-no-value",
+  "file": "a",
+  "args": [
+   "-c"
+  ]
+ },
+ {
+  "name": "bad-flag",
+  "file": "a",
+  "args": [
+   "-z",
+   "F"
+  ]
+ },
+ {
+  "name": "two-files",
+  "file": "a",
+  "args": [
+   "-c",
+   "Print :I",
+   "F",
+   "F"
+  ]
+ },
+ {
+  "name": "file-first",
+  "file": "a",
+  "args": [
+   "F",
+   "-x",
+   "-c",
+   "Print :I"
+  ]
+ },
+ {
+  "name": "l-flag",
+  "file": "a",
+  "args": [
+   "-l",
+   "-c",
+   "Print :I",
+   "F"
+  ]
+ },
+ {
+  "name": "interactive",
+  "file": "a",
+  "args": [
+   "F"
+  ],
+  "stdin": "Print :I\nSet :I 9\nfoo\nSave\nPrint :I\nExit\nPrint :B\n"
+ },
+ {
+  "name": "interactive-eof",
+  "file": "a",
+  "args": [
+   "F"
+  ],
+  "stdin": "Set :I 9\n"
+ }
+]
