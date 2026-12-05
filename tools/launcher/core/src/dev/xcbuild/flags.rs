@@ -190,6 +190,14 @@ impl Build {
         if s.yes("APPLICATION_EXTENSION_API_ONLY", false) {
             add(&["-application-extension"]);
         }
+        // Swift / C++ interoperability (React Native Nitro modules), its clang in the target's C++ standard, as Xcode's
+        if s.get("SWIFT_OBJC_INTEROP_MODE") == "objcxx" {
+            add(&["-cxx-interoperability-mode=default"]);
+            let std = s.get("CLANG_CXX_LANGUAGE_STANDARD");
+            if !std.is_empty() && std != "compiler-default" {
+                add(&["-Xcc", &format!("-std={}", std.replace("c++0x", "c++11").replace("gnu++0x", "gnu++11"))]);
+            }
+        }
         let sc = s.get("SWIFT_STRICT_CONCURRENCY");
         if matches!(sc.as_str(), "complete" | "targeted") {
             add(&[&format!("-strict-concurrency={sc}")]);
