@@ -6,10 +6,11 @@
 //! not Apple's bytes). The object-graph rules come from the golden corpus: objects in first-reference order, per-class
 //! value order, geometry as 0x07-tagged little-endian doubles, the class table in first-use order with the NSColor /
 //! NSFont superclass entries; the key table is an __NSSetM's order (keyorder.rs). macOS (MacOSX.Cocoa) xibs: mac/.
+mod gen;
 mod keyorder;
 mod mac;
 pub mod nib;
-mod storyboard;
+pub(crate) mod storyboard;
 pub(crate) mod xib;
 
 use super::py::{repr_opt, repr_str};
@@ -353,19 +354,30 @@ pub fn compile_xib(ctx: &Ctx, path: &str) -> R<Vec<u8>> {
     if doc.get("targetRuntime") == Some("MacOSX.Cocoa") {
         return mac::compile(ctx, &doc, path);
     }
-    xib::compile(ctx, &doc, path)
+    match xib::compile(ctx, &doc, path) {
+        // outside the byte-identical compiler's shapes: the general compiler
+        Err(Fail::Refuse(strict)) => gen::compile_xib(ctx, &doc, path).map_err(|e| match e {
+            Fail::Refuse(m) if std::env::var_os("X86SIM_IBTOOL_DEBUG").is_some() => Fail::Refuse(format!("{m} (strict: {strict})")),
+            e => e,
+        }),
+        r => r,
+    }
 }
 
 /// A .storyboard's .storyboardc in `dir` (Xcode's CompileStoryboard); user strings are localizable when the output
 /// lands in an .lproj and the storyboard is no launch screen
 pub fn compile_storyboard(ctx: &Ctx, path: &str, dir: &str) -> R<String> {
     let doc = read_doc(path)?;
-    if !matches!(doc.get("targetRuntime"), Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")) {
-        refuse!("{path}: targetRuntime {} is not iOS.CocoaTouch", repr_opt(doc.get("targetRuntime")));
-    }
     let mut ctx = ctx.clone();
     ctx.localize = doc.get("launchScreen") != Some("YES") && absolute(dir).components().any(|c| c.as_os_str().to_string_lossy().ends_with(".lproj"));
-    storyboard::compile(&mut ctx, &doc, path, dir)
+    match storyboard::compile(&mut ctx, &doc, path, dir) {
+        // outside the byte-identical compiler's shapes: the general compiler
+        Err(Fail::Refuse(strict)) => gen::compile_storyboard(&ctx, &doc, path, dir).map_err(|e| match e {
+            Fail::Refuse(m) if std::env::var_os("X86SIM_IBTOOL_DEBUG").is_some() => Fail::Refuse(format!("{m} (strict: {strict})")),
+            e => e,
+        }),
+        r => r,
+    }
 }
 
 fn absolute(p: &str) -> PathBuf {
