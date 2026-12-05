@@ -77,10 +77,34 @@ pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
     Some((bwrap, a))
 }
 
-/// Core ML models' generated classes, which sweetpad's PIF leaves out: a model in a Sources phase gets Xcode's
-/// default code generation visibility, "project" (an internal Swift class, no headers copied), where the PIF names
-/// none (Swift Build reads no visibility as no code generation). The PIF file is rewritten only when that changes it
-fn model_codegen(pif: &Path) -> Result<()> {
+/// sweetpad's SWIFT_SDK_TOOLSETS overrides name its toolset.json in the derived data unquoted, and Swift Build splits
+/// that list setting at spaces: Xcode's DerivedData folder is named after the project ("Backyard Birds-<hash>").
+/// A value with whitespace is quoted, in the build parameters (and the request that carries them)
+fn quote_toolsets(file: &Path) -> Result<()> {
+    let Ok(mut doc) = std::fs::read(file).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
+    let mut changed = false;
+    for ptr in ["/overrides/commandLine/table", "/parameters/overrides/commandLine/table"] {
+        for (k, v) in doc.pointer_mut(ptr).and_then(|t| t.as_object_mut()).into_iter().flatten() {
+            let Some(s) = v.as_str().filter(|s| k.starts_with("SWIFT_SDK_TOOLSETS") && s.contains(char::is_whitespace) && !s.starts_with('"')) else { continue };
+            *v = format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")).into();
+            changed = true;
+        }
+    }
+    if changed {
+        let tmp = file.with_extension("json.x86sim-tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&doc)?)?;
+        std::fs::rename(&tmp, file)?;
+    }
+    Ok(())
+}
+
+/// What Xcode's project description has and sweetpad's PIF lacks, added before Swift Build reads it (the PIF file is
+/// rewritten only when that changes it):
+/// - Core ML models' generated classes: a model in a Sources phase gets Xcode's default code generation visibility,
+///   "project" (an internal Swift class, no headers copied), where the PIF names none (no code generation);
+/// - a .strings file's encoding when it starts with a UTF-16 or UTF-32 byte order mark and the project names none:
+///   Xcode reads it from the file, and Swift Build detects encodings only on macOS (the SDK's default here is UTF-8)
+fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
         match v {
@@ -96,22 +120,50 @@ fn model_codegen(pif: &Path) -> Result<()> {
             _ => {}
         }
     }
+    /// The group tree's .strings files under NODE (its parent's folder DIR, the project's ROOT)
+    fn strings_encodings(node: &mut serde_json::Value, dir: &Path, root: &Path) -> bool {
+        let path = node["path"].as_str().unwrap_or("");
+        let here = match node["sourceTree"].as_str() {
+            Some("<group>") => dir.join(path),
+            Some("<absolute>") => PathBuf::from(path),
+            Some("SOURCE_ROOT") => root.join(path),
+            _ => return false,
+        };
+        if node["type"] == "file" && node["fileType"] == "text.plist.strings" && node.get("fileTextEncoding").is_none() {
+            let mut head = [0u8; 4];
+            let n = std::fs::File::open(&here).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            let enc = match &head[..n] {
+                [0xff, 0xfe, 0, 0] | [0, 0, 0xfe, 0xff] => "utf-32",
+                [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => "utf-16",
+                _ => return false,
+            };
+            node["fileTextEncoding"] = enc.into();
+            return true;
+        }
+        let mut changed = false;
+        for c in node.get_mut("children").and_then(|c| c.as_array_mut()).into_iter().flatten() {
+            changed |= strings_encodings(c, &here, root);
+        }
+        changed
+    }
     let mut refs = std::collections::HashSet::new();
     models(&doc, &mut refs);
-    if refs.is_empty() {
-        return Ok(());
-    }
     // Swift Build keeps PIF objects by signature (a content hash) and objects name their children by it: a changed
     // target gets a new one, and so do the project and workspace that list it
     let mut renamed: std::collections::HashMap<String, String> = Default::default();
     let resign = |sig: &str| -> String {
         use md5::Digest;
         let (head, _) = sig.split_once("hash=").unwrap_or((sig, ""));
-        let h: String = md5::Md5::digest(format!("{sig}:x86sim-model-codegen")).iter().map(|b| format!("{b:02x}")).collect();
+        let h: String = md5::Md5::digest(format!("{sig}:x86sim-pif")).iter().map(|b| format!("{b:02x}")).collect();
         format!("{head}hash={h}")
     };
     for obj in doc.as_array_mut().into_iter().flatten() {
         let mut changed = false;
+        if let Some(root) = obj.pointer("/contents/projectDirectory").and_then(|d| d.as_str()).map(PathBuf::from) {
+            if let Some(tree) = obj.pointer_mut("/contents/groupTree") {
+                changed |= strings_encodings(tree, &root, &root);
+            }
+        }
         let phases = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut());
         for ph in phases.into_iter().flatten().filter(|p| p["type"] == "com.apple.buildphase.sources") {
             for bf in ph.get_mut("buildFiles").and_then(|b| b.as_array_mut()).into_iter().flatten() {
@@ -171,7 +223,12 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
         }
     }
     for pif in args.iter().filter(|a| a.ends_with(".pif.json")) {
-        model_codegen(Path::new(pif))?;
+        fix_pif(Path::new(pif))?;
+    }
+    for flag in ["--buildParametersFile", "--buildRequestFile"] {
+        if let Some(f) = args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)) {
+            quote_toolsets(Path::new(f))?;
+        }
     }
     let mut cmd = Command::new(&real);
     cmd.args(&args);
@@ -663,7 +720,7 @@ mod model_codegen_tests {
                 {"type": "com.apple.buildphase.resources", "buildFiles": [{"fileReference": "m", "guid": "4"}]}]}}
         ]);
         std::fs::write(&pif, doc.to_string()).unwrap();
-        super::model_codegen(&pif).unwrap();
+        super::fix_pif(&pif).unwrap();
         let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
         let files = &out[1]["contents"]["buildPhases"][0]["buildFiles"];
         assert_eq!(files[0]["intentsCodegenVisibility"], "project");
@@ -675,6 +732,59 @@ mod model_codegen_tests {
         assert!(t.starts_with("TARGET@v11_hash=") && t != "TARGET@v11_hash=t0");
         assert_eq!(out[0]["contents"]["targets"][0], t);
         assert_ne!(out[0]["signature"], "PROJECT@v11_hash=p0");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod quote_toolsets_tests {
+    #[test]
+    fn toolset_paths_with_spaces_are_quoted() {
+        let d = std::env::temp_dir().join(format!("x86sim-toolsets-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("build-parameters.json");
+        let doc = serde_json::json!({"overrides": {"commandLine": {"table": {
+            "SWIFT_SDK_TOOLSETS[sdk=iphonesimulator*]": "/dd/Backyard Birds-x/toolset.json",
+            "SWIFT_SDK_TOOLSETS[sdk=iphoneos*]": "/dd/plain/toolset.json",
+            "CHMOD": "/dd/Backyard Birds-x/chmod"}}}});
+        std::fs::write(&f, doc.to_string()).unwrap();
+        super::quote_toolsets(&f).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        let t = &out["overrides"]["commandLine"]["table"];
+        assert_eq!(t["SWIFT_SDK_TOOLSETS[sdk=iphonesimulator*]"], "\"/dd/Backyard Birds-x/toolset.json\"");
+        assert_eq!(t["SWIFT_SDK_TOOLSETS[sdk=iphoneos*]"], "/dd/plain/toolset.json");
+        assert_eq!(t["CHMOD"], "/dd/Backyard Birds-x/chmod");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod strings_encoding_tests {
+    #[test]
+    fn bom_strings_files_get_their_encoding() {
+        let d = std::env::temp_dir().join(format!("x86sim-pifstr-{}", std::process::id()));
+        for (l, b) in [("th", &[0xff, 0xfe, b'"', 0][..]), ("en", &b"\"a\" = \"b\";"[..]), ("ja", &[0xfe, 0xff, 0, b'"'][..])] {
+            std::fs::create_dir_all(d.join(format!("Translations/{l}.lproj"))).unwrap();
+            std::fs::write(d.join(format!("Translations/{l}.lproj/Localizable.strings")), b).unwrap();
+        }
+        let file = |l: &str| serde_json::json!({"type": "file", "fileType": "text.plist.strings", "sourceTree": "<group>", "path": format!("{l}.lproj/Localizable.strings")});
+        let doc = serde_json::json!([
+            {"type": "workspace", "signature": "WORKSPACE@v11_hash=w0", "contents": {"projects": ["PROJECT@v11_hash=p0"]}},
+            {"type": "project", "signature": "PROJECT@v11_hash=p0", "contents": {"projectDirectory": d, "targets": [], "groupTree": {
+                "type": "group", "sourceTree": "<group>", "path": "", "children": [{"type": "group", "sourceTree": "<group>", "path": "Translations", "children": [
+                    {"type": "variantGroup", "sourceTree": "<group>", "path": "", "children": [file("th"), file("en"), file("ja")]}]}]}}}
+        ]);
+        let pif = d.join("workspace.pif.json");
+        std::fs::write(&pif, doc.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        let files = &out[1]["contents"]["groupTree"]["children"][0]["children"][0]["children"];
+        assert_eq!(files[0]["fileTextEncoding"], "utf-16");
+        assert!(files[1].get("fileTextEncoding").is_none());
+        assert_eq!(files[2]["fileTextEncoding"], "utf-16");
+        // the project changed: a new signature, and the workspace lists it
+        assert_ne!(out[1]["signature"], "PROJECT@v11_hash=p0");
+        assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
