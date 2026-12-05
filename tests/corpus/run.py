@@ -249,7 +249,15 @@ def main():
         with mcp_dev.phone_slot() as slot:
             print("== %s (%s), slot %s" % (phone, model, slot), flush=True)
             try:
-                m.must("sim_start")
+                # a host at its limits (other agents' phones and builds): wait for room, up to 40 minutes
+                for _ in range(80):
+                    text, err = m.call("sim_start")
+                    if not err or "host limit reached" not in text:
+                        break
+                    print("waiting: %s" % text.strip().splitlines()[-1][:160], flush=True)
+                    time.sleep(30)
+                if err:
+                    raise RuntimeError("sim_start: %s" % text.strip()[-600:])
                 print("home screen after %.0f s" % mcp_dev.wait_home(m), flush=True)
                 for app in todo:
                     alog = open(os.path.join(work, "results", app["id"] + ".log"), "w")
