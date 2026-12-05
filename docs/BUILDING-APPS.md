@@ -67,6 +67,11 @@ Notes per toolchain:
   Xcode's XCTRunner.app), schemes Xcode would generate for a project without shared schemes (no test target), some
   App Intents metadata (the app then builds without its App Shortcuts registered, and says so), script phases that
   use BSD-only flags at absolute paths, and Interface Builder files the Linux `ibtool` refuses.
+  A Kotlin Multiplatform app's Xcode project builds as on a Mac: its script phase's `./gradlew
+  :<module>:embedAndSignAppleFrameworkForXcode`, a task Gradle registers only on a Mac, is registered in the build
+  phases of x86Sim's `xcodebuild` (an init script in the Gradle user home's `init.d`, inert in any other Gradle run),
+  and links the framework into `build/xcode-frameworks/$CONFIGURATION/$SDK_NAME` as the Kotlin Multiplatform row
+  does, embeds and signs a dynamic one, and copies Compose resources into the app (core `dev/build/kmp.rs`).
   `x86sim dev convert APP.xcodeproj [--target T] [--configuration NAME] [--bundle-id ID] [--out DIR]` turns a
   project into an xtool package for editing (in `<project dir>/omarchy-xtool`: Package.swift, xtool.yml, xtool.env,
   the Info.plists with their settings resolved, links to the sources; the app extensions it embeds become targets of

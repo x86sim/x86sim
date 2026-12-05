@@ -5,9 +5,11 @@
 //! than it (KMP_FORCE=1: always): linking takes minutes.
 //!
 //! Gradle never links an Apple framework on Linux (Kotlin/Native turns Apple targets down off a Mac), but its klibs
-//! build, and the compiler links them once it believes it runs on a Mac and finds the Apple parts it expects:
+//! build, and the compiler links them once it believes it runs on an Apple-silicon Mac (macos_arm64: the only macOS host
+//! since Kotlin 2.5) and finds the Apple parts it expects:
 //!   - the iOS runtime of Kotlin/Native's macOS distribution (Maven Central, ~300 MB, once), added to a hard-linked copy
-//!     of the Linux one in ~/.cache/omarchy-apple-dev/kmp;
+//!     of the Linux one in ~/.cache/omarchy-apple-dev/kmp: the Apple-silicon one, the only macOS host JetBrains publishes
+//!     since Kotlin 2.5 (a target's runtime is the same in every host's distribution);
 //!   - the host's LLVM and libffi, fetched here from JetBrains' server into the compiler's data dir, checked against
 //!     tools/dev/pins.toml ([kmp_x64]; KMP_X64_SUMS, a SHA256SUMS file, for another Kotlin version): the compiler
 //!     running "on a Mac" with a JDK before 21 fails its own first connection;
@@ -25,6 +27,7 @@ use super::super::{assets, command, home, pins, sdk_bundle, which, xdg};
 use super::Say;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -216,7 +219,7 @@ fn distribution(version: &str, say: Say) -> Result<PathBuf> {
     cached(&cache().join(format!("kotlin-native-{version}")), |p| {
         say(&format!("[kmp] Kotlin/Native {version}: the iOS runtime of its macOS distribution, from Maven Central (about 300 MB, once)"));
         let tgz = cache().join(format!("kotlin-native-macos-{version}.tar.gz"));
-        let url = format!("{MAVEN}/org/jetbrains/kotlin/kotlin-native-prebuilt/{version}/kotlin-native-prebuilt-{version}-macos-x86_64.tar.gz");
+        let url = format!("{MAVEN}/org/jetbrains/kotlin/kotlin-native-prebuilt/{version}/kotlin-native-prebuilt-{version}-macos-aarch64.tar.gz");
         let mut c = Command::new("curl");
         c.args(["-fsSL", "--retry", "3", "-o"]).arg(&tgz).arg(&url);
         if super::super::stream(c, say)? != 0 {
@@ -225,7 +228,7 @@ fn distribution(version: &str, say: Say) -> Result<PathBuf> {
         }
         let _ = std::fs::remove_dir(p);
         let r = sh(Command::new("cp").arg("-al").arg(&linux).arg(p)).with_context(|| format!("could not copy {} into {}", linux.display(), cache().display())).and_then(|_| {
-            let top = format!("kotlin-native-prebuilt-macos-x86_64-{version}");
+            let top = format!("kotlin-native-prebuilt-macos-aarch64-{version}");
             sh(Command::new("tar").arg("-xzf").arg(&tgz).args(["--strip-components=1", "-C"]).arg(p).args(["ios_arm64", "ios_simulator_arm64"].map(|t| format!("{top}/konan/targets/{t}"))))
                 .with_context(|| format!("the macOS distribution of Kotlin/Native {version} could not be extracted"))
         });
@@ -312,13 +315,13 @@ fn platform_sdk(bundle: &Path, plat: &str) -> Option<PathBuf> {
         .max_by_key(key)
 }
 
-/// The compiler arguments of one framework's dump lines: each library once (an exported one too), Gradle's copies of
-/// the platform klibs and JVM jars left out, as the Gradle plugin does
+/// The compiler arguments of one framework's dump lines: each library once (an exported one too), the distribution's
+/// own klibs (platform libraries, and the stdlib Kotlin 2.5 lists too) and JVM jars left out, as the Gradle plugin does
 fn link_args(block: &str) -> Vec<String> {
     let mut args = vec![];
     let mut given = HashSet::new();
     for (kind, value) in block.lines().filter_map(|l| l.split_once('\t')) {
-        if kind == "LIBRARY" && (value.contains("/klib/platform/") || value.ends_with(".jar")) {
+        if kind == "LIBRARY" && (value.contains("/klib/platform/") || value.ends_with("/klib/common/stdlib") || value.ends_with(".jar")) {
             continue;
         }
         if matches!(kind, "INCLUDE" | "LIBRARY" | "EXPORT") && given.insert(value.to_string()) {
@@ -369,7 +372,14 @@ pub fn framework(root: &Path, module: Option<&str>, target: &str, out: Option<&P
         "no framework declared for {gt}{} (kotlin {{ {gt} {{ binaries.framework {{ }} }} }})",
         module.map(|m| format!(" in {m}")).unwrap_or_default()
     );
-    // one block a framework, from its VERSION line to the next one
+    for b in blocks(&dump) {
+        link(&b, target, out, dynamic, xcframework, say)?;
+    }
+    Ok(())
+}
+
+/// The Gradle dump as one block a framework, from its VERSION line to the next one
+fn blocks(dump: &str) -> Vec<String> {
     let mut blocks: Vec<String> = vec![];
     for l in dump.lines() {
         if l.starts_with("VERSION\t") {
@@ -380,10 +390,14 @@ pub fn framework(root: &Path, module: Option<&str>, target: &str, out: Option<&P
             b.push('\n');
         }
     }
-    for b in blocks {
-        link(&b, target, out, dynamic, xcframework, say)?;
-    }
-    Ok(())
+    blocks
+}
+
+/// A block's FRAMEWORK line: (project path, build dir, base name, static)
+fn framework_line(block: &str) -> Result<(&str, &str, &str, bool)> {
+    let f: Vec<&str> = block.lines().find_map(|l| l.strip_prefix("FRAMEWORK\t")).context("no FRAMEWORK line in the Gradle dump")?.split('\t').collect();
+    let [path, build, name, is_static] = f[..] else { bail!("a FRAMEWORK line of {} fields", f.len()) };
+    Ok((path, build, name, is_static == "true"))
 }
 
 /// Links one framework (one block of the Gradle dump)
@@ -398,8 +412,7 @@ fn link(block: &str, target: &str, out: Option<&Path>, dynamic: bool, xcframewor
         }
         (version, host) = (v, "linux_arm64");
     }
-    let f: Vec<&str> = field("FRAMEWORK").context("no FRAMEWORK line in the Gradle dump")?.split('\t').collect();
-    let [path, build, name, is_static] = f[..] else { bail!("a FRAMEWORK line of {} fields", f.len()) };
+    let (path, build, name, is_static) = framework_line(block)?;
     let out = out.map(Path::to_path_buf).unwrap_or_else(|| Path::new(build).join("omarchy-kmp").join(target));
     let bundle = sdk_bundle();
     let plat = if target == "ios_arm64" { "iPhoneOS" } else { "iPhoneSimulator" };
@@ -416,10 +429,10 @@ fn link(block: &str, target: &str, out: Option<&Path>, dynamic: bool, xcframewor
         x64_deps(&deps, &props, &[&llvm, &ffi], say)?;
     }
     let overrides = format!(
-        "llvmHome.macos_x64={llvm};libffiDir.macos_x64={ffi};dependencies.macos_x64={llvm} {ffi};dependencies.macos_x64-{target}=;targetToolchain.macos_x64-{target}=omarchy-kmp-toolchain;additionalToolsDir.macos_x64=omarchy-kmp-toolchain;targetSysRoot.{target}=omarchy-kmp-sdk"
+        "llvmHome.macos_arm64={llvm};libffiDir.macos_arm64={ffi};dependencies.macos_arm64={llvm} {ffi};dependencies.macos_arm64-{target}=;targetToolchain.macos_arm64-{target}=omarchy-kmp-toolchain;additionalToolsDir.macos_arm64=omarchy-kmp-toolchain;targetSysRoot.{target}=omarchy-kmp-sdk"
     );
     let mut args = link_args(block);
-    if is_static == "true" && !dynamic {
+    if is_static && !dynamic {
         args.push("-Xstatic-framework".into());
     }
     say(&format!("[kmp] {path}: {name}.framework for {target} (Kotlin/Native {version}, {}, several minutes)", sdk.file_name().unwrap().to_string_lossy()));
@@ -428,7 +441,9 @@ fn link(block: &str, target: &str, out: Option<&Path>, dynamic: bool, xcframewor
     let log = out.join("kotlinc.log");
     let mut c = Command::new(dist.join("bin/kotlinc-native"));
     c.env("KONAN_USE_INTERNAL_SERVER", "1")
-        .args(["-Dos.name=Mac OS X", "-Dos.arch=x86_64"])
+        // "arm64": Kotlin's name for an Apple-silicon host; the JDK's own foreign linker knows only "aarch64" and would
+        // pick that ABI on this x86_64 JVM, so the compiler's base classes (Unsafe) are used, not its JDK 25+ ones (FFM)
+        .args(["-Dos.name=Mac OS X", "-Dos.arch=arm64", "-Djdk.util.jar.enableMultiRelease=false"])
         .arg(format!("-Xoverride-konan-properties={overrides}"))
         .arg(format!("-Xkonan-data-dir={}", data.display()));
     c.args(["-opt", "-Xadd-light-debug=disable", "-produce", "framework", "-target", target, "-module-name", name, "-o"]).arg(out.join(name)).args(&args);
@@ -489,6 +504,103 @@ fn wrap(framework: &Path, target: &str, say: Say) -> Result<()> {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ Xcode projects
+//
+// An Xcode project of a KMP app builds its framework in a script phase, `./gradlew :<module>:embedAndSignAppleFrameworkForXcode`,
+// a task Gradle registers only on a Mac. The xcodebuild stand-in gives its build phases X86SIM_KMP_INIT and
+// X86SIM_KMP_XCODE (`xcode_env`), and an init script in the Gradle user home's init.d applies ios-kmp.init.gradle in such
+// a run only. That registers the task where Kotlin/Native left it out: it builds the framework's klibs and hands their
+// dump to `x86sim tool kmp-xcode` (`xcode_main`), which does what the Kotlin Gradle plugin's task does on a Mac.
+
+/// The init.d script: does nothing outside the xcodebuild stand-in's build phases
+const INIT_D: &str = "// x86Sim (x86sim dev): in a build phase of its xcodebuild, registers the Kotlin Multiplatform task\n\
+// embedAndSignAppleFrameworkForXcode, which Kotlin/Native leaves out on Linux. Does nothing in any other Gradle run.\n\
+def script = System.getenv('X86SIM_KMP_INIT')\n\
+if (script) apply from: script\n";
+
+/// What the xcodebuild stand-in adds to its build phases' environment for KMP's script phase; the init.d script is
+/// written into the Gradle user home (GRADLE_USER_HOME, or ~/.gradle) when missing
+pub fn xcode_env() -> Result<Vec<(String, String)>> {
+    let gradle = std::env::var_os("GRADLE_USER_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".gradle"));
+    let init = gradle.join("init.d/x86sim-kmp-xcode.gradle");
+    if std::fs::read_to_string(&init).ok().as_deref() != Some(INIT_D) {
+        std::fs::create_dir_all(init.parent().unwrap())?;
+        std::fs::write(&init, INIT_D).with_context(|| format!("writing {}", init.display()))?;
+    }
+    let tool = super::super::tools::shim_path("kmp", "kmp-xcode").context("no kmp-xcode wrapper")?;
+    Ok(vec![("X86SIM_KMP_INIT".into(), assets().join("kmp/ios-kmp.init.gradle").display().to_string()), ("X86SIM_KMP_XCODE".into(), tool.display().to_string())])
+}
+
+/// Where embedAndSignAppleFrameworkForXcode puts a framework (FRAMEWORK_SEARCH_PATHS of KMP's Xcode projects)
+fn xcode_dir(build: &str, configuration: &str, sdk: &str) -> PathBuf {
+    Path::new(build).join("xcode-frameworks").join(configuration).join(sdk)
+}
+
+/// The newest modification time under P
+fn newest(p: &Path) -> Option<std::time::SystemTime> {
+    let m = p.symlink_metadata().ok()?;
+    let t = m.modified().ok();
+    if !m.is_dir() {
+        return t;
+    }
+    entries(p).iter().filter_map(|e| newest(e)).chain(t).max()
+}
+
+/// Whether OUT has NAME.framework linked from BLOCK (the dump it was linked from, kept next to it) and no input of it
+/// changed since
+fn linked(block: &str, out: &Path, name: &str) -> bool {
+    let bin = out.join(format!("{name}.framework/{name}"));
+    let (Ok(stamp), Some(t)) = (std::fs::read_to_string(out.join(format!(".{name}.kmp-inputs"))), newest(&bin)) else { return false };
+    stamp == block
+        && block.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| matches!(*k, "INCLUDE" | "LIBRARY" | "EXPORT")).all(|(_, v)| newest(Path::new(v)).is_some_and(|m| m <= t))
+}
+
+/// `x86sim tool kmp-xcode DUMP`: embedAndSignAppleFrameworkForXcode in an Xcode script phase, from the dump of the
+/// framework's inputs (ios-kmp.init.gradle). As the Kotlin Gradle plugin's task: each framework linked into
+/// <build>/xcode-frameworks/$CONFIGURATION/$SDK_NAME (again only when an input changed); a dynamic one also copied
+/// into the app's $FRAMEWORKS_FOLDER_PATH and signed with $EXPANDED_CODE_SIGN_IDENTITY; Compose resources copied into
+/// the app's compose-resources/
+pub fn xcode_main(argv: Vec<OsString>) -> Result<i32> {
+    let args = super::super::tools::strings(argv);
+    let [dump] = &args[..] else { bail!("usage: x86sim tool kmp-xcode DUMP (run by embedAndSignAppleFrameworkForXcode)") };
+    let dump = std::fs::read_to_string(dump).with_context(|| format!("reading {dump}"))?;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).with_context(|| format!("{k} is not set: embedAndSignAppleFrameworkForXcode runs in an Xcode build phase"));
+    let target = match env("PLATFORM_NAME")?.as_str() {
+        "iphonesimulator" => "ios_simulator_arm64",
+        "iphoneos" => "ios_arm64",
+        p => bail!("Kotlin Multiplatform frameworks link for iOS only, not {p}"),
+    };
+    let (configuration, sdk, products) = (env("CONFIGURATION")?, env("SDK_NAME")?, PathBuf::from(env("TARGET_BUILD_DIR")?));
+    let say = &mut |l: &str| println!("{l}");
+    for b in blocks(&dump) {
+        let (_, build, name, is_static) = framework_line(&b)?;
+        let out = xcode_dir(build, &configuration, &sdk);
+        if linked(&b, &out, name) {
+            say(&format!("[kmp] {}/{name}.framework is up to date", out.display()));
+        } else {
+            link(&b, target, Some(&out), false, false, say)?;
+            std::fs::write(out.join(format!(".{name}.kmp-inputs")), &b)?;
+        }
+        if !is_static {
+            let to = products.join(env("FRAMEWORKS_FOLDER_PATH")?);
+            std::fs::create_dir_all(&to)?;
+            let _ = std::fs::remove_dir_all(to.join(format!("{name}.framework")));
+            sh(Command::new("cp").arg("-a").arg(out.join(format!("{name}.framework"))).arg(&to))?;
+            if let Ok(id) = env("EXPANDED_CODE_SIGN_IDENTITY") {
+                sh(Command::new("codesign").args(["--force", "--sign", &id, "--preserve-metadata=identifier,entitlements"]).arg(to.join(format!("{name}.framework"))))?;
+            }
+        }
+        if let Some(res) = b.lines().find_map(|l| l.strip_prefix("RESOURCES\t")) {
+            let to = products.join(env("CONTENTS_FOLDER_PATH")?).join("compose-resources");
+            let _ = std::fs::remove_dir_all(&to);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            sh(Command::new("cp").arg("-r").arg(res).arg(&to)).with_context(|| format!("could not copy the Compose resources from {res}"))?;
+            say(&format!("[kmp] Compose resources copied into {}", to.display()));
+        }
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,7 +608,7 @@ mod tests {
     /// The fork's tests/kmp-framework rows 8, 10, 13: what reaches the compiler
     #[test]
     fn dump_to_args() {
-        let b = "VERSION\t9.9.9\nFRAMEWORK\t:shared\t/b\tShared\tfalse\nINCLUDE\t/s.klib\nEXPORT\t/s.klib\nLIBRARY\t/k/klib/platform/ios_arm64/UIKit\nLIBRARY\t/deps/markdown.klib\nLIBRARY\t/g/annotations-23.0.0.jar\nBINOPT\tbundleId=app.repro.bundle\nLINKER\t-lsqlite3\n";
+        let b = "VERSION\t9.9.9\nFRAMEWORK\t:shared\t/b\tShared\tfalse\nINCLUDE\t/s.klib\nEXPORT\t/s.klib\nLIBRARY\t/k/klib/platform/ios_arm64/UIKit\nLIBRARY\t/deps/markdown.klib\nLIBRARY\t/k/klib/common/stdlib\nLIBRARY\t/g/annotations-23.0.0.jar\nBINOPT\tbundleId=app.repro.bundle\nLINKER\t-lsqlite3\n";
         let a = link_args(b).join(" ");
         assert_eq!(a, "-library /s.klib -Xinclude=/s.klib -Xexport-library=/s.klib -library /deps/markdown.klib -Xbinary=bundleId=app.repro.bundle -linker-option -lsqlite3");
     }
@@ -528,6 +640,36 @@ mod tests {
         assert!(e.contains("x.tar.gz does not match its pinned checksum: expected 0000") && e.contains("got 3a6eb0790f39ac87"), "{e}");
         assert!(!tmp.join("dl").exists());
         assert!(fetch("file:///nonexistent/x", &tmp.join("dl"), "0", "x", &mut |_| {}).is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// KMP's Xcode script phase: two frameworks' blocks split from one dump, each one's xcode-frameworks dir, and a
+    /// framework linked again only when its dump or an input (a file in a klib dir) changed
+    #[test]
+    fn xcode_frameworks_relink() {
+        let tmp = std::env::temp_dir().join(format!("x86sim-kmp-xcode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let klib = tmp.join("shared.klib");
+        std::fs::create_dir_all(klib.join("default/linkdata")).unwrap();
+        std::fs::write(klib.join("default/linkdata/a"), "x").unwrap();
+        let b = tmp.join("build").display().to_string();
+        let dump = format!("noise\nVERSION\t2.5.0\nFRAMEWORK\t:app:shared\t{b}\tshared\ttrue\nINCLUDE\t{}\nVERSION\t2.5.0\nFRAMEWORK\t:b\t/b\tB\tfalse\n", klib.display());
+        let bl = blocks(&dump);
+        assert_eq!(bl.len(), 2);
+        assert_eq!(framework_line(&bl[0]).unwrap(), (":app:shared", b.as_str(), "shared", true));
+        assert_eq!(framework_line(&bl[1]).unwrap().3, false);
+        let out = xcode_dir(&b, "Debug", "iphonesimulator27.0");
+        assert_eq!(out, tmp.join("build/xcode-frameworks/Debug/iphonesimulator27.0"));
+        assert!(!linked(&bl[0], &out, "shared"));
+        std::fs::create_dir_all(out.join("shared.framework")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(out.join("shared.framework/shared"), "bin").unwrap();
+        std::fs::write(out.join(".shared.kmp-inputs"), &bl[0]).unwrap();
+        assert!(linked(&bl[0], &out, "shared"));
+        assert!(!linked(&bl[0].replace("2.5.0", "2.5.1"), &out, "shared"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(klib.join("default/linkdata/a"), "y").unwrap();
+        assert!(!linked(&bl[0], &out, "shared"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

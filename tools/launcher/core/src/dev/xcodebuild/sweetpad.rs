@@ -41,6 +41,8 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     let path = std::env::var("PATH").unwrap_or_default();
     let rest = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty() && !extra.contains(p));
     env.push(("PATH".into(), std::env::join_paths(extra.iter().cloned().chain(rest))?.to_string_lossy().into_owned()));
+    // KMP's script phase: embedAndSignAppleFrameworkForXcode, which Gradle registers only on a Mac
+    env.extend(crate::dev::build::kmp::xcode_env()?);
     if std::env::var("TMPDIR").map_or(true, |t| t.is_empty()) {
         // Swift Build stages files in TMPDIR; /tmp is often RAM
         let t = crate::dev::xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev/tmp");
