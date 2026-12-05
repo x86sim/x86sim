@@ -19,7 +19,7 @@ macro_rules! re {
     }};
 }
 
-mod assets;
+pub(crate) mod assets;
 mod info;
 mod packages;
 mod plan;

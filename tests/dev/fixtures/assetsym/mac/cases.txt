@@ -1,0 +1,75 @@
+names-ios16|iphonesimulator|iphone ipad|16.0|-|-|-|Names
+names-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Names
+words-ios17|iphonesimulator|iphone ipad|17.0|NO|-|-|Words
+mix-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Colors Images
+mix-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Colors Images
+mix-ios26|iphonesimulator|iphone ipad|26.0|-|-|-|Colors Images
+mix-ios16-extno|iphonesimulator|iphone ipad|16.2|NO|-|-|Colors Images
+mix-ios17-extno|iphonesimulator|iphone ipad|17.0|NO|-|-|Colors Images
+mix-ios16-extyes|iphonesimulator|iphone ipad|16.2|YES|-|-|Colors Images
+mix-ios12|iphonesimulator|iphone|12.0|-|-|-|Colors Images
+mix-ios9|iphonesimulator|iphone|9.0|-|-|-|Colors Images
+mix-tv16|appletvsimulator|tv|16.0|-|-|-|Colors Images
+mix-tv17|appletvsimulator|tv|17.0|-|-|-|Colors Images
+mix-watch9|watchsimulator|watch|9.0|-|-|-|Colors Images
+mix-watch10|watchsimulator|watch|10.0|-|-|-|Colors Images
+mix-watch6|watchsimulator|watch|6.0|-|-|-|Colors Images
+mix-xr1|xrsimulator|vision|1.0|-|-|-|Colors Images
+mix-xr26|xrsimulator|vision|26.0|-|-|-|Colors Images
+mix-mac13|macosx|mac|13.0|-|-|-|Colors Images
+mix-mac14|macosx|mac|14.0|-|-|-|Colors Images
+mix-mac1015|macosx|mac|10.15|-|-|-|Colors Images
+mix-ios16-fw-swiftui|iphonesimulator|iphone ipad|16.2|-|SwiftUI|-|Colors Images
+mix-ios16-fw-uikit|iphonesimulator|iphone ipad|16.2|-|UIKit|-|Colors Images
+mix-ios16-fw-appkit|iphonesimulator|iphone ipad|16.2|-|AppKit|-|Colors Images
+mix-ios16-fw-swiftui-uikit|iphonesimulator|iphone ipad|16.2|-|SwiftUI UIKit|-|Colors Images
+mix-ios16-fw-empty|iphonesimulator|iphone ipad|16.2|-||-|Colors Images
+mix-ios17-fw-swiftui|iphonesimulator|iphone ipad|17.0|-|SwiftUI|-|Colors Images
+mix-ios17-fw-uikit|iphonesimulator|iphone ipad|17.0|-|UIKit|-|Colors Images
+mix-ios17-fw-empty|iphonesimulator|iphone ipad|17.0|-||-|Colors Images
+mix-ios16-bd-yes|iphonesimulator|iphone ipad|16.2|-|-|YES|Colors Images
+mix-ios16-bd-no|iphonesimulator|iphone ipad|16.2|-|-|NO|Colors Images
+mix-ios17-bd-yes|iphonesimulator|iphone ipad|17.0|-|-|YES|Colors Images
+colors-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Colors
+colors-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Colors
+images-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Images
+images-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Images
+empty-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Empty
+empty-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Empty
+symbols-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Symbols
+symbols-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Symbols
+symbols-ios26|iphonesimulator|iphone ipad|26.0|-|-|-|Symbols
+symbols-mac13|macosx|mac|13.0|-|-|-|Symbols
+symbols-watch10|watchsimulator|watch|10.0|-|-|-|Symbols
+thin-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|Thin
+thin-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Thin
+thin-iphone17|iphonesimulator|iphone|17.0|-|-|-|Thin
+thin-mac14|macosx|mac|14.0|-|-|-|Thin
+thin-watch10|watchsimulator|watch|10.0|-|-|-|Thin
+thin-ios16-fw-uikit|iphonesimulator|iphone ipad|16.2|-|UIKit|-|Thin
+thin-ios17-fw-swiftui|iphonesimulator|iphone ipad|17.0|-|SwiftUI|-|Thin
+types-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Types
+types-tv17|appletvsimulator|tv|17.0|-|-|-|Types
+merge-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Colors Names More
+merge-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|More Colors
+mix-ios17-bd-no|iphonesimulator|iphone ipad|17.0|-|-|NO|Colors Images
+mix-ios16-bd-empty|iphonesimulator|iphone ipad|16.2|-|-||Colors Images
+mix-ios16-bd-x|iphonesimulator|iphone ipad|16.2|-|-|maybe|Colors Images
+mix-ios16-extno-bd-no|iphonesimulator|iphone ipad|16.2|NO|-|NO|Colors Images
+mix-ios16-fw-bogus|iphonesimulator|iphone ipad|16.2|-|Bogus|-|Colors Images
+mix-ios16-fw-comma|iphonesimulator|iphone ipad|16.2|-|SwiftUI,UIKit|-|Colors Images
+mix-ios16-fw-appkit-swiftui|iphonesimulator|iphone ipad|16.2|-|AppKit SwiftUI|-|Colors Images
+mix-ios16-fw-uikit-appkit|iphonesimulator|iphone ipad|16.2|-|UIKit AppKit|-|Colors Images
+mix-catalyst|macosx|mac|13.0|-|-|-|Colors Images
+clash-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Clash
+car-ios17|iphonesimulator|iphone ipad|17.0|-|-|-|Car
+car-xr2|xrsimulator|vision|2.0|-|-|-|Car Thin
+car-tv17|appletvsimulator|tv|17.0|-|-|-|Car Thin
+car-mac14|macosx|mac|14.0|-|-|-|Car
+car-watch10|watchsimulator|watch|10.0|-|-|-|Car
+thin-ios17-extno|iphonesimulator|iphone ipad|17.0|NO|-|-|Thin
+thin-ios16-extno|iphonesimulator|iphone ipad|16.2|NO|-|-|Thin
+mix-ios16-fw-swiftui+uikit|iphonesimulator|iphone ipad|16.2|-|SwiftUI+UIKit|-|Colors Images
+mix-ios16-fw-swiftui+bogus|iphonesimulator|iphone ipad|16.2|-|SwiftUI+Bogus|-|Colors Images
+mix-ios16-fw-appkit+swiftui|iphonesimulator|iphone ipad|16.2|-|AppKit+SwiftUI|-|Colors Images
+mix-ios16-fw-swiftui-lower|iphonesimulator|iphone ipad|16.2|-|swiftui|-|Colors Images

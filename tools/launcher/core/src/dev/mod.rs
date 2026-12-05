@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub mod actool;
 pub mod build;
 pub mod convert;
 pub mod coremlc;
