@@ -155,6 +155,12 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     if crate::dev::xcrun::command_v(&oam.to_string_lossy()).is_some() && !out.iter().any(|s| s.starts_with("OTHER_SWIFT_FLAGS=")) {
         out.push(format!("OTHER_SWIFT_FLAGS=-load-plugin-executable {}#SwiftUIMacros $(inherited)", oam.display()));
     }
+    // code Swift Build compiles for this Linux host (macros, build tool plugins): on a Mac it is built for macOS, where
+    // the swift-syntax modules bring Foundation along, and packages lean on that (StatefulMacro's
+    // `replacingOccurrences` with no `import Foundation`). The same here: Foundation imported implicitly, host targets only
+    if !out.iter().any(|s| s.starts_with("OTHER_SWIFT_FLAGS[sdk=linux")) {
+        out.push("OTHER_SWIFT_FLAGS[sdk=linux*]=$(inherited) -Xfrontend -import-module -Xfrontend Foundation".into());
+    }
     // Xcode's previews engine (XOJIT): a Debug app's code in <Name>.debug.dylib loaded by a stub executable, as Xcode
     // 27 builds it (sweetpad asks for the older dynamic-replacement previews); off for optimized builds and archives
     if !out.iter().any(|s| matches!(key(s).as_str(), "ENABLE_PREVIEWS" | "ENABLE_XOJIT_PREVIEWS")) {

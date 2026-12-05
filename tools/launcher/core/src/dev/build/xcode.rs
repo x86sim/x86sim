@@ -1,5 +1,5 @@
 //! Xcode projects and workspaces: built with Swift Build by the xcodebuild stand-in (`x86sim tool xcodebuild`, a child
-//! process: its console is the build log), products in DIR/build/x86sim (the derived data dir).
+//! process: its console is the build log), products in project::derived_data(DIR) (Xcode's DerivedData layout).
 use super::{tool, Say};
 use crate::dev::project::{entries, xcode_last_app};
 use anyhow::{bail, Context, Result};
@@ -52,7 +52,7 @@ pub fn build(d: &Path, platform: &str, device: bool, release: bool, say: Say) ->
     let cfg = if release { "Release" } else { "Debug" };
     say(&format!("== build {s} ({dest}, {cfg}{})", if device { ", unsigned: converted for the simulator at install" } else { "" }));
     let mut c = tool("xcodebuild");
-    c.arg(flag).arg(&path).args(["-scheme", &s, "-configuration", cfg, "-destination", &dest, "-derivedDataPath"]).arg(d.join("build/x86sim")).current_dir(d);
+    c.arg(flag).arg(&path).args(["-scheme", &s, "-configuration", cfg, "-destination", &dest, "-derivedDataPath"]).arg(crate::dev::project::derived_data(d)).current_dir(d);
     if device {
         c.arg("CODE_SIGNING_ALLOWED=NO");
     }

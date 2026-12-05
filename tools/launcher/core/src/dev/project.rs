@@ -283,9 +283,35 @@ fn newest_app(products: &Path, suffix: &str) -> Option<PathBuf> {
     newest(entries(products).into_iter().filter(|e| e.to_string_lossy().ends_with(suffix)).flat_map(|e| entries(&e)).filter(|a| ext_is(a, "app")))
 }
 
-/// The last simulator build of the Xcode project in D (derived data in D/build/x86sim)
+/// The last simulator build of the Xcode project in D (derived data: derived_data(D))
 pub fn xcode_last_app(d: &Path) -> Option<PathBuf> {
-    newest_app(&d.join("build/x86sim/Build/Products"), "simulator")
+    newest_app(&derived_data(d).join("Build/Products"), "simulator")
+}
+
+/// Where x86sim dev builds the Xcode project or workspace in D, as Xcode does: outside the project, in
+/// ~/Library/Developer/Xcode/DerivedData/<Name>-<hash of its path>. Inside the project (D/build/x86sim, as before)
+/// scripts that walk the project's folder met the build's package checkouts (ATV-Bilibili's SwiftFormat phase read
+/// Alamofire's .swiftformat there).
+pub fn derived_data(d: &Path) -> PathBuf {
+    let c = super::build::xcode::container(d).map(|(_, p)| p).unwrap_or_else(|| d.to_path_buf());
+    let c = std::path::absolute(&c).unwrap_or(c);
+    let name = c.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
+    super::home().join("Library/Developer/Xcode/DerivedData").join(format!("{name}-{}", xcode_path_hash(&c.to_string_lossy())))
+}
+
+/// Xcode's DerivedData folder hash of a project path: its MD5, each half (big-endian u64) as 14 letters a..z
+pub fn xcode_path_hash(path: &str) -> String {
+    use md5::Digest;
+    let d = md5::Md5::digest(path.as_bytes());
+    let mut out = [b'a'; 28];
+    for (half, range) in [(&d[..8], 0..14), (&d[8..], 14..28)] {
+        let mut v = u64::from_be_bytes(half.try_into().unwrap());
+        for i in range.rev() {
+            out[i] = b'a' + (v % 26) as u8;
+            v /= 26;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The Xcode project a shell / engine writes
@@ -313,7 +339,7 @@ fn last_app(d: &Path, k: Kind) -> Option<PathBuf> {
         Kind::Expo | Kind::Reactnative => newest_app(&d.join("ios/build/xcbuild/Build/Products"), "-iphonesimulator"),
         // an iOS device build (converted for the simulator at install)
         Kind::Godot => {
-            entries(&shell_native_dir(d, k).join("build/x86sim/Build/Products")).into_iter().filter(|e| e.to_string_lossy().ends_with("-iphoneos")).flat_map(|e| entries(&e)).find(|a| ext_is(a, "app"))
+            entries(&derived_data(&shell_native_dir(d, k)).join("Build/Products")).into_iter().filter(|e| e.to_string_lossy().ends_with("-iphoneos")).flat_map(|e| entries(&e)).find(|a| ext_is(a, "app"))
         }
         _ if k.is_shell() => xcode_last_app(&shell_native_dir(d, k)),
         _ if k.is_xcode() => xcode_last_app(d),
@@ -365,6 +391,13 @@ pub fn describe(d: &Path) -> Result<Project> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Xcode 27.2's own DerivedData folder for /tmp/xtd-set/XCTestDemo/XCTestDemo.xcodeproj (read on a Mac)
+    #[test]
+    fn derived_data_hash_as_xcode() {
+        assert_eq!(xcode_path_hash("/tmp/xtd-set/XCTestDemo/XCTestDemo.xcodeproj"), "gxpnayoyddsjmucqnhkbornbqhdu");
+    }
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
