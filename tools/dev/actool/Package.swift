@@ -21,7 +21,7 @@ let package = Package(
         // actool 27.2 parity on the x86Sim corpus (x86sim branch): paged FACETKEYS, unique identifiers, layout
         // direction, template intent on PNG / SVG, light and high-contrast appearances, Icon Composer gray / gradient
         // axis / named groups, platform screen scales, Sketch-style symbol templates.
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "6a454a12e587e89214abd2fbea2b8b6bde37bc5e"),
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "c7215b1d5e2eb116cc83ce526db0165c1964d7aa"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [
