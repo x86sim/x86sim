@@ -37,6 +37,7 @@ pub mod coremlc;
 pub mod device;
 pub mod flutter;
 pub mod ib;
+pub mod macos;
 pub mod intentbuilder;
 pub mod momc;
 pub mod nosdk;

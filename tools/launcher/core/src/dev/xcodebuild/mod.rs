@@ -130,13 +130,13 @@ pub struct Ctx {
     pub held: Option<Vec<String>>,
     /// what the test engine gets from this run besides its arguments
     pub xcb: crate::xctest::Xcodebuild,
-    /// files removed at the end (the build events)
+    /// files (the build events) and dirs (the namespace's wrappers) removed at the end
     pub temp_events: Vec<PathBuf>,
 }
 
 impl Drop for Ctx {
     fn drop(&mut self) {
-        self.temp_events.iter().for_each(|e| drop(std::fs::remove_file(e)));
+        self.temp_events.iter().for_each(|e| drop(if e.is_dir() { std::fs::remove_dir_all(e) } else { std::fs::remove_file(e) }));
     }
 }
 

@@ -78,6 +78,14 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun", places: &[Place::Bin, Place::Shims("flutter"), Place::Shims("rust")], run: super::xcrun::run },
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
+    // Swift Build's namespace (macos.rs), their wrappers in a dir of that build's only, bound into the namespace:
+    // `swift` in script phases (first on their PATH: Swift Build's universal platform), where `swift run` builds the
+    // tool for macOS and runs it under Darling; binfmt_misc's interpreter for macOS executables (macho); its
+    // /usr/bin/grep, with `\d` as BSD grep reads it
+    Tool { name: "swift@macos", places: &[], run: super::macos::swift },
+    Tool { name: "binfmt", places: &[], run: super::macos::binfmt },
+    Tool { name: "macho", places: &[], run: super::macos::macho },
+    Tool { name: "grep@mac", places: &[], run: super::macos::grep },
     Tool { name: "swbuild-events", places: &[Place::Shims("swiftbuild")], run: xb::helpers::swbuild_events_main },
     Tool { name: "manifest-swiftc", places: &[Place::Shims("swiftbuild")], run: xb::manifest::main },
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
@@ -103,7 +111,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "metallib", places: &[Place::SdkDeveloper, Place::SdkPlatforms], run: super::shims::metallib },
     Tool { name: "coremlc", places: &[Place::SdkPlatforms], run: super::coremlc::run },
     // /usr/bin/what for swbuild (bound there by swbuild-events: Swift Build reads coremlc's version with it)
-    Tool { name: "what", places: &[Place::Shims("what")], run: super::what::run },
+    Tool { name: "what", places: &[], run: super::what::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
 ];
 

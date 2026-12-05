@@ -243,30 +243,6 @@ pub struct Run {
     pub diags: String,
 }
 
-/// Whether the project's directory has Core ML models (.mlmodel / .mlpackage): their build needs /usr/bin/what
-/// (helpers::what_namespace)
-fn has_coreml_models(a: &Args) -> bool {
-    let root = match a.container() {
-        Ok(Some((_, p))) => Path::new(&p).parent().map(Path::to_path_buf),
-        _ => std::env::current_dir().ok(),
-    };
-    fn walk(d: &Path, depth: usize) -> bool {
-        let Ok(rd) = std::fs::read_dir(d) else { return false };
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.ends_with(".mlmodel") || n.ends_with(".mlpackage") {
-                return true;
-            }
-            let skip = n.starts_with('.') || ["build", "DerivedData", "node_modules"].contains(&n.as_str()) || n.ends_with(".xcassets") || n.ends_with(".app");
-            if depth > 0 && !skip && e.file_type().is_ok_and(|t| t.is_dir()) && walk(&e.path(), depth - 1) {
-                return true;
-            }
-        }
-        false
-    }
-    root.is_some_and(|r| walk(&r, 8))
-}
-
 /// `sweetpad -o ndjson CMD`: Swift Build's lines shown as they come (or held for the log), diagnostics kept
 pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<Run> {
     let a = x.a.clone();
@@ -319,7 +295,10 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         x.temp_events.push(events.clone());
     }
     let (r, w) = std::io::pipe()?;
-    let mut cmd = match has_coreml_models(&a).then(helpers::what_namespace).flatten() {
+    // the namespace's wrappers: this build's own, removed with the events
+    let ns_dir = tmpdir(&env).join(format!("xcodebuild-{}-namespace", std::process::id()));
+    x.temp_events.push(ns_dir.clone());
+    let mut cmd = match helpers::namespace(&ns_dir) {
         Some((bwrap, ns)) => {
             let mut c = Command::new(bwrap);
             c.args(ns).arg(&sp);

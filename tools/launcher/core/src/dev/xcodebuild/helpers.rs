@@ -53,25 +53,36 @@ fn tool_lines_dir() -> Result<PathBuf> {
 /// keys its build description by its environment too, so they would make every build a new description
 const PER_RUN: [&str; 4] = ["X86SIM_SWBUILD_EVENTS", "X86SIM_SWBUILD_REAL", "X86SIM_XCODEBUILD_NOTES", "XCODEBUILD_SWBUILD_EVENTS"];
 
-/// `x86sim tool swbuild-events` (sweetpad's SWEETPAD_SWBUILD): Swift Build's swbuild, its length-prefixed JSON message
-/// stream passed through unchanged, each message also written with the time it arrived ("_t") as one JSON line to
-/// $X86SIM_SWBUILD_EVENTS. X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS=1: the build request's continueBuildingAfterErrors set
-/// The command that runs sweetpad in a mount namespace with /usr/bin/what (bwrap: a tmp overlay on /usr/bin and
-/// x86Sim's `what` bound into it), for a project with Core ML models (sweetpad::run): Swift Build has its client
-/// (sweetpad) run `/usr/bin/what -q coremlc` for coremlc's version, and Linux has no `what`. Nothing else changes for
-/// the build; coremlc runs Darling rootless inside it. None when the system has a /usr/bin/what, or bwrap cannot make
-/// the namespace (the build then fails on `what` as before, with a line saying why)
-pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
-    if Path::new("/usr/bin/what").exists() {
+/// The command that runs sweetpad (sweetpad::run) in a user and mount namespace (bwrap) where
+/// - /usr/bin is a tmp overlay with the Mac's commands (macos::usr_bin): Swift Build has its client (sweetpad) run
+///   `/usr/bin/what -q coremlc` for coremlc's version, and Linux has no `what`; script phases find shasum and a grep
+///   that reads `\d` as BSD grep does;
+/// - macOS executables run, under Darling (macos.rs): the namespace's own binfmt_misc (`x86sim tool binfmt`, root there
+///   with CAP_SYS_ADMIN, runs sweetpad as the user in a namespace below) hands them to `x86sim tool macho`.
+/// - Swift Build's universal platform (the first dir on script phases' PATH) is a tmp overlay with x86Sim's `swift`.
+/// The wrappers are in DIR, this build's own (macos::wrappers): nothing outside the namespace changes, and builds by
+/// other x86sim binaries never see them. Darling runs rootless inside it. None when bwrap cannot make the namespace
+/// (the build then runs without it, with a line saying why)
+pub fn namespace(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let bwrap = crate::dev::which("bwrap")?;
+    if let Err(e) = crate::dev::macos::wrappers(dir) {
+        eprintln!("x86sim: {e:#}");
         return None;
     }
-    let bwrap = crate::dev::which("bwrap")?;
-    let what = crate::dev::tools::shim_path("what", "what")?;
-    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--overlay-src", "/usr/bin", "--tmp-overlay", "/usr/bin", "--ro-bind"].map(String::from).to_vec();
-    a.extend([what.display().to_string(), "/usr/bin/what".into(), "--die-with-parent".into(), "--".into()]);
-    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    // root in the namespace (binfmt_misc's register file is its root's); `tool binfmt` runs sweetpad as the user again
+    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--uid", "0", "--gid", "0"].map(String::from).to_vec();
+    for (over, binds) in crate::dev::macos::overlays(dir)? {
+        let over = over.display().to_string();
+        a.extend(["--overlay-src".into(), over.clone(), "--tmp-overlay".into(), over]);
+        for (file, at) in binds {
+            a.extend(["--ro-bind".into(), file.display().to_string(), at.display().to_string()]);
+        }
+    }
+    a.extend(["--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SETFCAP", "--die-with-parent", "--"].map(String::from));
+    a.extend([tools::exe().display().to_string(), "tool".into(), "binfmt".into(), dir.join("macho").display().to_string()]);
+    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what && test -e /proc/sys/fs/binfmt_misc/macho-x86_64 && echo 7 | grep -q '^\\d$'"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
-        eprintln!("x86sim: bwrap cannot give Swift Build a /usr/bin/what here (unprivileged user namespaces with overlayfs are needed); Core ML models will not build");
+        eprintln!("x86sim: bwrap cannot give Swift Build its namespace here (unprivileged user namespaces with overlayfs and binfmt_misc are needed); Core ML models and macOS programs in script phases will not build");
         return None;
     }
     Some((bwrap, a))
@@ -292,6 +303,9 @@ fn link_package_dependencies(obj: &mut serde_json::Value) -> bool {
     added
 }
 
+/// `x86sim tool swbuild-events` (sweetpad's SWEETPAD_SWBUILD): Swift Build's swbuild, its length-prefixed JSON message
+/// stream passed through unchanged, each message also written with the time it arrived ("_t") as one JSON line to
+/// $X86SIM_SWBUILD_EVENTS. X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS=1: the build request's continueBuildingAfterErrors set
 pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     if args.first().is_some_and(|a| a == "--record") {
@@ -661,11 +675,71 @@ pub fn codesign_lines(argv: Vec<OsString>) -> Result<i32> {
             }
         }
     }
+    // --deep (a target's OTHER_CODE_SIGN_FLAGS: Home Assistant's frameworks), which sweetpad's codesign does not take:
+    // the nested code first, innermost first, with the same options but the entitlements (the outer code's), then the
+    // code named
+    let (nested, args) = deep(&args);
+    for (code, opts) in nested {
+        let rc = Command::new(&exe).args(&opts).arg(&code).status()?.code().unwrap_or(1);
+        if rc != 0 {
+            return Ok(rc);
+        }
+    }
     let rc = Command::new(&exe).args(&args).status()?.code().unwrap_or(1);
     if rc == 0 {
         after.iter().for_each(|l| eprintln!("{l}"));
     }
     Ok(rc)
+}
+
+/// codesign's arguments without --deep, and with --deep the nested code of each bundle named, innermost first, each
+/// with the options to sign it with
+fn deep(args: &[String]) -> (Vec<(PathBuf, Vec<String>)>, Vec<String>) {
+    if !args.iter().any(|a| a == "--deep") {
+        return (vec![], args.to_vec());
+    }
+    let args: Vec<String> = args.iter().filter(|a| *a != "--deep").cloned().collect();
+    // codesign's options that take the next argument as their value
+    const VALUED: &[&str] = &["-s", "--sign", "-i", "--identifier", "-r", "--requirements", "--entitlements", "-o", "--options", "--prefix",
+        "--keychain", "--timestamp-url", "--digest-algorithm", "--preserve-metadata", "--team-identifier", "--file-list", "--detached", "-D", "--bundle-version"];
+    let (mut opts, mut codes) = (vec![], vec![]);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a.starts_with('-') {
+            let v = VALUED.contains(&a.as_str()).then(|| it.next()).flatten();
+            if a != "--entitlements" && !a.starts_with("--entitlements=") {
+                opts.push(a.clone());
+                opts.extend(v.cloned());
+            }
+        } else {
+            codes.push(PathBuf::from(a));
+        }
+    }
+    let nested = codes.iter().flat_map(|c| nested_code(c)).map(|c| (c, opts.clone())).collect();
+    (nested, args)
+}
+
+/// The code nested in a bundle, as codesign --deep finds it: bundles in its Frameworks, PlugIns, Extensions, Watch,
+/// XPCServices and AppClips folders (Contents/ for macOS) and dylibs in Frameworks, each bundle's own nested code
+/// before it
+fn nested_code(bundle: &Path) -> Vec<PathBuf> {
+    let mut v = vec![];
+    for base in [bundle.to_path_buf(), bundle.join("Contents")] {
+        for dir in ["Frameworks", "PlugIns", "Extensions", "Watch", "XPCServices", "AppClips"] {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(base.join(dir)).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for e in entries {
+                let ext = e.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                if e.is_dir() && !e.is_symlink() && ["framework", "appex", "app", "xpc", "bundle"].contains(&ext.as_str()) {
+                    v.extend(nested_code(&e));
+                    v.push(e);
+                } else if dir == "Frameworks" && ext == "dylib" && e.is_file() {
+                    v.push(e);
+                }
+            }
+        }
+    }
+    v
 }
 
 /// Xcode's options for Apple's App Intents processors: each value of a repeatable --NAME, and whether a flag is given
@@ -869,6 +943,26 @@ mod tests {
         assert_eq!(unit["simulatedEntitlements"], Value::Dictionary(Default::default()));
         let signed = xcode_answer(&d(&[("signingCertificateIdentifier", "ABC".into())]), ans.clone());
         assert_eq!(signed, ans);
+    }
+
+    #[test]
+    fn deep_signs_nested_code_first() {
+        let t = std::env::temp_dir().join(format!("x86sim-deep-{}", std::process::id()));
+        let app = t.join("A.app");
+        for d in ["Frameworks/F.framework/Frameworks/G.framework", "PlugIns/W.appex", "Watch/X.app/PlugIns/Y.appex"] {
+            std::fs::create_dir_all(app.join(d)).unwrap();
+        }
+        std::fs::write(app.join("Frameworks/libz.dylib"), "").unwrap();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let a = app.display().to_string();
+        let (nested, rest) = deep(&s(&["--force", "--sign", "-", "--entitlements", "/e.xcent", "--deep", "--timestamp=none", &a]));
+        assert_eq!(rest, s(&["--force", "--sign", "-", "--entitlements", "/e.xcent", "--timestamp=none", &a]));
+        let rel: Vec<String> = nested.iter().map(|(c, _)| c.strip_prefix(&app).unwrap().display().to_string()).collect();
+        assert_eq!(rel, ["Frameworks/F.framework/Frameworks/G.framework", "Frameworks/F.framework", "Frameworks/libz.dylib", "PlugIns/W.appex", "Watch/X.app/PlugIns/Y.appex", "Watch/X.app"]);
+        // the nested code gets the options, not the outer code's entitlements
+        assert_eq!(nested[0].1, s(&["--force", "--sign", "-", "--timestamp=none"]));
+        assert_eq!(deep(&s(&["-s", "-", &a])), (vec![], s(&["-s", "-", &a])));
+        std::fs::remove_dir_all(&t).unwrap();
     }
 }
 

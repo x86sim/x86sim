@@ -136,18 +136,33 @@ Notes per toolchain:
   them to an SDK made before (or `SSU_RESOURCES`). A project whose App Intents the processor refuses builds again
   without them (`LM_SKIP_METADATA_EXTRACTION=YES`).
 - **Core ML models** (`.mlmodel`, `.mlpackage`): `x86sim tool coremlc` (core `dev/coremlc/`). `compile` runs Core ML's
-  own model compiler, the one in the iOS simulator runtime's CoreML.framework (the same code Xcode's coremlc links), as
-  a small arm64 program (`host/coremlc`, built on Linux) under the translator in a private Darling prefix, without
+  own model compiler, the one in the iOS simulator runtime's CoreML.framework (the same code Xcode's coremlc links),
+  as a small arm64 program (`host/coremlc`, built on Linux) under the translator in a private Darling prefix, without
   booting a device (about 2 s a model); so the `.mlmodelc` is Core ML's own: every file byte for byte what Xcode
   27.2's coremlc writes (coremldata.bin varies between runs on a Mac too: ours is one of Apple's layouts).
   `metadata.json` (read by Xcode's model viewer, not by Core ML) has Apple's values and formatting but its own key
   order. `generate` writes the Swift or Objective-C model classes from the model's description, text for text as
   Xcode's (`tests/dev/fixtures/coremlc`: Apple's output for every feature type as goldens). Swift Build reads
-  coremlc's version with `/usr/bin/what`, which Linux lacks: for a project with Core ML models the build runs in a
-  bubblewrap namespace whose `/usr/bin` has x86Sim's `what` (needs `bwrap` with unprivileged user namespaces; Darling
-  then runs rootless for the compile). sweetpad's project description gives a model no code generation, so
-  `swbuild-events` gives each model in a Sources phase Xcode's default (`project`: an internal class) before Swift
-  Build reads it. Needs an installed iOS runtime. Not done: encrypted models (`--encrypt`).
+  coremlc's version with `/usr/bin/what`, which Linux lacks: the build namespace's `/usr/bin` has x86Sim's `what` (see
+  **macOS programs in script phases**; Darling runs rootless for the compile). sweetpad's project description gives a
+  model no code generation, so `swbuild-events` gives each model in a Sources phase Xcode's default (`project`: an
+  internal class) before Swift Build reads it. Needs an installed iOS runtime. Not done: encrypted models
+  (`--encrypt`).
+- **macOS programs in script phases** (core `dev/macos.rs`): on a Mac a phase may run a macOS tool it downloaded
+  (Firefox's `nimbus-fml`, a SwiftLint binary from a package's artifact bundle) or build one with `swift run`
+  (SwiftGen, which uses AppKit and CoreText and builds for no Linux). Every Xcode build runs Swift Build in a
+  bubblewrap user namespace (needs `bwrap`, unprivileged user namespaces, overlayfs and Linux 6.7+ for a binfmt_misc
+  of its own) where macOS executables run under Darling, in a rootless prefix of their own (`macos-prefix-rootless` in
+  `X86SIM_SCRATCH`, ~/scratch/x86sim; one program at a time). `swift run` in a phase builds the tool for macOS
+  (x86_64, with the Darwin SDK's macOS SDK) and runs it there. `swift package` running a command plugin (Pocket
+  Casts' `swift package plugin generate-code-for-resources`) resolves the package first and gives the Linux triple to
+  executable artifacts that have macOS variants only (SwiftGen's `swiftgen.artifactbundle`), so the plugin runs the
+  macOS executable under Darling; an `SDKROOT` naming the macOS SDK (`xcrun --sdk macosx --show-sdk-path`) is dropped
+  for it, the host being Linux. Not done: SwiftLint, which loads Xcode's macOS `sourcekitdInProc.framework`. The namespace's `/usr/bin` gets what a phase run with
+  `env -i` finds on a Mac: `what`, `shasum`, and a `grep` that reads `\d` / `\D` as BSD grep does. Those wrappers
+  and the `swift` in Swift Build's universal platform exist only inside the namespace (tmp overlays, from a dir of
+  that build's own), so nothing outside it changes. Without bwrap the build runs as before, and those phases fail as
+  they would.
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads

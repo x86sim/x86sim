@@ -18,6 +18,12 @@ pub fn sweetpad() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// sweetpad's Swift Build universal platform: the first dir on its script phases' PATH (Swift Build's namespace has
+/// x86Sim's `swift` there, macos.rs)
+pub fn universal_platform() -> PathBuf {
+    swiftbuild_dir().join("current/libexec/sweetpad/SwiftBuild_SWBUniversalPlatform.bundle")
+}
+
 pub fn piece() -> Piece {
     let v = sweetpad().and_then(|p| Command::new(p).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()).filter(|o| o.status.success());
     match v {

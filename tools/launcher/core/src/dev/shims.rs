@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// exec a program (127 when it can't run, as the shell's exec)
-fn exec(prog: impl AsRef<std::ffi::OsStr>, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<i32> {
+pub(crate) fn exec(prog: impl AsRef<std::ffi::OsStr>, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<i32> {
     let e = Command::new(prog.as_ref()).args(args).exec();
     eprintln!("{}: {e}", prog.as_ref().to_string_lossy());
     Ok(127)
@@ -66,13 +66,26 @@ pub fn bundle() -> PathBuf {
 
 /// A program on PATH
 pub fn on_path(name: &str) -> Option<PathBuf> {
+    on_path_where(name, |_| true)
+}
+
+/// The `swift` on PATH that is no x86Sim wrapper (any x86sim's `swift@macos`, first on the PATH of Swift Build's
+/// script phases in its namespace, macos.rs)
+pub fn real_swift() -> Option<PathBuf> {
+    let tail = " tool swift@macos \"$@\"\n";
+    on_path_where("swift", |p| !(p.metadata().is_ok_and(|m| m.len() < 4096) && std::fs::read_to_string(p).is_ok_and(|s| s.starts_with("#!/bin/sh\nexec ") && s.ends_with(tail))))
+}
+
+fn on_path_where(name: &str, keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(name)).find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join(name))
+        .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) && keep(p))
 }
 
 /// The Swift toolchain's bin dir (where `swift` on PATH really is)
 pub fn toolchain() -> PathBuf {
-    let swift = on_path("swift").unwrap_or_else(|| "/usr/bin/swift".into());
+    let swift = real_swift().unwrap_or_else(|| "/usr/bin/swift".into());
     std::fs::canonicalize(&swift).unwrap_or(swift).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
