@@ -175,8 +175,9 @@ impl Build {
         add(&["-target", &self.triple(s), "-sdk", &self.sdkroot, "-resource-dir", &rd, "-module-name", &s.get("SWIFT_MODULE_NAME")]);
         add(&["-module-cache-path", &s.get("MODULE_CACHE_DIR"), "-Xfrontend", "-enable-cross-import-overlays", "-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "XCTest"]);
         let ver = s.get("SWIFT_VERSION");
-        let major = ver.split('.').next().filter(|m| matches!(*m, "4" | "5" | "6")).unwrap_or("5");
-        add(&["-swift-version", major]);
+        // Swift's language modes: 4, 4.2 (UIKit's renamed constants), 5, 6
+        let mode = if ver.starts_with("4.2") { "4.2" } else { ver.split('.').next().filter(|m| matches!(*m, "4" | "5" | "6")).unwrap_or("5") };
+        add(&["-swift-version", mode]);
         let opt = Some(s.get("SWIFT_OPTIMIZATION_LEVEL")).filter(|o| !o.is_empty()).unwrap_or_else(|| if debug(&self.cfg) { "-Onone" } else { "-O" }.into());
         add(&[&opt]);
         if opt == "-Onone" && s.yes("GCC_GENERATE_DEBUGGING_SYMBOLS", true) {

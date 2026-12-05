@@ -41,7 +41,8 @@ pub enum Kind {
 impl Kind {
     fn of(product_type: &str, isa: &str) -> Kind {
         match product_type {
-            "com.apple.product-type.application" => Kind::App,
+            // an App Clip is an app the app embeds
+            "com.apple.product-type.application" | "com.apple.product-type.application.on-demand-install-capable" => Kind::App,
             "com.apple.product-type.framework" => Kind::Framework,
             "com.apple.product-type.library.static" => Kind::Static,
             "com.apple.product-type.library.dynamic" => Kind::Dylib,

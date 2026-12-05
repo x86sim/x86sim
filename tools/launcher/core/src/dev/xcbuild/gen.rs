@@ -265,7 +265,11 @@ impl Gen {
         Ok(p)
     }
 
-    /// Xcode's header maps: the target's own headers (-iquote) and every target's public headers in its project (-I)
+    /// Xcode's header maps: the target's own headers (-iquote); the project's targets' Public / Private headers and
+    /// the target's own (-I: a framework's as Framework/Header.h only); every header of the project by name (-iquote,
+    /// Xcode's project-headers.hmap). Another target's Project headers (CocoaPods marks every pod header so) are in
+    /// no -I map, as Xcode 27's: folly's Stdlib.h would answer <stdlib.h> (header map lookups ignore case), Yoga's
+    /// real yoga/Yoga.h would load its folder's module.modulemap over CocoaPods' Yoga.modulemap
     fn hmaps(&self, b: &Build, t: usize) -> Result<Vec<String>> {
         let s = &b.ws.targets[t].s;
         if !s.yes("USE_HEADERMAP", true) {
@@ -279,16 +283,23 @@ impl Gen {
                 own.insert(path::basename(&p).to_string(), entry(&p));
             }
         }
-        // the project's targets' headers (CocoaPods puts private headers in no phase)
         let proj = b.ws.targets[t].proj;
-        let mut all = BTreeMap::new();
+        let (mut all, mut project) = (BTreeMap::new(), BTreeMap::new());
         for o in (0..b.ws.targets.len()).filter(|&o| b.ws.targets[o].proj == proj) {
             let module = b.ws.targets[o].s.get("PRODUCT_MODULE_NAME");
+            let framework = b.ws.targets[o].kind == Kind::Framework;
             for ph in b.ws.phases(o).into_iter().filter(|ph| s_isa(ph) == "PBXHeadersBuildPhase") {
-                for (p, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
+                for (p, settings, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
                     let base = path::basename(&p).to_string();
+                    project.entry(base.clone()).or_insert_with(|| entry(&p));
+                    let attrs = settings.and_then(|d| d.get("ATTRIBUTES")).and_then(plist::Value::as_array);
+                    if o != t && !attrs.is_some_and(|a| a.iter().any(|x| matches!(x.as_string(), Some("Public" | "Private")))) {
+                        continue;
+                    }
                     all.entry(format!("{module}/{base}")).or_insert_with(|| entry(&p));
-                    all.entry(base).or_insert_with(|| entry(&p));
+                    if o == t || !framework {
+                        all.entry(base).or_insert_with(|| entry(&p));
+                    }
                 }
             }
         }
@@ -296,10 +307,11 @@ impl Gen {
         let own_full: BTreeMap<String, (String, String)> = own.iter().flat_map(|(k, v)| [(k.clone(), v.clone()), (format!("{module}/{k}"), v.clone())]).collect();
         let tmp = s.get("TARGET_TEMP_DIR");
         let name = &b.ws.targets[t].name;
-        let (a, c) = (path::join(&tmp, &format!("{name}-own-target-headers.hmap")), path::join(&tmp, &format!("{name}-all-target-headers.hmap")));
+        let [a, c, p] = ["own-target-headers", "all-target-headers", "project-headers"].map(|m| path::join(&tmp, &format!("{name}-{m}.hmap")));
         write_if_changed(&a, &hmap(&own_full))?;
         write_if_changed(&c, &hmap(&all))?;
-        Ok(vec!["-iquote".into(), a, "-I".into(), c])
+        write_if_changed(&p, &hmap(&project))?;
+        Ok(vec!["-iquote".into(), a, "-I".into(), c, "-iquote".into(), p])
     }
 
     fn target(&mut self, b: &mut Build, t: usize) -> Result<()> {
@@ -559,7 +571,7 @@ impl Gen {
                         "10" => g("FRAMEWORKS_FOLDER_PATH"),
                         "11" => g("SHARED_FRAMEWORKS_FOLDER_PATH"),
                         "13" => g("PLUGINS_FOLDER_PATH"),
-                        "16" => format!("{}/Extensions", g("CONTENTS_FOLDER_PATH")),
+                        // 16, the Products Directory (CocoaPods' framework headers: dstPath $(PUBLIC_HEADERS_FOLDER_PATH)/...)
                         _ => String::new(),
                     };
                     let dst = path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath")));

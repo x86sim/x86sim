@@ -10,7 +10,8 @@ const Module = require('module');
 const path = require('path');
 
 const origCompile = Module.prototype._compile;
-Module.prototype._compile = function (content, filename) {
+// (any further arguments, Node's format: 'commonjs-typescript' strips a .ts file's types, as an app.config.js's require)
+Module.prototype._compile = function (content, filename, ...rest) {
   if (
     typeof content === 'string' &&
     filename.endsWith(path.join('expo-modules-autolinking', 'build', 'platforms', 'apple', 'apple.js'))
@@ -20,5 +21,5 @@ Module.prototype._compile = function (content, filename) {
       "// The scanner ships for macOS, Linux and Windows (Linux: the omarchy-apple-dev preload).\n$1if (false) {"
     );
   }
-  return origCompile.call(this, content, filename);
+  return origCompile.call(this, content, filename, ...rest);
 };
