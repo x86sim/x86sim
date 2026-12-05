@@ -29,8 +29,9 @@ pub fn swbuild_events() -> Result<PathBuf> {
     shim("swiftbuild", "swbuild-events")
 }
 
-/// the dir with the stand-in's ld, first on Swift Build's PATH
+/// the dir with the stand-in's ld and swift, first on Swift Build's PATH
 pub fn ld_dir() -> Result<PathBuf> {
+    shim("swiftbuild-bin", "swift@swiftbuild")?;
     Ok(shim("swiftbuild-bin", "ld@swiftbuild")?.parent().unwrap().to_path_buf())
 }
 
@@ -435,6 +436,29 @@ pub fn ld_main(argv: Vec<OsString>) -> Result<i32> {
     let lld = bundle.join("toolset/bin/ld64.lld");
     let e = Command::new(&lld).arg0("ld64.lld").args(&out).exec();
     anyhow::bail!("{}: {e}", lld.display())
+}
+
+/// `x86sim tool swift@swiftbuild`: the next swift on PATH for script phases, without an SDKROOT that names a Darwin
+/// SDK. A script's `swift build` / `swift package plugin` builds tools for the machine it runs on: on a Mac that is the
+/// macOS SDK a script pins (WordPress's SwiftLint: SDKROOT=$(xcrun --sdk macosx --show-sdk-path)), or the build's own
+/// SDKROOT; here it is Linux, where the swiftc that SwiftPM runs would take that SDK's headers for Glibc's
+pub fn swift_main(argv: Vec<OsString>) -> Result<i32> {
+    let here = tools::dirs(Place::Shims("swiftbuild-bin"))[0].clone();
+    let Some(exe) = real_tool("swift", &here) else {
+        eprintln!("swift: no swift on PATH after {}", here.display());
+        return Ok(127);
+    };
+    let mut cmd = Command::new(&exe);
+    if env("SDKROOT").is_some_and(|s| darwin_sdk(Path::new(&s))) {
+        cmd.env_remove("SDKROOT");
+    }
+    let e = cmd.args(&argv).exec();
+    anyhow::bail!("{}: {e}", exe.display())
+}
+
+/// Whether DIR is an Apple platform SDK (its SDKSettings)
+fn darwin_sdk(dir: &Path) -> bool {
+    dir.join("SDKSettings.json").is_file() || dir.join("SDKSettings.plist").is_file()
 }
 
 // ------------------------------------------------------------------------------------------------ Apple's tool lines
@@ -955,5 +979,18 @@ mod atom_info_tests {
         assert!(out[72..88].iter().all(|&b| b == 0));
         assert_eq!(out.len(), m.len());
         assert!(super::without_atom_info(&out).is_none());
+    }
+}
+
+#[cfg(test)]
+mod swift_sdkroot_tests {
+    #[test]
+    fn darwin_sdks_known_by_their_settings() {
+        let d = std::env::temp_dir().join(format!("x86sim-sdkroot-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("MacOSX.sdk")).unwrap();
+        std::fs::write(d.join("MacOSX.sdk/SDKSettings.json"), "{}").unwrap();
+        assert!(super::darwin_sdk(&d.join("MacOSX.sdk")));
+        assert!(!super::darwin_sdk(&d));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
