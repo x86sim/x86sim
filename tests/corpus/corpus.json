@@ -1007,7 +1007,8 @@
    "extensions": [
     "com.apple.share-services",
     "com.apple.usernotifications.service"
-   ]
+   ],
+   "toolchain": "swift.org swiftc 6.4.3: `@State static var` in a #Preview / PreviewProvider type is not expanded as Apple's 6.4.2 does (same family as wordpress, productivity-pro)"
   },
   {
    "id": "firefox",
