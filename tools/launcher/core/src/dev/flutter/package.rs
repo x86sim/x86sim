@@ -1,7 +1,8 @@
 //! The Runner and its plugins as one SwiftPM package (from .flutter-plugins-dependencies and each plugin's own
 //! Package.swift; the app's Swift sources and plugin registrant copied in, the bridging header become an `import
 //! PluginRegistrant`), and the plugins with only a podspec built with CocoaPods and `x86sim tool xcbuild`, linked into
-//! the same Runner.
+//! the same Runner. The pods come from the app's own ios/Podfile (its extra pods and extension targets kept), run with
+//! Flutter's pod helpers replaced (podfile()).
 use crate::dev::project::entries;
 use crate::dev::ship::glob_dir;
 use crate::exit::Exit;
@@ -107,8 +108,9 @@ pub fn scrub_manifest(text: &str) -> std::result::Result<String, String> {
     Ok(kept.join("\n"))
 }
 
-/// Writes the RunnerShell package into OUT; the CocoaPods-only plugins (for [`pods`])
-pub fn shell(app: &Path, out: &Path, min_ios: &str) -> Result<(String, Vec<PodPlugin>)> {
+/// Writes the RunnerShell package into OUT; POD_BUILD builds the CocoaPods-only plugins (with [`pods`]) and gives the
+/// registrant's C flags for their headers. Returns the summary line.
+pub fn shell(app: &Path, out: &Path, min_ios: &str, pod_build: impl FnOnce(&[PodPlugin]) -> Result<Vec<String>>) -> Result<String> {
     let runner = app.join("ios/Runner");
     let deps_file = app.join(".flutter-plugins-dependencies");
     let deps: Deps = serde_json::from_slice(&std::fs::read(&deps_file).with_context(|| deps_file.display().to_string())?).with_context(|| deps_file.display().to_string())?;
@@ -170,18 +172,8 @@ pub fn shell(app: &Path, out: &Path, min_ios: &str) -> Result<(String, Vec<PodPl
         std::fs::write(&m, text)?;
     }
 
-    // the registrant reads the CocoaPods plugins' headers from the pods build (pods())
-    let mut reg_flags: Vec<String> = vec![];
-    if !pods.is_empty() {
-        let (pods_dir, products) = (out.join("pods"), out.join("pods/build/xcbuild/Build/Products/Release-iphoneos"));
-        let public = pods_dir.join("Pods/Headers/Public");
-        reg_flags.extend(["-I".into(), public.display().to_string(), "-fmodules".into()]);
-        for p in &pods {
-            let prod = products.join(&p.name);
-            reg_flags.extend(["-I".into(), public.join(&p.name).display().to_string(), "-I".into(), prod.join("Swift Compatibility Header").display().to_string()]);
-            reg_flags.push(format!("-fmodule-map-file={}", prod.join(format!("{}.modulemap", p.name)).display()));
-        }
-    }
+    // the registrant reads the CocoaPods plugins' headers from the pods build
+    let reg_flags = pod_build(&pods)?;
     let reg_settings = if reg_flags.is_empty() {
         String::new()
     } else {
@@ -200,29 +192,135 @@ pub fn shell(app: &Path, out: &Path, min_ios: &str) -> Result<(String, Vec<PodPl
     if !pods.is_empty() {
         line += &format!("; CocoaPods plugins: {}", pods.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
     }
-    Ok((line, pods))
+    Ok(line)
 }
 
-/// What the CocoaPods plugins bring to the app
+/// What CocoaPods brings to one target of the app (the Runner, an extension)
+#[derive(Default, Debug, Clone)]
+pub struct Linked {
+    /// swiftc flags that find the pods' modules
+    pub compile: Vec<String>,
+    /// link flags, each behind -Xlinker
+    pub link: Vec<String>,
+    /// the pods' resource bundles, for the target's bundle root
+    pub bundles: Vec<PathBuf>,
+}
+
+impl Linked {
+    /// as `swift build` arguments
+    pub fn swift_args(&self) -> Vec<String> {
+        self.compile.iter().flat_map(|f| ["-Xswiftc".to_string(), f.clone()]).chain(self.link.iter().cloned()).collect()
+    }
+}
+
+/// What the pods bring to the app
 #[derive(Default, Debug)]
 pub struct Pods {
-    /// `swift build` arguments that link them into Runner
-    pub swift_args: Vec<String>,
-    /// dynamic frameworks for Frameworks/ (vendored by a pod; Flutter's excluded)
+    pub runner: Linked,
+    /// by extension target name: the pods the app's Podfile gives that target
+    pub exts: std::collections::BTreeMap<String, Linked>,
+    /// dynamic frameworks for Frameworks/ (built or vendored by a pod; Flutter's excluded)
     pub embed: Vec<PathBuf>,
-    /// resource bundles for the app's root
-    pub bundles: Vec<PathBuf>,
+    /// the registrant's C flags for the CocoaPods plugins' headers
+    pub registrant: Vec<String>,
 }
 
 fn split(v: &str) -> Vec<String> {
     crate::dev::xcbuild::path::split(v).unwrap_or_else(|| v.split_whitespace().map(String::from).collect())
 }
 
-/// Builds the CocoaPods-only plugins in SHELL/pods: a Podfile with them and a local Flutter pod vendoring ASM's engine
-/// framework, `pod install` (without integrating into the app's project), Pods-Runner built for iphoneos in Release by
-/// xcbuild. Output of pod and xcbuild goes to LOG.
-pub fn pods(app: &Path, shell: &Path, asm: &Path, plugins: &[PodPlugin], min_ios: &str, log: &Path) -> Result<Pods> {
-    if plugins.is_empty() {
+fn ruby(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Whether the app's ios/Podfile adds pods of its own (beyond Flutter's helpers)
+pub fn declares_pods(podfile: &str) -> bool {
+    re(r"(?m)^\s*pod\s").is_match(podfile)
+}
+
+/// The Podfile pods() installs from: the app's own ios/Podfile (if any) evaluated with Flutter's podhelper replaced, as
+/// `flutter build ios` runs it on a Mac. Its targets, extra pods (relative paths taken from ios/, as there) and hooks
+/// stay; flutter_install_all_ios_pods adds the Flutter pod (vendoring the engine framework the build links) and only
+/// the plugins with no Package.swift (the rest are in the shell package), and links .symlinks/plugins as Flutter does.
+/// Without an app Podfile: target 'Runner' with those pods (static libraries).
+/// The post_install hook also writes x86sim-targets.json: each aggregate target, its app target and its pod targets.
+pub fn podfile(ios: &Path, pods: &Path, plugins: &[PodPlugin], min_ios: &str) -> String {
+    let lines: String = plugins.iter().map(|p| format!("  pod {}, :path => {}\n", ruby(&p.name), ruby(&p.dir.to_string_lossy()))).collect();
+    let app = ios.join("Podfile");
+    let body = if app.is_file() {
+        format!("instance_eval(File.read({0}), {0})", ruby(&app.to_string_lossy()))
+    } else {
+        format!("project {}\ntarget 'Runner' do\n  flutter_install_all_ios_pods\nend", ruby("Runner"))
+    };
+    format!(
+        r#"# Generated by x86sim dev flutter. Do not edit.
+require 'json'
+require 'fileutils'
+X86SIM_IOS = {ios}
+def platform(*args)
+  @x86sim_platform = true if current_target_definition.root?
+  super(*args)
+end
+def flutter_ios_podfile_setup; end
+def flutter_additional_ios_build_settings(_target); end
+def flutter_install_ios_engine_pod(_dir = nil)
+  pod 'Flutter', :path => {flutter}
+end
+def flutter_install_plugin_pods(_dir = nil, *_rest)
+  links = File.join(X86SIM_IOS, '.symlinks')
+  FileUtils.rm_rf(links)
+  FileUtils.mkdir_p(File.join(links, 'plugins'))
+  deps = JSON.parse(File.read(File.join(X86SIM_IOS, '..', '.flutter-plugins-dependencies')))
+  (deps.dig('plugins', 'ios') || []).each {{ |p| File.symlink(p['path'], File.join(links, 'plugins', p['name'])) if p.fetch('native_build', true) }}
+{lines}end
+def flutter_install_all_ios_pods(dir = nil)
+  flutter_install_ios_engine_pod(dir)
+  flutter_install_plugin_pods(dir)
+end
+def pod(name = nil, *req)
+  o = req.last.is_a?(Hash) ? req.last : {{}}
+  [:path, :podspec].each {{ |k| o[k] = File.expand_path(o[k], X86SIM_IOS) if o[k].is_a?(String) && o[k] !~ %r{{\A\w+://}} }}
+  super(name, *req)
+end
+def project(path, *rest)
+  super(File.expand_path(path, X86SIM_IOS), *rest)
+end
+def xcodeproj(*args)
+  project(*args)
+end
+def post_install(&block)
+  @x86sim_post = block
+end
+{body}
+platform :ios, '{min_ios}' unless @x86sim_platform
+method, options = installation_method
+install! method, options.merge(:integrate_targets => false, :warn_for_unused_master_specs_repo => false)
+Pod::Podfile::DSL.instance_method(:post_install).bind_call(self) do |installer|
+  @x86sim_post.call(installer) if @x86sim_post
+  installer.pods_project.targets.each do |t|
+    t.build_configurations.each {{ |c| c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{min_ios}' }}
+  end
+  File.write('x86sim-targets.json', JSON.generate(installer.aggregate_targets.map {{ |t| {{ 'name' => t.name, 'target' => t.target_definition.name, 'pods' => t.pod_targets.map(&:name) }} }}))
+end
+"#,
+        ios = ruby(&ios.to_string_lossy()),
+        flutter = ruby(&pods.join("Flutter").to_string_lossy()),
+    )
+}
+
+#[derive(serde::Deserialize)]
+struct Aggregate {
+    name: String,
+    target: String,
+    pods: Vec<String>,
+}
+
+/// Installs the pods in SHELL/pods from [`podfile`] (`pod install` without integrating into the app's project) and
+/// builds, for iphoneos in Release by xcbuild, the aggregate target of the Runner and of each extension in EXTS that
+/// the Podfile gives pods. Output of pod and xcbuild goes to LOG.
+pub fn pods(app: &Path, shell: &Path, asm: &Path, plugins: &[PodPlugin], exts: &[String], min_ios: &str, log: &Path) -> Result<Pods> {
+    let ios = app.join("ios");
+    if plugins.is_empty() && !std::fs::read_to_string(ios.join("Podfile")).is_ok_and(|p| declares_pods(&p)) {
         return Ok(Pods::default());
     }
     std::fs::write(log, "")?;
@@ -253,56 +351,121 @@ Pod::Spec.new do |s|
 end
 ",
     )?;
-    let mut podfile = format!(
-        "platform :ios, '{min_ios}'\ninstall! 'cocoapods', :integrate_targets => false, :warn_for_unused_master_specs_repo => false\nproject '{}'\ntarget 'Runner' do\n  pod 'Flutter', :path => 'Flutter'\n",
-        app.join("ios/Runner.xcodeproj").display()
-    );
-    for p in plugins {
-        podfile += &format!("  pod '{}', :path => '{}'\n", p.name, p.dir.display());
-    }
-    podfile += &format!("end\npost_install do |installer|\n  installer.pods_project.targets.each do |t|\n    t.build_configurations.each {{ |c| c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{min_ios}' }}\n  end\nend\n");
+    let podfile = podfile(&ios, &pods, plugins, min_ios);
     let pf = pods.join("Podfile");
     if std::fs::read_to_string(&pf).ok().as_deref() != Some(&podfile) {
         std::fs::write(&pf, &podfile)?;
     }
-    let pod = crate::dev::which("pod").or_else(crate::dev::setup::pods::pod).ok_or_else(|| fail("CocoaPods-only plugins need CocoaPods: x86sim dev setup cocoapods".into()))?;
+    let pod = crate::dev::which("pod").or_else(crate::dev::setup::pods::pod).ok_or_else(|| fail("this app's pods need CocoaPods: x86sim dev setup cocoapods".into()))?;
     let (lock, manifest) = (std::fs::read(pods.join("Podfile.lock")).ok(), std::fs::read(pods.join("Pods/Manifest.lock")).ok());
     let mtime = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
-    if lock.is_none() || lock != manifest || mtime(&pf) > mtime(&pods.join("Pods/Manifest.lock")) {
-        let names: Vec<&str> = plugins.iter().map(|p| p.name.as_str()).collect();
-        say(&format!("== pod install ({})", names.join(", ")))?;
+    let stale = [pf.clone(), ios.join("Podfile")].iter().any(|p| mtime(p) > mtime(&pods.join("Pods/Manifest.lock")));
+    if lock.is_none() || lock != manifest || stale || !pods.join("x86sim-targets.json").is_file() {
+        say("== pod install")?;
         if !Command::new(&pod).arg("install").current_dir(&pods).stdout(logf()?).stderr(logf()?).status()?.success() {
             bail!("pod install failed (log: {})", log.display());
         }
     }
-    let xcbuild = |extra: &[&str]| {
+    let aggregates: Vec<Aggregate> = serde_json::from_slice(&std::fs::read(pods.join("x86sim-targets.json"))?)?;
+    let xcbuild = |target: &str, extra: &[&str]| {
         let mut c = Command::new(crate::dev::tools::exe());
         c.args(["tool", "xcbuild", "-project"]).arg(pods.join("Pods/Pods.xcodeproj"));
-        c.args(["-target", "Pods-Runner", "-sdk", "iphoneos", "-configuration", "Release", "-derivedDataPath"]).arg(pods.join("build/xcbuild")).args(extra).current_dir(&pods);
-        c
+        c.args(["-target", target, "-sdk", "iphoneos", "-configuration", "Release", "-derivedDataPath"]).arg(pods.join("build/xcbuild")).args(extra).current_dir(&pods);
+        // a pod's script phase may run cargo (cargokit's Rust libraries): the iOS linker and C toolchain, as Xcode
+        // gives cargo on a Mac
+        crate::dev::build::rust::ios_env(&mut c, true, min_ios)?;
+        anyhow::Ok(c)
     };
-    say("== xcbuild Pods-Runner")?;
-    if !xcbuild(&[]).stdout(logf()?).stderr(logf()?).status()?.success() {
-        bail!("building the CocoaPods plugins failed (log: {})", log.display());
-    }
-    let show = String::from_utf8_lossy(&xcbuild(&["-showBuildSettings"]).stderr(Stdio::null()).output()?.stdout).into_owned();
-    let st: std::collections::HashMap<&str, &str> = show.lines().filter_map(|l| l.trim().split_once(" = ")).collect();
-    let products = st.get("PODS_CONFIGURATION_BUILD_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| pods.join("build/xcbuild/Build/Products/Release-iphoneos"));
-    let xci = products.join("XCFrameworkIntermediates");
     let mut r = Pods::default();
-    let mut add = |a: &[&str]| r.swift_args.extend(a.iter().map(|s| s.to_string()));
+    let mut products = pods.join("build/xcbuild/Build/Products/Release-iphoneos");
+    for a in &aggregates {
+        let user = &a.target;
+        if user != "Runner" && !exts.contains(user) {
+            continue;
+        }
+        say(&format!("== xcbuild {} ({user}: {})", a.name, a.pods.join(", ")))?;
+        if !xcbuild(&a.name, &[])?.stdout(logf()?).stderr(logf()?).status()?.success() {
+            bail!("building the pods of {user} failed (log: {})", log.display());
+        }
+        let linked = linked(&pods, &a.name, &a.pods, &mut products, &xcbuild)?;
+        if user == "Runner" {
+            r.runner = linked;
+        } else {
+            r.exts.insert(user.clone(), linked);
+        }
+    }
+    // the registrant finds a plugin pod's headers in its framework (use_frameworks!), else in the public headers, its
+    // Swift header and module map
+    r.registrant = vec!["-fmodules".into(), "-I".into(), pods.join("Pods/Headers/Public").display().to_string()];
+    for p in plugins {
+        let dir = products.join(&p.name);
+        if glob_dir(&dir, "", ".framework").is_empty() {
+            r.registrant.extend(["-I".into(), pods.join("Pods/Headers/Public").join(&p.name).display().to_string(), "-I".into(), dir.join("Swift Compatibility Header").display().to_string()]);
+            r.registrant.push(format!("-fmodule-map-file={}", dir.join(format!("{}.modulemap", p.name)).display()));
+        } else {
+            r.registrant.extend(["-F".into(), dir.display().to_string()]);
+        }
+    }
+    // dynamic frameworks, built or vendored: a Mach-O image, not an ar archive
+    let mut stack: Vec<PathBuf> = aggregates.iter().flat_map(|a| a.pods.iter().map(|p| products.join(p))).collect();
+    stack.push(products.join("XCFrameworkIntermediates"));
+    while let Some(d) = stack.pop() {
+        for e in entries(&d).into_iter().filter(|e| e.is_dir()) {
+            let n = e.file_name().unwrap().to_string_lossy().into_owned();
+            match n.strip_suffix(".framework") {
+                Some(stem) if n != "Flutter.framework" => {
+                    let mut magic = [0u8; 4];
+                    if std::fs::File::open(e.join(stem)).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
+                        && magic == *b"\xcf\xfa\xed\xfe"
+                        && !r.embed.iter().any(|x| x.file_name() == e.file_name())
+                    {
+                        r.embed.push(e);
+                    }
+                }
+                Some(_) => {}
+                None => stack.push(e),
+            }
+        }
+    }
+    r.embed.sort();
+    Ok(r)
+}
+
+/// The flags that give a target AGGREGATE's pods (product directories PODS): their modules and libraries, from the
+/// aggregate's build settings and xcconfig; sets PRODUCTS to where xcbuild put them
+fn linked(pods: &Path, aggregate: &str, pod_targets: &[String], products: &mut PathBuf, xcbuild: &dyn Fn(&str, &[&str]) -> Result<Command>) -> Result<Linked> {
+    let show = String::from_utf8_lossy(&xcbuild(aggregate, &["-showBuildSettings"])?.stderr(Stdio::null()).output()?.stdout).into_owned();
+    let st: std::collections::HashMap<&str, &str> = show.lines().filter_map(|l| l.trim().split_once(" = ")).collect();
+    if let Some(p) = st.get("PODS_CONFIGURATION_BUILD_DIR").filter(|v| !v.is_empty()) {
+        *products = PathBuf::from(p);
+    }
+    let mut r = Linked::default();
+    for p in pod_targets {
+        let dir = products.join(p);
+        if !glob_dir(&dir, "", ".framework").is_empty() {
+            r.compile.extend(["-F".into(), dir.display().to_string()]);
+        } else if !glob_dir(&dir, "", ".swiftmodule").is_empty() {
+            r.compile.extend(["-I".into(), dir.display().to_string()]);
+        }
+        let map = dir.join(format!("{p}.modulemap"));
+        if map.is_file() {
+            r.compile.extend(["-Xcc".into(), format!("-fmodule-map-file={}", map.display())]);
+        }
+        r.bundles.extend(glob_dir(&dir, "", ".bundle"));
+    }
+    let mut add = |a: &[&str]| r.link.extend(a.iter().map(|s| s.to_string()));
     for d in split(st.get("LIBRARY_SEARCH_PATHS").unwrap_or(&"")) {
         if d.starts_with('/') && Path::new(&d).is_dir() {
             add(&["-Xlinker", "-L", "-Xlinker", &d]);
         }
     }
-    for d in split(st.get("FRAMEWORK_SEARCH_PATHS").unwrap_or(&"")).into_iter().chain([xci.display().to_string()]) {
+    for d in split(st.get("FRAMEWORK_SEARCH_PATHS").unwrap_or(&"")).into_iter().chain([products.join("XCFrameworkIntermediates").display().to_string()]) {
         if d.starts_with('/') && Path::new(&d).is_dir() {
             add(&["-Xlinker", "-F", "-Xlinker", &d]);
         }
     }
     // the aggregate target clears OTHER_LDFLAGS for itself; the app's flags are in its xcconfig
-    let xcc = std::fs::read_to_string(pods.join("Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig")).unwrap_or_default();
+    let xcc = std::fs::read_to_string(pods.join(format!("Pods/Target Support Files/{aggregate}/{aggregate}.release.xcconfig"))).unwrap_or_default();
     let ld = xcc.lines().rev().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "OTHER_LDFLAGS").map(|(_, v)| split(&v.replace("$(inherited)", ""))).unwrap_or_default();
     let mut i = 0;
     while i < ld.len() {
@@ -322,27 +485,6 @@ end
             _ => {}
         }
         i += 1;
-    }
-    // vendored dynamic frameworks: a Mach-O image, not an ar archive
-    let mut stack = vec![xci];
-    while let Some(d) = stack.pop() {
-        for e in entries(&d).into_iter().filter(|e| e.is_dir()) {
-            let n = e.file_name().unwrap().to_string_lossy().into_owned();
-            match n.strip_suffix(".framework") {
-                Some(stem) if n != "Flutter.framework" => {
-                    let mut magic = [0u8; 4];
-                    if std::fs::File::open(e.join(stem)).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok() && magic == *b"\xcf\xfa\xed\xfe" {
-                        r.embed.push(e);
-                    }
-                }
-                Some(_) => {}
-                None => stack.push(e),
-            }
-        }
-    }
-    r.embed.sort();
-    for d in entries(&products) {
-        r.bundles.extend(glob_dir(&d, "", ".bundle"));
     }
     Ok(r)
 }
