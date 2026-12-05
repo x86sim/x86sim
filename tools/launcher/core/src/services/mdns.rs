@@ -5,11 +5,14 @@
 //! a subordinate request (shared connection, record operations) sent with SCM_RIGHTS (its data then starts with an
 //! empty control path). Replies: header with the reply op, then flags, interface, error and the operation's fields.
 //! Answered: GetAddrInfo and QueryRecord (real DNS, services::dns; /etc/hosts as a fallback), GetProperty, GetPID, and
-//! Bonjour on the device itself (no multicast DNS): registered services are found by Browse, Resolve and QueryRecord
-//! SRV/TXT, the registering host's "<hostname>.local." is loopback. Record operations, Reconfirm, SetDomain, NAT port
+//! Bonjour on the device itself: registered services are found by Browse, Resolve and QueryRecord SRV/TXT, the
+//! registering host's "<hostname>.local." is loopback; and, as the Mac's daemon answers Apple's simulator, the host's
+//! network by multicast DNS (services::mdnsnet): its services in Browse / Resolve, its `.local` names in QueryRecord
+//! and GetAddrInfo. Record operations, Reconfirm, SetDomain, NAT port
 //! mapping (unsupported) and EnumerateDomains ("local.") are accepted. Every request is logged at debug
 //! (X86SIM_LOG=x86sim_core::services::mdns=debug).
 use super::dns::{self, Lookup, Record};
+use super::mdnsnet;
 use std::collections::HashSet;
 use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -68,6 +71,9 @@ const T_AAAA: u16 = 28;
 const T_CNAME: u16 = 5;
 const T_TXT: u16 = 16;
 const T_SRV: u16 = 33;
+const T_PTR: u16 = 12;
+/// how long a `.local` question waits for the network's answer (mDNSResponder's first queries span ~3 s)
+const NET_WAIT: Duration = Duration::from_secs(3);
 /// mDNSResponder's probing before a registration is answered
 const REG_PROBE: Duration = Duration::from_millis(750);
 
@@ -181,6 +187,12 @@ pub struct Conn {
 }
 
 impl Conn {
+    /// Whether operation ctx is still wanted (not cancelled, the connection open)
+    fn alive(self: &Arc<Self>, ctx: Ctx) -> mdnsnet::Alive {
+        let c = self.clone();
+        Arc::new(move || !c.closed.load(Ordering::SeqCst) && !c.cancelled.lock().unwrap().contains(&ctx))
+    }
+
     fn send(&self, data: &[u8]) -> bool {
         self.sock.lock().unwrap().write_all(data).is_ok()
     }
@@ -343,6 +355,12 @@ fn system_addrs(host: &str, v6: bool) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// A multicast DNS name (in `local.`, or a link-local reverse lookup)
+fn is_local(name: &str) -> bool {
+    let n = dotted(name).to_ascii_lowercase();
+    n.ends_with(".local.") || n.ends_with(".254.169.in-addr.arpa.")
+}
+
 fn rr(name: &str, t: u16, class: u16, rdata: &[u8], ttl: u32) -> Vec<u8> {
     [&s(name), &t.to_be_bytes()[..], &class.to_be_bytes(), &(rdata.len() as u16).to_be_bytes(), rdata, &ttl.to_be_bytes()].concat()
 }
@@ -359,6 +377,19 @@ fn do_addrinfo(srv: &Server, conn: &Conn, ctx: Ctx, flags: u32, ifindex: u32, pr
         }
         debug!("  -> {host} local service host: loopback");
         return;
+    }
+    if let Some(n) = mdnsnet::net().filter(|_| is_local(&hostdot)) {
+        let mut any = false;
+        for &t in &want {
+            for x in n.lookup(&hostdot, t, NET_WAIT) {
+                conn.reply(reply_op(ADDRINFO), &ctx, F_ADD, iface, ERR_NONE, &rr(&hostdot, t, 1, &x.rdata, x.ttl));
+                any = true;
+            }
+        }
+        debug!("  -> {host} multicast DNS: {}", if any { "answered" } else { "no answer" });
+        if any {
+            return;
+        }
     }
     for &t in &want {
         let recs = lookup(&host, t);
@@ -388,6 +419,15 @@ fn do_query(srv: &Server, conn: &Conn, ctx: Ctx, flags: u32, ifindex: u32, (name
         }
         debug!("  -> {name} {rrtype} {} local answers", local.len());
         if !local.is_empty() || flags & (F_RETURN_INTERMEDIATES | F_TIMEOUT) == 0 {
+            return;
+        }
+    } else if let Some(n) = mdnsnet::net().filter(|_| is_local(&name)) {
+        let got = n.lookup(&dotted(&name), rrtype, NET_WAIT);
+        for x in &got {
+            conn.reply(reply_op(QUERY), &ctx, F_ADD, iface, ERR_NONE, &rr(&x.owner, rrtype, rrclass, &x.rdata, x.ttl));
+        }
+        debug!("  -> {name} {rrtype} {} multicast DNS answers", got.len());
+        if !got.is_empty() || flags & (F_RETURN_INTERMEDIATES | F_TIMEOUT) == 0 {
             return;
         }
     }
@@ -595,7 +635,20 @@ impl Session {
                 // services registered through this daemon (no multicast DNS here)
                 debug!("browse {regtype} {domain}");
                 answer_error(ERR_NONE);
-                srv.browse(&conn, ctx, norm_type(&regtype), norm_domain(&domain));
+                let (regtype, domain) = (norm_type(&regtype), norm_domain(&domain));
+                srv.browse(&conn, ctx, regtype.clone(), domain.clone());
+                if let Some(n) = mdnsnet::net().filter(|_| domain == "local.") {
+                    let (c, ifindex) = (conn.clone(), srv.ifindex);
+                    let ptr = regtype.clone() + &domain;
+                    let tell = move |r: &Record, add: bool| {
+                        // the PTR's target: <instance>.<type><domain>
+                        let Some(label) = dns::wire_labels(&r.rdata).and_then(|l| l.into_iter().next()) else { return true };
+                        let body = [s(&String::from_utf8_lossy(&label)), s(&regtype), s(&domain)].concat();
+                        c.reply(reply_op(BROWSE), &ctx, if add { F_ADD } else { 0 }, ifindex, ERR_NONE, &body);
+                        true
+                    };
+                    n.watch(&ptr, T_PTR, Box::new(tell), conn.alive(ctx));
+                }
             }
             RESOLVE => {
                 let (_flags, ifindex) = (r.u32()?, r.u32()?);
@@ -607,6 +660,18 @@ impl Session {
                     let full = escape_label(&reg.name) + "." + &reg.rtype + &reg.domain;
                     let body = [s(&full), s(&reg.host), reg.port.clone(), (reg.txt.len() as u16).to_be_bytes().to_vec(), reg.txt.clone()].concat();
                     conn.reply(reply_op(RESOLVE), &ctx, 0, if ifindex != 0 { ifindex } else { reg.ifindex }, ERR_NONE, &body);
+                } else if let Some(n) = mdnsnet::net().filter(|_| norm_domain(&domain) == "local.") {
+                    // a service on the host's network: its SRV (target, port) and TXT
+                    let full = escape_label(&name) + "." + &norm_type(&regtype) + "local.";
+                    let iface = srv.iface(ifindex);
+                    std::thread::spawn(move || {
+                        let Some(srv_rr) = n.lookup(&full, T_SRV, Duration::from_secs(5)).into_iter().find(|x| x.rdata.len() > 6) else { return };
+                        let Some(target) = dns::wire_labels(&srv_rr.rdata[6..]) else { return };
+                        let txt = n.lookup(&full, T_TXT, Duration::from_secs(1)).into_iter().next().map_or(vec![0], |x| x.rdata);
+                        debug!("  -> {full} multicast DNS: {} port {}", dns::name_text(&target), u16::from_be_bytes([srv_rr.rdata[4], srv_rr.rdata[5]]));
+                        let body = [s(&full), s(&dns::name_text(&target)), srv_rr.rdata[4..6].to_vec(), (txt.len() as u16).to_be_bytes().to_vec(), txt].concat();
+                        conn.reply(reply_op(RESOLVE), &ctx, 0, iface, ERR_NONE, &body);
+                    });
                 }
             }
             ENUMERATION => {

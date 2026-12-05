@@ -87,7 +87,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Accelerometer, gyroscope, Apple Pencil input | none | gap for Pencil input (unverified on Apple's side); motion sensors: unverified on Apple's side | PencilKit canvas checked with a finger stroke |
 | External displays, CarPlay | one built-in display | gap (Simulator.app: I/O > External Displays) | |
 | Networking, DNS | Linux's network | same | regression apps, sdkcov |
-| Bonjour | on the device itself (apps on one phone find each other) | gap across the network: no multicast DNS on the host's LAN | sdkcov MultipeerConnectivity, on-device Bonjour |
+| Bonjour | on the device itself (apps on one phone find each other); the host's and LAN's services found by multicast DNS (Expo Metro in the dev client) | gap: the phone's own services are not advertised to the LAN | sdkcov MultipeerConnectivity, on-device Bonjour |
 | Network conditioning | none | gap (unverified what Xcode 27 offers here) | |
 | Maps | the app runs | close: tiles draw (the boot writes geod's seed manifest; geod downloads Apple's resources) | |
 | Siri | the Siri button and feature toggle exist | unverified | |

@@ -312,9 +312,67 @@ pub fn resolve(conf: &Conf, name: &str, qtype: u16) -> Lookup {
     }
 }
 
+/// A multicast DNS query (RFC 6762: id 0, no flags) for each (name, type), class IN, QM; None if a name is invalid
+pub fn mdns_query(questions: &[(&str, u16)]) -> Option<Vec<u8>> {
+    let mut m = [[0u8, 0], [0, 0], (questions.len() as u16).to_be_bytes(), [0, 0], [0, 0], [0, 0]].concat();
+    for (name, t) in questions {
+        m.extend([&name_to_wire(name)?[..], &t.to_be_bytes(), &[0, 1]].concat());
+    }
+    Some(m)
+}
+
+/// Every record of a multicast DNS response (answers and additional records alike, as mDNS caches them): owner as
+/// text, rdata with names expanded, TTL (0: a goodbye); the cache-flush bit dropped. None: not a response, or garbled.
+pub fn mdns_records(m: &[u8]) -> Option<Vec<Record>> {
+    if u16_at(m, 2)? & 0x8000 == 0 {
+        return None;
+    }
+    let n = (6..=10).step_by(2).map(|o| u16_at(m, o).map(usize::from)).sum::<Option<usize>>()?;
+    let mut o = 12;
+    for _ in 0..u16_at(m, 4)? {
+        o = read_name(m, o)?.1 + 4;
+    }
+    let mut out = vec![];
+    for _ in 0..n {
+        let (l, e) = read_name(m, o)?;
+        let (t, ttl, len) = (u16_at(m, e)?, u32::from_be_bytes(m.get(e + 4..e + 8)?.try_into().ok()?), u16_at(m, e + 8)? as usize);
+        if e + 10 + len > m.len() {
+            return None;
+        }
+        if u16_at(m, e + 2)? & 0x7FFF == 1 {
+            out.push(Record { owner: name_text(&l), rtype: t, rdata: rdata_expanded(m, e + 10, len, t)?, ttl });
+        }
+        o = e + 10 + len;
+    }
+    Some(out)
+}
+
+/// A wire name's labels (rdata of a PTR, the target of an SRV after its 6 fixed bytes)
+pub fn wire_labels(w: &[u8]) -> Option<Vec<Vec<u8>>> {
+    read_name(w, 0).map(|(l, _)| l)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mdns_messages() {
+        let q = mdns_query(&[("_expo._tcp.local.", 12)]).unwrap();
+        assert_eq!(crate::hex(&q), "000000000001000000000000055f6578706f045f746370056c6f63616c00000c0001");
+        // a response: PTR _expo._tcp.local -> Bluesky._expo._tcp.local (compressed), then SRV with cache-flush class
+        let mut r = vec![0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        r.extend(b"\x05_expo\x04_tcp\x05local\x00\x00\x0c\x00\x01\x00\x00\x11\x94\x00\x0a\x07Bluesky\xc0\x0c");
+        r.extend(b"\xc0\x28\x00\x21\x80\x01\x00\x00\x00\x78\x00\x0d\x00\x00\x00\x00\x1f\x91\x04host\xc0\x17");
+        let recs = mdns_records(&r).unwrap();
+        assert_eq!(recs.len(), 2);
+        assert_eq!((recs[0].owner.as_str(), recs[0].rtype, recs[0].ttl), ("_expo._tcp.local.", 12, 4500));
+        assert_eq!(name_text(&wire_labels(&recs[0].rdata).unwrap()), "Bluesky._expo._tcp.local.");
+        assert_eq!((recs[1].owner.as_str(), recs[1].rtype), ("Bluesky._expo._tcp.local.", 33));
+        assert_eq!(&recs[1].rdata[4..6], &8081u16.to_be_bytes());
+        assert_eq!(name_text(&wire_labels(&recs[1].rdata[6..]).unwrap()), "host.local.");
+        assert!(mdns_records(&q).is_none());
+    }
 
     #[test]
     fn names_to_wire() {

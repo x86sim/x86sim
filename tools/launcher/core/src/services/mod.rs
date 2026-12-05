@@ -4,6 +4,7 @@ pub mod dns;
 pub mod fmrelay;
 pub mod jetsam;
 pub mod mdns;
+pub mod mdnsnet;
 pub mod prefetch;
 pub mod simaudio;
 
