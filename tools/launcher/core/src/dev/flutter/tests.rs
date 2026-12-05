@@ -253,7 +253,9 @@ fn extensions_plan() {
     let run = |out: &str| {
         let o = t.join(out);
         std::fs::create_dir_all(&o).unwrap();
-        extensions::plan(&t.join("App"), &o, "Release")
+        let p = extensions::plan(&t.join("App"), &o, "Release")?;
+        extensions::manifest(&o, &p, &Default::default())?;
+        anyhow::Ok(p)
     };
     let p = run("out").unwrap();
     assert_eq!(p.platform, "15.4");
@@ -319,10 +321,12 @@ fn extensions_plan() {
     // DEVELOPMENT_LANGUAGE is the project's developmentRegion
     w(&ios.join("Runner.xcodeproj/project.pbxproj"), &pbx.replace("GENERATE_INFOPLIST_FILE = YES;", "GENERATE_INFOPLIST_FILE = NO;").replace("developmentRegion = en;", "developmentRegion = de;"));
     assert_eq!(get(&crate::dev::ship::dict(&run("out_de").unwrap().exts[0].info_plist).unwrap(), "CFBundleDevelopmentRegion"), "de");
-    // a name no setting defines, or a form expand leaves, stops the build
-    stat.push(("CFBundleDisplayName", s("$(NO_SUCH_SETTING)")));
+    // a name no setting defines is empty, as in Xcode (a warning says so); a form expand leaves stops the build
+    stat.push(("CFBundleDisplayName", s("v$(NO_SUCH_SETTING)")));
     write_static(&stat);
-    assert!(err(run("out3")).contains("NO_SUCH_SETTING"));
+    let p = run("out3").unwrap();
+    assert_eq!(get(&crate::dev::ship::dict(&p.exts[0].info_plist).unwrap(), "CFBundleDisplayName"), "v");
+    assert!(p.warnings.iter().any(|w| w.contains("$(NO_SUCH_SETTING)")), "{:?}", p.warnings);
     stat.pop();
     stat.push(("CFBundleDisplayName", s("$(PRODUCT_NAME:rfc1034identifier)")));
     write_static(&stat);
@@ -366,8 +370,8 @@ fn shell_package() {
         serde_json::json!([{"name": "keep_plug", "path": keep}, {"name": "dev_plug", "path": dev, "dev_dependency": true}, {"name": "pod_plug", "path": "/nonexistent", "native_build": false}]),
     );
     let out = t.join("Out");
-    let (line, pods) = package::shell(&app, &out, "16.0").unwrap();
-    assert!(pods.is_empty() && line == "shell package: 1 plugins: keep_plug", "{line}");
+    let line = package::shell(&app, &out, "16.0", |p| Ok(if p.is_empty() { vec![] } else { panic!("pods") })).unwrap();
+    assert!(line == "shell package: 1 plugins: keep_plug", "{line}");
     let reg = std::fs::read_to_string(out.join("Sources/PluginRegistrant/GeneratedPluginRegistrant.m")).unwrap();
     assert!(reg.contains("<keep_plug/KeepPlugPlugin.h>") && reg.contains("[KeepPlugPlugin registerWithRegistrar"));
     assert!(!reg.contains("dev_plug") && !reg.contains("DevPlugPlugin register"));
@@ -381,21 +385,25 @@ fn shell_package() {
     assert!(m.contains(r#".iOS("16.0")"#) && m.contains(r#".package(path: "Packages/keep_plug")"#) && m.contains(r#".product(name: "keep_plugLib", package: "keep_plug")"#), "{m}");
     // a plugin with neither a package nor a podspec; a manifest without a library; an unsupported reference
     let bare = t.join("pkgsrc/bare").display().to_string();
-    assert!(err(package::shell(&shell_app(&t.join("b"), serde_json::json!([{"name": "bare", "path": bare}])), &t.join("Out2"), "15.0")).contains("no ios/ or darwin/ Package.swift or bare.podspec"));
+    assert!(err(package::shell(&shell_app(&t.join("b"), serde_json::json!([{"name": "bare", "path": bare}])), &t.join("Out2"), "15.0", |_| Ok(vec![]))).contains("no ios/ or darwin/ Package.swift or bare.podspec"));
     let nolib = plugin(&t, "nolib", Some("let package = Package(name: \"nolib\")\n"));
-    assert!(err(package::shell(&shell_app(&t.join("c"), serde_json::json!([{"name": "nolib", "path": nolib}])), &t.join("Out3"), "15.0")).contains("no .library product"));
+    assert!(err(package::shell(&shell_app(&t.join("c"), serde_json::json!([{"name": "nolib", "path": nolib}])), &t.join("Out3"), "15.0", |_| Ok(vec![]))).contains("no .library product"));
     let split = plugin(
         &t,
         "split",
         Some("let package = Package(\n  dependencies: [.product(name:\n    \"FlutterFramework\", package: \"FF\")],\n  products: [.library(name: \"splitLib\", targets: [\"split\"])],\n)\n"),
     );
-    assert!(err(package::shell(&shell_app(&t.join("d"), serde_json::json!([{"name": "split", "path": split}])), &t.join("Out4"), "15.0")).contains("unsupported FlutterFramework reference"));
+    assert!(err(package::shell(&shell_app(&t.join("d"), serde_json::json!([{"name": "split", "path": split}])), &t.join("Out4"), "15.0", |_| Ok(vec![]))).contains("unsupported FlutterFramework reference"));
     // a podspec-only plugin goes to CocoaPods, its headers into the registrant's flags
     let pod = t.join("podsrc/pod_plug/ios");
     std::fs::create_dir_all(&pod).unwrap();
     std::fs::write(pod.join("pod_plug.podspec"), "").unwrap();
-    let (line, pods) = package::shell(&shell_app(&t.join("e"), serde_json::json!([{"name": "pod_plug", "path": t.join("podsrc/pod_plug")}])), &t.join("Out5"), "15.0").unwrap();
-    assert!(line.ends_with("; CocoaPods plugins: pod_plug") && pods[0].dir == pod, "{line}");
+    let line = package::shell(&shell_app(&t.join("e"), serde_json::json!([{"name": "pod_plug", "path": t.join("podsrc/pod_plug")}])), &t.join("Out5"), "15.0", |p| {
+        assert!(p.len() == 1 && p[0].dir == pod);
+        Ok(vec!["-I".into(), "/hdrs".into()])
+    })
+    .unwrap();
+    assert!(line.ends_with("; CocoaPods plugins: pod_plug"), "{line}");
     assert!(std::fs::read_to_string(t.join("Out5/Package.swift")).unwrap().contains(r#"cSettings: [.unsafeFlags(["-I", ""#));
     std::fs::remove_dir_all(&t).ok();
 }
@@ -744,4 +752,47 @@ fn rpath_names_and_lists() {
         assert_eq!(split(v), want, "{v:?}");
     }
     assert_eq!(crate::dev::setup::flutter::dart_revision("vars = {\n  'dart_revision': 'abc123',\n}").as_deref(), Some("abc123"));
+}
+
+/// The app's own ios/Podfile is what CocoaPods installs (Flutter's helpers replaced, relative paths from ios/), and an
+/// extension's pods reach its target in the extensions package
+#[test]
+fn app_podfile() {
+    let t = tmp("podfile");
+    let (ios, pods) = (t.join("App/ios"), t.join("pods"));
+    std::fs::create_dir_all(&ios).unwrap();
+    let plugins = [package::PodPlugin { name: "pod_plug".into(), dir: t.join("src/pod_plug/ios") }];
+    let template = "target 'Runner' do\n  use_frameworks!\n  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))\nend\n";
+    assert!(!package::declares_pods(template));
+    let app = format!("{template}target 'ShareExtension' do\n  # pod 'commented'\n  pod \"models\", :path => \".symlinks/plugins/share/ios/Models\"\nend\n");
+    assert!(package::declares_pods(&app));
+
+    // no app Podfile: the Runner with the plugins
+    let pf = package::podfile(&ios, &pods, &plugins, "15.0");
+    assert!(pf.contains("target 'Runner' do\n  flutter_install_all_ios_pods\nend") && pf.contains(&format!("pod 'pod_plug', :path => '{}'", t.join("src/pod_plug/ios").display())), "{pf}");
+    // the app's: evaluated whole (use_frameworks! too), its relative paths from ios/, one post_install chained
+    std::fs::write(ios.join("Podfile"), &app).unwrap();
+    let pf = package::podfile(&ios, &pods, &plugins, "15.0");
+    let eval = format!("instance_eval(File.read('{0}'), '{0}')", ios.join("Podfile").display());
+    assert!(pf.contains(&eval) && !pf.contains("target 'Runner' do"), "{pf}");
+    assert!(pf.contains(&format!("X86SIM_IOS = '{}'", ios.display())) && pf.contains("File.expand_path(o[k], X86SIM_IOS)"));
+    assert!(!pf.contains("use_frameworks") && pf.contains(&format!("pod 'Flutter', :path => '{}'", pods.join("Flutter").display())));
+    let (hook, body) = (pf.find("def post_install(&block)").unwrap(), pf.find(&eval).unwrap());
+    assert!(hook < body && pf[body..].contains("bind_call(self)") && pf[body..].contains(":integrate_targets => false") && pf.contains("x86sim-targets.json"));
+    // a quote in a path stays one Ruby string
+    assert!(package::podfile(&t.join("it's/ios"), &pods, &[], "15.0").contains(&format!("X86SIM_IOS = '{}'", t.join("it\\'s/ios").display())));
+
+    // the extension's pods: compile flags beside -parse-as-library, link flags after the rpaths
+    let plan = extensions::Plan {
+        platform: "15.0".into(),
+        exts: vec![extensions::Ext { name: "ShareExtension".into(), assets: vec![], strings: vec![], resources: vec![], info_plist: t.join("x.plist") }],
+        warnings: vec![],
+    };
+    let linked = package::Linked { compile: vec!["-I".into(), "/p/models".into()], link: vec!["-Xlinker".into(), "-lmodels".into()], bundles: vec![] };
+    extensions::manifest(&t, &plan, &[("ShareExtension".to_string(), linked.clone())].into_iter().collect()).unwrap();
+    let m = std::fs::read_to_string(t.join("Package.swift")).unwrap();
+    assert!(m.contains(r#"swiftSettings: [.unsafeFlags(["-I", "/p/models", "-parse-as-library"])]"#), "{m}");
+    assert!(m.contains("\"@executable_path/Frameworks\",\n          \"-Xlinker\", \"-lmodels\",\n        ])"), "{m}");
+    assert_eq!(linked.swift_args(), ["-Xswiftc", "-I", "-Xswiftc", "/p/models", "-Xlinker", "-lmodels"]);
+    std::fs::remove_dir_all(&t).ok();
 }

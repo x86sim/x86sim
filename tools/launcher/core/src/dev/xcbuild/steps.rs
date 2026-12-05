@@ -37,6 +37,9 @@ pub enum Step {
         stamp: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         modulemap: Option<(String, String)>,
+        /// (module, header): the Swift submodule Xcode appends to a Swift framework's installed module map
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swift_submodule: Option<(String, String)>,
     },
     /// a target's Swift sources, one whole-module compile
     Swiftc {
@@ -185,7 +188,7 @@ pub fn run(file: &Path) -> Result<i32> {
             }
             touch(&stamp)?;
         }
-        Step::Copy { copies, stamp, modulemap } => {
+        Step::Copy { copies, stamp, modulemap, swift_submodule } => {
             for (src, dst) in &copies {
                 let s = Path::new(src);
                 if !s.exists() {
@@ -202,6 +205,11 @@ pub fn run(file: &Path) -> Result<i32> {
             if let Some((src, dst)) = modulemap.filter(|(s, d)| !s.is_empty() && !d.is_empty()) {
                 mkdirs(path::dirname(&dst))?;
                 copy2(Path::new(&src), Path::new(&dst))?;
+                if let Some((module, header)) = swift_submodule {
+                    let mut text = std::fs::read_to_string(&dst)?;
+                    text += &format!("\nmodule {module}.Swift {{\n  header \"{header}\"\n  requires objc\n}}\n");
+                    std::fs::write(&dst, text)?;
+                }
             }
             touch(&stamp)?;
         }

@@ -89,7 +89,9 @@ Notes per toolchain:
   restores the macOS one; the build then asks for the step again). `x86sim dev flutter build [--install] [DIR]
   [KEY=VALUE ...]` makes a release arm64 build: `flutter assemble` with x86Sim's shims for Xcode's tools first on
   PATH, the Runner and its plugins as one Swift package built by Swift Build (plugins with only a podspec through
-  CocoaPods and `x86sim tool xcbuild`), the app extensions the Runner embeds as a second package
+  CocoaPods and `x86sim tool xcbuild`, from the app's own `ios/Podfile` as `flutter build ios` runs it: its extra
+  pods, its extension targets' pods and `use_frameworks!` kept, Flutter's pod helpers replaced; a pod's script phase
+  that runs cargo gets the iOS Rust toolchain), the app extensions the Runner embeds as a second package
   (`PlugIns/<name>.appex`), the icons (`actool`), the storyboards the Runner target lists (`ibtool`) and the
   Info.plist with the configuration's settings. It writes `DIR/build/ios-linux/Runner.ipa` (unsigned: `--install`
   signs and installs it with xtool, as `x86sim dev device` does) and a dSYM per image in `build/ios-linux/dSYMs`.

@@ -454,7 +454,7 @@ impl Build {
 }
 
 // Xcode's own settings: KEY=VALUE;... with {name}s filled in by defaults()
-const COMMON: &str = "ACTION=build;ARCHS={arch};ARCHS_STANDARD={arch};CURRENT_ARCH={arch};NATIVE_ARCH={arch};NATIVE_ARCH_ACTUAL=x86_64;arch={arch};\
+const COMMON: &str = "ACTION=build;ARCHS={arch};ARCHS_STANDARD={arch};ARCHS_STANDARD_64_BIT={arch};ARCHS_STANDARD_INCLUDING_64_BIT={arch};CURRENT_ARCH={arch};NATIVE_ARCH={arch};NATIVE_ARCH_ACTUAL=x86_64;arch={arch};\
     VALID_ARCHS=arm64 arm64e x86_64;ONLY_ACTIVE_ARCH=YES;CONFIGURATION={cfg};PLATFORM_NAME={sdk};EFFECTIVE_PLATFORM_NAME=-{sdk};SDK_NAME={sdk}{ver};\
     SDKROOT={sdkroot};SDK_DIR={sdkroot};SDK_VERSION={ver};SDK_VERSION_MAJOR={major};SDK_NAMES={sdk}{ver};PLATFORM_DIR={platdir};\
     PLATFORM_DEVELOPER_DIR={platdir}/Developer;PLATFORM_DISPLAY_NAME={display};PLATFORM_FAMILY_NAME={os};DEVELOPER_DIR={bundle}/Developer;\

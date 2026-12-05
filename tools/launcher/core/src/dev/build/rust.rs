@@ -88,7 +88,7 @@ pub fn shims() -> Result<PathBuf> {
 
 /// What cargo and the build scripts it runs need for both targets (linker, CC / CXX / AR / CFLAGS for cc-rs and
 /// cmake, bindgen's clang arguments), SDKROOT for one, the shims first on PATH
-fn ios_env(c: &mut Command, device: bool, min: &str) -> Result<IosSdk> {
+pub(crate) fn ios_env(c: &mut Command, device: bool, min: &str) -> Result<IosSdk> {
     let dir = shims()?;
     c.env("IPHONEOS_DEPLOYMENT_TARGET", min);
     let ar = which("llvm-ar").unwrap_or("ar".into());

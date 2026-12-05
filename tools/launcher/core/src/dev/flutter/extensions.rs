@@ -5,12 +5,14 @@
 //! MARKETING_VERSION / CURRENT_PROJECT_VERSION, as Xcode writes them (ship's stamp aligns them with the app's). An
 //! extension whose bundle id does not resolve, or whose INFOPLIST_FILE is missing, stops the build: a made-up bundle id
 //! would ship a widget the app cannot talk to. One with no Swift sources is skipped with a warning.
+use super::package::Linked;
 use super::settings::{expand, expand_value, generator, Settings};
 use crate::dev::convert::{c99_identifier, relpath, sw_sy};
 use crate::dev::pbxproj;
 use crate::exit::Exit;
 use anyhow::{bail, Result};
 use plist::{Dictionary, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// One extension to build into PlugIns/<name>.appex
@@ -39,17 +41,18 @@ fn fail(msg: String) -> anyhow::Error {
 }
 
 /// The $(VAR)s of a static Info.plist's string, from the target's settings, else Xcode's defaults; a name nothing
-/// defines, or a form expand leaves (`$(NAME:modifier)`), stops the build. The team prefixes stay for ship.
-fn expand_plist(s: &str, settings: &Settings, name: &str, defaults: &[(&str, String)]) -> Result<String> {
+/// defines becomes empty, as in Xcode, and goes to UNDEFINED; a form expand leaves (`$(NAME:modifier)`) stops the
+/// build. The team prefixes stay for ship.
+fn expand_plist(s: &str, settings: &Settings, name: &str, defaults: &[(&str, String)], undefined: &mut Vec<String>) -> Result<String> {
     let mut v = s.to_string();
     for (i, p) in TEAM_PREFIXES.iter().enumerate() {
         v = v.replace(p, &format!("\0{i}\0"));
     }
     v = expand(&v, &mut |r| {
-        settings
-            .raw(r)
-            .or_else(|| defaults.iter().find(|(k, _)| *k == r).map(|(_, v)| v.clone()))
-            .ok_or_else(|| fail(format!("error: extension {name}: Info.plist uses $({r}), which no build setting defines")))
+        Ok(settings.raw(r).or_else(|| defaults.iter().find(|(k, _)| *k == r).map(|(_, v)| v.clone())).unwrap_or_else(|| {
+            undefined.push(r.to_string());
+            String::new()
+        }))
     })?;
     for (i, p) in TEAM_PREFIXES.iter().enumerate() {
         v = v.replace(&format!("\0{i}\0"), p);
@@ -61,7 +64,7 @@ fn expand_plist(s: &str, settings: &Settings, name: &str, defaults: &[(&str, Str
 }
 
 /// The plist GENERATE_INFOPLIST_FILE = YES writes, over the target's own (whose $(VAR)s are expanded)
-fn info_plist(settings: &Settings, region: &str, name: &str, bundle_id: &str, min_ios: &str) -> Result<Dictionary> {
+fn info_plist(settings: &Settings, region: &str, name: &str, bundle_id: &str, min_ios: &str, undefined: &mut Vec<String>) -> Result<Dictionary> {
     let or = |k: &str, d: &str| Some(settings.value(k)).filter(|v| !v.is_empty()).unwrap_or_else(|| d.into());
     let s = |v: &str| Value::from(v);
     let mut generated: Vec<(&str, Value)> = vec![
@@ -99,7 +102,7 @@ fn info_plist(settings: &Settings, region: &str, name: &str, bundle_id: &str, mi
             ("DEVELOPMENT_LANGUAGE", region.into()),
             ("PRODUCT_BUNDLE_PACKAGE_TYPE", "XPC!".into()),
         ];
-        info = expand_value(Value::from_file(&path)?, &mut |v| expand_plist(v, settings, name, &defaults))?.into_dictionary().unwrap_or_default();
+        info = expand_value(Value::from_file(&path)?, &mut |v| expand_plist(v, settings, name, &defaults, undefined))?.into_dictionary().unwrap_or_default();
     }
     let generate = settings.value("GENERATE_INFOPLIST_FILE").eq_ignore_ascii_case("YES");
     // a static plist: Xcode still stamps these from the build, whatever the plist says or omits
@@ -112,7 +115,7 @@ fn info_plist(settings: &Settings, region: &str, name: &str, bundle_id: &str, mi
     Ok(info)
 }
 
-fn version_key(v: &str) -> Vec<u64> {
+pub(crate) fn version_key(v: &str) -> Vec<u64> {
     let n: Vec<u64> = v.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     if n.is_empty() {
         vec![0]
@@ -121,7 +124,7 @@ fn version_key(v: &str) -> Vec<u64> {
     }
 }
 
-/// Writes OUT's Package.swift, the extensions' sources (links) and <name>-Info.plist; the plan to assemble them
+/// Writes the extensions' sources (links) and <name>-Info.plist into OUT; the plan to assemble them
 pub fn plan(app: &Path, out: &Path, configuration: &str) -> Result<Plan> {
     let ios = app.join("ios");
     let mut gen = generator(&ios, Some("Runner"))?;
@@ -175,17 +178,35 @@ pub fn plan(app: &Path, out: &Path, configuration: &str) -> Result<Plan> {
                 e.resources.push((path, rel.clone()));
             }
         }
-        let info = info_plist(&settings, &region, &name, &bundle_id, &min_ios)?;
+        let mut undefined = vec![];
+        let info = info_plist(&settings, &region, &name, &bundle_id, &min_ios, &mut undefined)?;
+        undefined.sort();
+        undefined.dedup();
+        if !undefined.is_empty() {
+            gen.warn(format!("extension {name}: Info.plist uses $({}), which no build setting of the target defines: empty, as in Xcode", undefined.join("), $(")));
+        }
         std::fs::write(&e.info_plist, crate::dev::ship::xml(Value::Dictionary(info))?)?;
         exts.push(e);
     }
-    let targets: String = exts
+    Ok(Plan { platform, exts, warnings: gen.warnings() })
+}
+
+/// Writes OUT's Package.swift for PLAN; PODS: by extension, what its pods add to the compile and the link
+pub fn manifest(out: &Path, plan: &Plan, pods: &BTreeMap<String, Linked>) -> Result<()> {
+    let flags = |v: &[String]| v.iter().map(|f| format!("{f:?}, ")).collect::<String>();
+    let targets: String = plan
+        .exts
         .iter()
         .map(|e| {
+            let p = pods.get(&e.name).cloned().unwrap_or_default();
+            // the build copies (and compiles) the resources itself: SwiftPM would want a defaultLocalization for an
+            // X.lproj
+            let exclude: Vec<String> = e.resources.iter().map(|(_, rel)| rel.clone()).collect();
             format!(
                 r#"    .executableTarget(
       name: {},
-      swiftSettings: [.unsafeFlags(["-parse-as-library"])],
+      exclude: [{}],
+      swiftSettings: [.unsafeFlags([{}"-parse-as-library"])],
       linkerSettings: [
         .linkedFramework("Foundation"),
         .unsafeFlags([
@@ -193,19 +214,22 @@ pub fn plan(app: &Path, out: &Path, configuration: &str) -> Result<Plan> {
           // _NSExtensionMain, which bootstraps the extension runtime.
           "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
           "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Frameworks",
-          "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
+          "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",{}
         ]),
       ]
     ),
 "#,
-                sw_sy(&e.name)
+                sw_sy(&e.name),
+                flags(&exclude).trim_end_matches(", "),
+                flags(&p.compile),
+                if p.link.is_empty() { String::new() } else { format!("\n          {}", flags(&p.link).trim_end_matches(", ")) + "," },
             )
         })
         .collect();
     let manifest = format!(
         "// swift-tools-version: 5.9\n// Generated by x86sim dev flutter from ios/Runner.xcodeproj.\n// Regenerate (rebuild) after changing the Xcode project.\nimport PackageDescription\n\nlet package = Package(\n  name: \"RunnerExtensions\",\n  platforms: [.iOS({})],\n  targets: [\n{targets}  ]\n)\n",
-        sw_sy(&platform)
+        sw_sy(&plan.platform)
     );
     std::fs::write(out.join("Package.swift"), manifest)?;
-    Ok(Plan { platform, exts, warnings: gen.warnings() })
+    Ok(())
 }

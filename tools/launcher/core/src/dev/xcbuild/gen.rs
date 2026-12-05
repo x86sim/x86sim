@@ -44,6 +44,26 @@ fn nquote(p: &str) -> String {
     path::quote(p).replace('$', "$$")
 }
 
+/// A framework module map TEXT (in directory DIR) as a plain module whose headers are absolute: each named header from
+/// DIR when it is there, else the target's header (HEADERS) with that file name
+pub(super) fn unextended_modulemap(text: &str, dir: &str, headers: &[String]) -> String {
+    let header = regex_lite::Regex::new(r#"\bheader\s+"([^"]+)""#).unwrap();
+    let framework = regex_lite::Regex::new(r"(?m)^(\s*(?:explicit\s+)?)framework\s+module\b").unwrap();
+    let text = framework.replace_all(text, "${1}module");
+    header
+        .replace_all(&text, |c: &regex_lite::Captures| {
+            let name = &c[1];
+            let at = path::join(dir, name);
+            let found = if name.starts_with('/') || Path::new(&at).exists() {
+                at
+            } else {
+                headers.iter().find(|h| path::basename(h) == path::basename(name)).cloned().unwrap_or(at)
+            };
+            format!("header {}", serde_json::to_string(&found).unwrap())
+        })
+        .into_owned()
+}
+
 /// Writes a file when its bytes differ (ninja then sees no change)
 pub(super) fn write_if_changed(p: &str, data: &[u8]) -> Result<()> {
     if std::fs::read(p).is_ok_and(|d| d == data) {
@@ -364,7 +384,9 @@ impl Gen {
                     let srcs: Vec<&String> = copies.iter().map(|c| &c.0).filter(|c| Path::new(c).exists()).collect();
                     let rest = format!(" | {}{}", nescs(&srcs), order_only(&prev));
                     let modulemap = Some((if mm.is_empty() { mm } else { path::join(&g("SRCROOT"), &mm) }, mmdst));
-                    let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap })?;
+                    let swift = phases.iter().filter(|p| s_isa(p) == "PBXSourcesBuildPhase").flat_map(|p| bb.phase_files(t, p)).any(|f| f.0.ends_with(".swift"));
+                    let swift_submodule = (swift && ts.yes("SWIFT_INSTALL_OBJC_HEADER", true)).then(|| (g("PRODUCT_MODULE_NAME"), g("SWIFT_OBJC_INTERFACE_HEADER_NAME")));
+                    let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap, swift_submodule })?;
                     self.build_step(&nesc(&stamp), &st, &rest, format!("Headers {tname}"));
                     prev = vec![stamp];
                 }
@@ -383,6 +405,19 @@ impl Gen {
                             || phases.iter().any(|p| s_isa(p) == "PBXHeadersBuildPhase" && ids(p, "files").next().is_some());
                         let mm = g("MODULEMAP_FILE");
                         let mm = (ts.yes("DEFINES_MODULE", false) && has_c && !mm.is_empty()).then(|| path::join(&g("SRCROOT"), &mm));
+                        // a framework's own module map finds its headers in X.framework/Headers, which the target is
+                        // still making: Swift imports the underlying module from a plain copy whose headers point at
+                        // their sources (what Xcode's unextended-module map and VFS overlay do)
+                        let mm = match mm {
+                            Some(m) if kind == Kind::Framework => {
+                                let headers: Vec<String> = phases.iter().filter(|p| s_isa(p) == "PBXHeadersBuildPhase").flat_map(|p| bb.phase_files(t, p)).map(|f| f.0).collect();
+                                let text = std::fs::read_to_string(&m).with_context(|| m.clone())?;
+                                let un = path::join(&g("DERIVED_FILE_DIR"), "unextended-module.modulemap");
+                                write_if_changed(&un, unextended_modulemap(&text, path::dirname(&m), &headers).as_bytes())?;
+                                Some(un)
+                            }
+                            m => m,
+                        };
                         let sdir = if kind == Kind::Framework { path::join(&tbd, &g("MODULES_FOLDER_PATH")) } else { cbd.clone() };
                         let sm = path::join(&path::join(&sdir, &format!("{module}.swiftmodule")), &format!("{}.swiftmodule", bb.module_triple()));
                         let header = path::join(&g("DERIVED_SOURCES_DIR"), &g("SWIFT_OBJC_INTERFACE_HEADER_NAME"));
@@ -534,7 +569,7 @@ impl Gen {
                     }
                     let stamp = path::join(&stamps, &format!("copy-{phase_i}.stamp"));
                     let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| c.0.clone()).filter(|c| c.starts_with(&bb.dd))).collect();
-                    let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap: None })?;
+                    let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap: None, swift_submodule: None })?;
                     self.build_step(&nesc(&stamp), &st, &order_only(&oo), format!("Copy {tname}"));
                     prev = vec![stamp];
                 }
@@ -641,5 +676,17 @@ mod tests {
     fn ninja_escapes() {
         assert_eq!(nesc("/a b/c:d$e"), "/a$ b/c$:d$$e");
         assert_eq!(nquote("/a b/$(X)"), "'/a b/$$(X)'");
+    }
+
+    #[test]
+    fn unextended_module_map() {
+        let d = std::env::temp_dir().join(format!("x86sim-unext-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("P-umbrella.h"), "").unwrap();
+        let dir = d.to_string_lossy();
+        let mm = "framework module P {\n  umbrella header \"P-umbrella.h\"\n  header \"Extra.h\"\n  export *\n}\n  explicit framework module P.Private {}\n";
+        let got = unextended_modulemap(mm, &dir, &["/src/Classes/Extra.h".into()]);
+        assert_eq!(got, format!("module P {{\n  umbrella header \"{dir}/P-umbrella.h\"\n  header \"/src/Classes/Extra.h\"\n  export *\n}}\n  explicit module P.Private {{}}\n"));
+        std::fs::remove_dir_all(&d).ok();
     }
 }
