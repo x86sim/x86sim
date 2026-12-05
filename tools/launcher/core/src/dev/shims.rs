@@ -477,11 +477,12 @@ pub fn ld(args: Vec<OsString>) -> Result<i32> {
 }
 
 /// sweetpad's LLVM ($SWEETPAD_LLVM, set by the xcodebuild stand-in): what its sdk-ld64.lld and sdk-dsymutil run. A
-/// link (it has -platform_version, or -dylib / -execute / -bundle / -r) goes to ld64.lld with one change: Xcode 27
+/// link (it has -platform_version, or -dylib / -execute / -bundle / -r) goes to ld64.lld with two changes: Xcode 27
 /// links a Debug app extension's code as <Name>.debug.dylib with `-alias <entry> ___debug_main_executable_dylib_entry_point`,
 /// the entry (_NSExtensionMain, _WKExtensionMain, ...) being a system dylib's symbol: Apple's ld64 aliases it, lld
 /// refuses ("aliasing to symbols of kind 3"). Each such alias becomes a one-branch trampoline object of that name,
-/// which the stub executable calls the same way. Anything else is dsymutil, unchanged.
+/// which the stub executable calls the same way; and a -dead_strip link lets duplicates from static libraries through
+/// as Apple's ld does (link_dead_strip). Anything else is dsymutil, unchanged.
 pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
     let real = match std::env::var_os("X86SIM_SWEETPAD_LLVM").filter(|v| !v.is_empty()) {
         Some(r) => PathBuf::from(r),
@@ -530,8 +531,112 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
             i += 1;
         }
     }
+    if a.iter().any(|x| x == "-dead_strip") {
+        return link_dead_strip(&real, a, &arch);
+    }
     let e = Command::new(&real).arg0("ld64.lld").args(&a).exec();
     Err(e).with_context(|| real.display().to_string())
+}
+
+/// The symbols lld reports defined twice, each with its definers ("a.o", "/x/libz.a(m.o)") in load order
+fn duplicates(stderr: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    let mut open = false;
+    for line in stderr.lines() {
+        if let Some((_, sym)) = line.split_once("error: duplicate symbol: ") {
+            out.push((sym.into(), vec![]));
+            open = true;
+        } else if let (true, Some(last)) = (open, out.last_mut()) {
+            // with debug info a definer is a source line, then the file on a line of its own
+            if let Some(f) = line.strip_prefix(">>> defined in ") {
+                last.1.push(f.into());
+            } else if let (Some(f), Some(prev)) = (line.strip_prefix(">>>            "), last.1.last_mut()) {
+                *prev = f.into();
+            } else {
+                open = false;
+            }
+        }
+    }
+    out
+}
+
+/// "/x/libz.a(m.o)" -> ("/x/libz.a", "m.o")
+fn archive_member(definer: &str) -> Option<(&str, &str)> {
+    let (lib, member) = definer.strip_suffix(')')?.split_once(".a(")?;
+    Some((&definer[..lib.len() + 2], member))
+}
+
+/// A -dead_strip link as Apple's ld does it: a symbol defined twice where a definition comes from a static library
+/// is a warning, the first definition kept (two object files, or a link without -dead_strip, stay an error). lld
+/// refuses them all, so each such definition is made weak in a copy of its library (the link's slice of a universal
+/// one) and the link run again: Element X's two Rust libraries (MatrixRTC, the WYSIWYG composer) both define
+/// rust_eh_personality. Anything else lld refuses: the link run as given, for lld's own messages.
+fn link_dead_strip(real: &Path, mut a: Vec<String>, arch: &str) -> Result<i32> {
+    let work = super::dev_home().join(format!("cache/ld-weak/{}", std::process::id()));
+    let lld = || {
+        let mut c = Command::new(real);
+        c.arg0("ld64.lld");
+        c
+    };
+    let mut copies: Vec<(String, PathBuf)> = vec![];
+    let mut weakened: Vec<(String, String)> = vec![];
+    let mut link = || -> Result<i32> {
+        loop {
+            // raw symbol names, every error
+            let out = lld().args(a.iter().filter(|x| *x != "-demangle")).arg("--error-limit=0").stdout(std::process::Stdio::inherit()).output().with_context(|| real.display().to_string())?;
+            let err = String::from_utf8_lossy(&out.stderr);
+            if out.status.success() {
+                eprint!("{err}");
+                return Ok(0);
+            }
+            let dups = duplicates(&err);
+            let fixes: Option<Vec<(&str, &str, &str)>> = dups
+                .iter()
+                .map(|(sym, defs)| defs.iter().rev().find_map(|d| archive_member(d)).map(|(lib, m)| (lib, m, sym.as_str())))
+                .filter(|f| f.is_none_or(|(lib, m, sym)| !weakened.contains(&(format!("{lib}({m})"), sym.to_string()))))
+                .collect();
+            let errors = err.lines().filter(|l| l.contains(": error: ")).count();
+            let Some(fixes) = fixes.filter(|f| !f.is_empty() && f.len() == errors) else {
+                return Ok(lld().args(&a).status().with_context(|| real.display().to_string())?.code().unwrap_or(1));
+            };
+            std::fs::create_dir_all(&work)?;
+            let tc = toolchain();
+            let ok = |c: &mut Command| c.current_dir(&work).status().is_ok_and(|s| s.success());
+            for ((lib, member, sym), (_, defs)) in fixes.into_iter().zip(&dups) {
+                eprintln!("ld: warning: duplicate symbol '{sym}' in:{}", defs.iter().map(|d| format!("\n    {d}")).collect::<String>());
+                let copy = match copies.iter().find(|(l, c)| l == lib || c.as_os_str() == lib) {
+                    Some((_, c)) => c.clone(),
+                    None => {
+                        let file = Path::new(lib).file_name().unwrap().to_string_lossy().into_owned();
+                        let c = work.join(format!("{}-{file}", copies.len()));
+                        // llvm-ar edits thin archives only
+                        let b = std::fs::read(lib).with_context(|| lib.to_string())?;
+                        let cpu = if arch.starts_with("x86_64") { 0x0100_0007 } else { 0x0100_000c };
+                        let slice = Fat::parse(&b).map(|f| f.archs().find(|x| x.cputype == cpu).map(|x| &b[x.offset as usize..(x.offset + x.size) as usize]));
+                        std::fs::write(&c, slice.unwrap_or(Some(&b)).with_context(|| format!("{lib} has no {arch}"))?)?;
+                        for x in a.iter_mut() {
+                            if x == lib || x.strip_prefix("-l").is_some_and(|l| format!("lib{l}.a") == file) {
+                                *x = c.display().to_string();
+                            }
+                        }
+                        copies.push((lib.into(), c.clone()));
+                        c
+                    }
+                };
+                anyhow::ensure!(
+                    ok(Command::new(tc.join("llvm-ar")).arg("x").arg(&copy).arg(member))
+                        && ok(Command::new(tc.join("llvm-objcopy")).arg(format!("--weaken-symbol={sym}")).arg(member))
+                        && ok(Command::new(tc.join("llvm-ar")).arg("r").arg(&copy).arg(member)),
+                    "weakening {sym} in {lib}({member}) failed"
+                );
+                let _ = std::fs::remove_file(work.join(member));
+                weakened.push((format!("{lib}({member})"), sym.into()));
+            }
+        }
+    };
+    let code = link();
+    let _ = std::fs::remove_dir_all(&work);
+    code
 }
 
 /// `metal` / `metallib` for Swift Build's Metal compile and link tasks (it runs them by name from the SDK's
@@ -731,6 +836,26 @@ pub fn align(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lld_duplicates() {
+        let err = "ld64.lld: warning: auto-linked framework not found for -framework UIUtilities\n\
+ld64.lld: error: duplicate symbol: _rust_eh_personality\n\
+>>> defined in /d/libmatrix_rtc_ffi.a(matrix_rtc_ffi.cgu.0.rcgu.o)\n\
+>>> defined in map.rs:106 (/rustc/x/library/core/src/iter/adapters/map.rs:106)\n\
+>>>            /d/libuniffi_wysiwyg_composer.a(uniffi.cgu.0.rcgu.o)\n\
+\n\
+ld64.lld: error: duplicate symbol: _dup\n\
+>>> defined in a.o\n\
+>>> defined in ./libb.a(b.o)\n";
+        let d = duplicates(err);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].0, "_rust_eh_personality");
+        assert_eq!(d[0].1, ["/d/libmatrix_rtc_ffi.a(matrix_rtc_ffi.cgu.0.rcgu.o)", "/d/libuniffi_wysiwyg_composer.a(uniffi.cgu.0.rcgu.o)"]);
+        assert_eq!(d[1].1, ["a.o", "./libb.a(b.o)"]);
+        assert_eq!(archive_member(&d[1].1[1]), Some(("./libb.a", "b.o")));
+        assert_eq!(archive_member("a.o"), None);
+    }
 
     /// a 64-bit image: header, __LINKEDIT, LC_SYMTAB [, LC_CODE_SIGNATURE], symbols, `indirect` 4-byte entries, strings
     fn image(indirect: usize, signed: bool) -> Vec<u8> {
