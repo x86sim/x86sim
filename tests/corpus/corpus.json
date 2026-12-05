@@ -1133,6 +1133,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
@@ -1194,6 +1197,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
@@ -1255,6 +1261,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
