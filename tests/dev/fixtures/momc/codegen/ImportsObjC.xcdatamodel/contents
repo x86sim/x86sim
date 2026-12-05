@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="22757" systemVersion="23C71" minimumToolsVersion="Automatic" sourceLanguage="Objective-C" userDefinedModelVersionIdentifier="">
+<entity name="A" representedClassName="A" syncable="YES" codeGenerationType="class">
+<attribute name="t" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="Tm.T"/>
+<relationship name="z" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Z"/>
+<relationship name="y" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Y"/>
+<relationship name="y2" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Y"/>
+<relationship name="own" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Own"/>
+<relationship name="dot" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Dot"/>
+</entity>
+<entity name="Z" representedClassName="Zm.Z" syncable="YES" codeGenerationType="category"/>
+<entity name="Y" representedClassName="Bm.Y" syncable="YES"/>
+<entity name="Own" representedClassName="Mymod.Own" syncable="YES"/>
+<entity name="Dot" representedClassName=".Dot" syncable="YES"/>
+</model>
