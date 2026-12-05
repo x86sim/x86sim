@@ -135,16 +135,30 @@ pub fn app_running(pid: i64) -> bool {
     proc_pids().any(|d| nspid(d).is_some_and(|p| p as i64 == pid))
 }
 
+/// "/<ext>.appex/<executable>" of each com.apple.watchkit extension in APP's PlugIns
+fn watchkit_extension_exes(app: &Path) -> Vec<String> {
+    let rd = std::fs::read_dir(app.join("PlugIns")).into_iter().flatten().flatten();
+    rd.filter_map(|e| {
+        let d = plist::Value::from_file(e.path().join("Info.plist")).ok()?.into_dictionary()?;
+        let point = d.get("NSExtension")?.as_dictionary()?.get("NSExtensionPointIdentifier")?.as_string()?;
+        let exe = d.get("CFBundleExecutable")?.as_string()?;
+        (point == "com.apple.watchkit").then(|| format!("/{}/{exe}", e.file_name().to_string_lossy()))
+    })
+    .collect()
+}
+
 /// Darwin pid of the running app, from /proc, or None. The app's process passes through other command lines, all one
 /// pid: "xpcproxy_sim UIKitApplication:<bid>[..]", "arm64host <app path>", then the app's own: each counts. An empty
 /// scan is tried twice more 0.25 s apart (an exec in progress); `wait`: keep looking that long.
 pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
     let app = app_info(dev, bid)?;
-    let exe = format!("/{}", app["CFBundleExecutable"].as_str().unwrap_or(""));
     let path = linux_path(app["Path"].as_str().unwrap_or(""));
+    // the app's executable; a WatchKit app (WKWatchKitApp stub) runs as its com.apple.watchkit extension, as on
+    // Apple's simulator
+    let exes: Vec<String> = std::iter::once(format!("/{}", app["CFBundleExecutable"].as_str().unwrap_or(""))).chain(watchkit_extension_exes(Path::new(&path))).collect();
     let label = format!(":{bid}[");
     let is_app = |a: &[String]| {
-        let app_at = |i: usize| a.get(i).is_some_and(|x| x.ends_with(&exe) && x.contains(&path));
+        let app_at = |i: usize| a.get(i).is_some_and(|x| x.contains(&path) && exes.iter().any(|e| x.ends_with(e.as_str())));
         app_at(0) || (a[0].ends_with("/arm64host") && app_at(1)) || (a.iter().take(2).any(|x| x.ends_with("xpcproxy_sim")) && a.iter().skip(1).take(2).any(|x| x.contains(&label)))
     };
     let end = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
@@ -917,5 +931,25 @@ mod tests {
         assert_eq!(r["GroupContainers"], json!({"group.example": "file:///g%20x/"}));
         assert!(r.get("CFBundleShortVersionString").is_none());
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod watchkit_tests {
+    #[test]
+    fn watchkit_extension_executables() {
+        let app = std::env::temp_dir().join(format!("x86sim-wk-{}/W.app", std::process::id()));
+        for (name, point) in [("W Extension", "com.apple.watchkit"), ("Widget", "com.apple.widgetkit-extension")] {
+            let x = app.join(format!("PlugIns/{name}.appex"));
+            std::fs::create_dir_all(&x).unwrap();
+            let mut ext = plist::Dictionary::new();
+            ext.insert("NSExtensionPointIdentifier".into(), point.into());
+            let mut d = plist::Dictionary::new();
+            d.insert("CFBundleExecutable".into(), name.into());
+            d.insert("NSExtension".into(), plist::Value::Dictionary(ext));
+            plist::Value::Dictionary(d).to_file_xml(x.join("Info.plist")).unwrap();
+        }
+        assert_eq!(super::watchkit_extension_exes(&app), ["/W Extension.appex/W Extension"]);
+        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 }
