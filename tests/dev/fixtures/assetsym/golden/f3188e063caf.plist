@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>colors</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Symbols.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameHue</string>
+			<key>relativePath</key>
+			<string>./hue.colorset</string>
+			<key>swiftSymbol</key>
+			<string>hue</string>
+		</dict>
+	</array>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Symbols.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNamePic</string>
+			<key>relativePath</key>
+			<string>./pic.imageset</string>
+			<key>swiftSymbol</key>
+			<string>pic</string>
+		</dict>
+	</array>
+	<key>symbols</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Symbols.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameCustomStarFill</string>
+			<key>relativePath</key>
+			<string>./custom.star.fill.symbolset</string>
+			<key>swiftSymbol</key>
+			<string>customStarFill</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Symbols.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameMyGlyph</string>
+			<key>relativePath</key>
+			<string>./myGlyph.symbolset</string>
+			<key>swiftSymbol</key>
+			<string>myGlyph</string>
+		</dict>
+	</array>
+</dict>
+</plist>

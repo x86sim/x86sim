@@ -1,7 +1,7 @@
 //! The programs around the stand-in that others run by name or path: sweetpad's swbuild wrapper (swbuild-events) and
 //! provisioning adjuster (xcode-provisioning), the ld Swift Build's clang finds on PATH, Apple's tools first on Swift
 //! Build's PATH (codesign's lines around sweetpad's; x86Sim's own App Intents processors, appintentsmetadataprocessor
-//! and appintentsnltrainingprocessor, in place of sweetpad's), xcode-select and fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
+//! and appintentsnltrainingprocessor, in place of sweetpad's; actool through ASSETCATALOG_EXEC), xcode-select and fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
 //! it hands to sweetpad itself, so a build works right after an update.
 //!
 //! The environment between the stand-in and these children is their private protocol:
@@ -39,9 +39,9 @@ pub fn cocoapods_shims() -> Result<PathBuf> {
     tools::ready(Place::Shims("cocoapods"))
 }
 
-/// the Apple tools' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor)
+/// the Apple tools' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor, actool)
 fn tool_lines_dir() -> Result<PathBuf> {
-    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor"] {
+    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor", "actool"] {
         shim("apple-tool-lines", n)?;
     }
     Ok(tools::dirs(Place::Shims("apple-tool-lines"))[0].clone())
@@ -77,14 +77,20 @@ pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
     Some((bwrap, a))
 }
 
-/// sweetpad's SWIFT_SDK_TOOLSETS overrides name its toolset.json in the derived data unquoted, and Swift Build splits
-/// that list setting at spaces: Xcode's DerivedData folder is named after the project ("Backyard Birds-<hash>").
-/// A value with whitespace is quoted, in the build parameters (and the request that carries them)
-fn quote_toolsets(file: &Path) -> Result<()> {
+/// The build parameters (and the request that carries them) as Swift Build should read them:
+/// - sweetpad's SWIFT_SDK_TOOLSETS overrides name its toolset.json in the derived data unquoted, and Swift Build
+///   splits that list setting at spaces: Xcode's DerivedData folder is named after the project ("Backyard
+///   Birds-<hash>"). A value with whitespace is quoted;
+/// - ASSETCATALOG_EXEC, sweetpad's actool, becomes `actool` (x86Sim's: asset symbols as Xcode writes them)
+fn fix_parameters(file: &Path, actool: Option<&Path>) -> Result<()> {
     let Ok(mut doc) = std::fs::read(file).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     let mut changed = false;
     for ptr in ["/overrides/commandLine/table", "/parameters/overrides/commandLine/table"] {
         for (k, v) in doc.pointer_mut(ptr).and_then(|t| t.as_object_mut()).into_iter().flatten() {
+            if let Some(a) = actool.map(|a| a.display().to_string()).filter(|a| k == "ASSETCATALOG_EXEC" && v.as_str() != Some(a)) {
+                *v = a.into();
+                changed = true;
+            }
             let Some(s) = v.as_str().filter(|s| k.starts_with("SWIFT_SDK_TOOLSETS") && s.contains(char::is_whitespace) && !s.starts_with('"')) else { continue };
             *v = format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")).into();
             changed = true;
@@ -252,18 +258,18 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     for pif in args.iter().filter(|a| a.ends_with(".pif.json")) {
         fix_pif(Path::new(pif))?;
     }
+    // Apple's tools (codesign's lines, the App Intents processors): first on swbuild's PATH; actool by its setting
+    let lines = if env("X86SIM_SWBUILD_TOOL_LINES").unwrap_or("1".into()) == "1" { tool_lines_dir().ok() } else { None };
+    let actool = lines.as_ref().map(|d| d.join("actool"));
     for flag in ["--buildParametersFile", "--buildRequestFile"] {
         if let Some(f) = args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)) {
-            quote_toolsets(Path::new(f))?;
+            fix_parameters(Path::new(f), actool.as_deref())?;
         }
     }
     let mut cmd = Command::new(&real);
     cmd.args(&args);
-    // Apple's tools (codesign's lines, the App Intents processors): first on swbuild's PATH
-    if env("X86SIM_SWBUILD_TOOL_LINES").unwrap_or("1".into()) == "1" {
-        if let Ok(d) = tool_lines_dir() {
-            cmd.env("PATH", std::env::join_paths(std::iter::once(d).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?);
-        }
+    if let Some(d) = lines {
+        cmd.env("PATH", std::env::join_paths(std::iter::once(d).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?);
     }
     // Xcode's provisioning answers (xcode-provisioning between swbuild and sweetpad's tool)
     if let (Some(sp), true) = (env("SWEETPAD_PROVISIONING"), env("X86SIM_SWBUILD_XCODE_PROVISIONING").unwrap_or("1".into()) == "1") {
@@ -848,20 +854,22 @@ mod model_codegen_tests {
 }
 
 #[cfg(test)]
-mod quote_toolsets_tests {
+mod fix_parameters_tests {
     #[test]
-    fn toolset_paths_with_spaces_are_quoted() {
+    fn toolset_paths_quoted_actool_set() {
         let d = std::env::temp_dir().join(format!("x86sim-toolsets-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("build-parameters.json");
         let doc = serde_json::json!({"overrides": {"commandLine": {"table": {
             "SWIFT_SDK_TOOLSETS[sdk=iphonesimulator*]": "/dd/Backyard Birds-x/toolset.json",
             "SWIFT_SDK_TOOLSETS[sdk=iphoneos*]": "/dd/plain/toolset.json",
-            "CHMOD": "/dd/Backyard Birds-x/chmod"}}}});
+            "CHMOD": "/dd/Backyard Birds-x/chmod",
+            "ASSETCATALOG_EXEC": "/dd/Tools/1/actool"}}}});
         std::fs::write(&f, doc.to_string()).unwrap();
-        super::quote_toolsets(&f).unwrap();
+        super::fix_parameters(&f, Some(std::path::Path::new("/shims/apple-tool-lines/actool"))).unwrap();
         let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
         let t = &out["overrides"]["commandLine"]["table"];
+        assert_eq!(t["ASSETCATALOG_EXEC"], "/shims/apple-tool-lines/actool");
         assert_eq!(t["SWIFT_SDK_TOOLSETS[sdk=iphonesimulator*]"], "\"/dd/Backyard Birds-x/toolset.json\"");
         assert_eq!(t["SWIFT_SDK_TOOLSETS[sdk=iphoneos*]"], "/dd/plain/toolset.json");
         assert_eq!(t["CHMOD"], "/dd/Backyard Birds-x/chmod");

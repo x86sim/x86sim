@@ -24,17 +24,17 @@ const KEYWORDS: &str = "associatedtype class deinit enum extension fileprivate f
 const CJK_NUMERIC: &str =
     "㐅㒃㠪㭍一七万三两九二五亖京亿什仟仨伍佰俩倆億兆兩八六十千卄卅卌叁参參叄四壱壹幺廾廿弌弍弎弐拐拾捌柒洞漆玖百皕秭肆萬貮貳贰鈎钩阡陆陌陸零參拾兩零六陸什𠀁𠁤𠃢𠄡𠤪𠦃𠦌𠦜𠫪𠫽𠬙𢎐𢦘𣬛𦉭廾";
 
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     matches!(cat(c), G::NonspacingMark | G::SpacingMark | G::EnclosingMark)
 }
 
-fn is_number(c: char) -> bool {
+pub(crate) fn is_number(c: char) -> bool {
     matches!(cat(c), G::DecimalNumber | G::LetterNumber | G::OtherNumber) || CJK_NUMERIC.contains(c)
 }
 
 /// Character.isLetter || isNumber of a character's first code point (Alphabetic includes the circled and squared
 /// letter symbols)
-fn letter_or_number(c: char) -> bool {
+pub(crate) fn letter_or_number(c: char) -> bool {
     let n = c as u32;
     matches!(cat(c), G::UppercaseLetter | G::LowercaseLetter | G::TitlecaseLetter | G::ModifierLetter | G::OtherLetter)
         || is_number(c)

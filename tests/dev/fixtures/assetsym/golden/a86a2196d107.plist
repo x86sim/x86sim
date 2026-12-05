@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>colors</key>
+	<array/>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Car.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameCar2</string>
+			<key>relativePath</key>
+			<string>./car2.imageset</string>
+			<key>swiftSymbol</key>
+			<string>car2</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Car.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameCar3</string>
+			<key>relativePath</key>
+			<string>./car3.imageset</string>
+			<key>swiftSymbol</key>
+			<string>car3</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Car.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameDark</string>
+			<key>relativePath</key>
+			<string>./dark.imageset</string>
+			<key>swiftSymbol</key>
+			<string>dark</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Car.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameGamut</string>
+			<key>relativePath</key>
+			<string>./gamut.imageset</string>
+			<key>swiftSymbol</key>
+			<string>gamut</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Car.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameIphone2</string>
+			<key>relativePath</key>
+			<string>./iphone2.imageset</string>
+			<key>swiftSymbol</key>
+			<string>iphone2</string>
+		</dict>
+	</array>
+	<key>symbols</key>
+	<array/>
+</dict>
+</plist>
