@@ -1,0 +1,6 @@
+$OUT/Half.mlmodelc/coremldata.bin
+$OUT/Half.mlmodelc/model.espresso.weights
+$OUT/Half.mlmodelc/model.espresso.shape
+$OUT/Half.mlmodelc/model.espresso.net
+$OUT/Half.mlmodelc/model/coremldata.bin
+$OUT/Half.mlmodelc/neural_network_optionals/coremldata.bin

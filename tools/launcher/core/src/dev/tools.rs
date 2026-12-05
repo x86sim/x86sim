@@ -1,5 +1,5 @@
 //! `x86sim tool NAME ARGS`: the programs other programs run by name (Swift Build, sweetpad, xtool, CocoaPods,
-//! Carthage and users' CI run xcodebuild, xcrun, ibtool, momc, xcstringstool and the PATH shims). Setup writes a
+//! Carthage and users' CI run xcodebuild, xcrun, ibtool, momc, coremlc, xcstringstool and the PATH shims). Setup writes a
 //! wrapper for each where they are looked for (`exec "<x86sim>" tool NAME "$@"`, the one exception to "no links"):
 //! on x86Sim's bin dir, in the Darwin SDK bundle, in a shim dir a caller puts on PATH.
 //!
@@ -95,6 +95,9 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "momc", places: &[Place::SdkPlatforms], run: super::momc::run },
     Tool { name: "metal", places: &[Place::SdkDeveloper, Place::SdkPlatforms], run: super::shims::metal },
     Tool { name: "metallib", places: &[Place::SdkDeveloper, Place::SdkPlatforms], run: super::shims::metallib },
+    Tool { name: "coremlc", places: &[Place::SdkPlatforms], run: super::coremlc::run },
+    // /usr/bin/what for swbuild (bound there by swbuild-events: Swift Build reads coremlc's version with it)
+    Tool { name: "what", places: &[Place::Shims("what")], run: super::what::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
 ];
 

@@ -1,0 +1,54 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "shortDescription" : "Specification version 6",
+    "outputSchema" : [
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "y",
+        "shortDescription" : "An output"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 6,
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "12.0",
+      "tvOS" : "15.0",
+      "visionOS" : "1.0",
+      "watchOS" : "8.0",
+      "iOS" : "15.0",
+      "macCatalyst" : "15.0"
+    },
+    "customModels" : [
+      {
+        "className" : "SmallModel",
+        "description" : ""
+      }
+    ],
+    "modelType" : {
+      "name" : "MLModelType_customModel"
+    },
+    "inputSchema" : [
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "x",
+        "shortDescription" : "An input"
+      }
+    ],
+    "userDefinedMetadata" : {
+
+    },
+    "generatedClassName" : "Spec6",
+    "method" : "predict"
+  }
+]

@@ -105,6 +105,17 @@ Notes per toolchain:
   tvOS; a file it refuses goes to sweetpad's ibtool), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
+- **Core ML models** (`.mlmodel`, `.mlpackage`): `x86sim tool coremlc` (core `dev/coremlc/`). `compile` runs Core ML's
+  own model compiler, the one in the iOS simulator runtime's CoreML.framework (the same code Xcode's coremlc links), as
+  a small arm64 program (`host/coremlc`, built on Linux) under the translator in a private Darling prefix, without
+  booting a device (about 2 s a model); so the `.mlmodelc` is Core ML's own: every file byte for byte what Xcode
+  27.2's coremlc writes (coremldata.bin varies between runs on a Mac too: ours is one of Apple's layouts).
+  `metadata.json` (read by Xcode's model viewer, not by Core ML) has Apple's values and formatting but its own key
+  order. `generate` writes the Swift or Objective-C model classes from the model's description, text for text as
+  Xcode's (`tests/dev/fixtures/coremlc`: Apple's output for every feature type as goldens). Swift Build reads
+  coremlc's version with `/usr/bin/what`, which Linux lacks: for a project with Core ML models the build runs in a
+  bubblewrap namespace whose `/usr/bin` has x86Sim's `what` (needs `bwrap` with unprivileged user namespaces; Darling
+  then runs rootless for the compile). Needs an installed iOS runtime. Not done: encrypted models (`--encrypt`).
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads

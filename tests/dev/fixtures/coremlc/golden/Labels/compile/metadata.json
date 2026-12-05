@@ -1,0 +1,63 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "shortDescription" : "Integer labels",
+    "outputSchema" : [
+      {
+        "isOptional" : "0",
+        "formattedType" : "Int64",
+        "type" : "Int64",
+        "name" : "label",
+        "shortDescription" : "Most likely"
+      },
+      {
+        "isOptional" : "0",
+        "keyType" : "Int64",
+        "formattedType" : "Dictionary (Int64 → Double)",
+        "type" : "Dictionary",
+        "name" : "probs",
+        "shortDescription" : "Probabilities"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 1,
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "10.13",
+      "tvOS" : "11.0",
+      "visionOS" : "1.0",
+      "watchOS" : "4.0",
+      "iOS" : "11.0",
+      "macCatalyst" : "11.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_glmClassifier"
+    },
+    "inputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Double",
+        "formattedType" : "MultiArray (Double 3)",
+        "shortDescription" : "Input",
+        "shape" : "[3]",
+        "name" : "x",
+        "type" : "MultiArray"
+      }
+    ],
+    "classLabels" : [
+      7,
+      3
+    ],
+    "generatedClassName" : "Labels",
+    "userDefinedMetadata" : {
+
+    },
+    "method" : "predict"
+  }
+]

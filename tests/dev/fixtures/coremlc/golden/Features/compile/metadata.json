@@ -1,0 +1,210 @@
+[
+  {
+    "shortDescription" : "Every feature type",
+    "metadataOutputVersion" : "3.0",
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Double",
+        "formattedType" : "MultiArray (Double 10)",
+        "shortDescription" : "An array",
+        "shape" : "[10]",
+        "name" : "out_array",
+        "type" : "MultiArray"
+      },
+      {
+        "height" : "32",
+        "colorspace" : "RGB",
+        "isOptional" : "0",
+        "width" : "32",
+        "isColor" : "1",
+        "formattedType" : "Image (Color 32 × 32)",
+        "hasSizeFlexibility" : "0",
+        "type" : "Image",
+        "shortDescription" : "An image",
+        "name" : "out_image"
+      },
+      {
+        "isOptional" : "0",
+        "keyType" : "String",
+        "formattedType" : "Dictionary (String → Double)",
+        "type" : "Dictionary",
+        "name" : "out_dict",
+        "shortDescription" : "A dictionary"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Int64",
+        "type" : "Int64",
+        "name" : "out_int",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "out_double",
+        "shortDescription" : "A double"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "String",
+        "type" : "String",
+        "name" : "out_string",
+        "shortDescription" : "A string"
+      },
+      {
+        "valueType" : "Int64",
+        "isOptional" : "0",
+        "formattedType" : "Sequence (Int64 0)",
+        "sizeRange" : "[0, 0]",
+        "shortDescription" : "A sequence",
+        "type" : "Sequence",
+        "name" : "out_seq"
+      }
+    ],
+    "version" : "1.2",
+    "modelParameters" : [
+
+    ],
+    "author" : "x86Sim",
+    "specificationVersion" : 4,
+    "license" : "MIT",
+    "stateSchema" : [
+
+    ],
+    "isUpdatable" : "0",
+    "availability" : {
+      "macOS" : "10.15",
+      "tvOS" : "13.0",
+      "visionOS" : "1.0",
+      "watchOS" : "6.0",
+      "iOS" : "13.0",
+      "macCatalyst" : "13.0"
+    },
+    "customModels" : [
+      {
+        "className" : "FeaturesModel",
+        "description" : "synthetic"
+      }
+    ],
+    "modelType" : {
+      "name" : "MLModelType_customModel"
+    },
+    "inputSchema" : [
+      {
+        "isOptional" : "0",
+        "formattedType" : "Int64",
+        "type" : "Int64",
+        "name" : "count",
+        "shortDescription" : "A count"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "scale",
+        "shortDescription" : "A scale"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "String",
+        "type" : "String",
+        "name" : "text",
+        "shortDescription" : ""
+      },
+      {
+        "formattedType" : "Image (Grayscale 64 × 32)",
+        "hasSizeFlexibility" : "1",
+        "shortDescription" : "A gray image",
+        "enumeratedSizes" : "[[64, 32], [128, 64]]",
+        "width" : "64",
+        "type" : "Image",
+        "isColor" : "0",
+        "height" : "32",
+        "sizeFlexibility" : "64 × 32 | 128 × 64",
+        "colorspace" : "Grayscale",
+        "name" : "gray",
+        "isOptional" : "0"
+      },
+      {
+        "formattedType" : "Image (Color 100 × 100)",
+        "hasSizeFlexibility" : "1",
+        "shortDescription" : "A photo",
+        "sizeRange" : "[[50, 200], [50, -1]]",
+        "width" : "100",
+        "type" : "Image",
+        "isColor" : "1",
+        "height" : "100",
+        "sizeFlexibility" : "50...200 × 50...",
+        "colorspace" : "BGR",
+        "name" : "photo",
+        "isOptional" : "0"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 3 × 8)",
+        "shortDescription" : "A tensor",
+        "shape" : "[1, 3, 8]",
+        "name" : "tensor",
+        "type" : "MultiArray"
+      },
+      {
+        "dataType" : "Double",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "1...4 × 4...",
+        "shapeRange" : "[[1, 4], [4, -1]]",
+        "formattedType" : "MultiArray (Double 2 × 4)",
+        "type" : "MultiArray",
+        "shape" : "[2, 4]",
+        "name" : "flex",
+        "shortDescription" : ""
+      },
+      {
+        "shortDescription" : "Integers",
+        "dataType" : "Int32",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "5 | 10",
+        "formattedType" : "MultiArray (Int32 5)",
+        "type" : "MultiArray",
+        "shape" : "[5]",
+        "name" : "ints",
+        "enumeratedShapes" : "[[5], [10]]"
+      },
+      {
+        "isOptional" : "0",
+        "keyType" : "Int64",
+        "formattedType" : "Dictionary (Int64 → Double)",
+        "type" : "Dictionary",
+        "name" : "map",
+        "shortDescription" : "A map"
+      },
+      {
+        "valueType" : "String",
+        "isOptional" : "0",
+        "formattedType" : "Sequence (String 1...8)",
+        "sizeRange" : "[1, 8]",
+        "shortDescription" : "Words",
+        "type" : "Sequence",
+        "name" : "words"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "my-input 2",
+        "shortDescription" : "Odd name"
+      }
+    ],
+    "userDefinedMetadata" : {
+      "origin" : "synthetic"
+    },
+    "generatedClassName" : "Features",
+    "method" : "predict"
+  }
+]

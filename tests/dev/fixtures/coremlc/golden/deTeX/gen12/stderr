@@ -1,0 +1,1 @@
+coremlc: warning: generate command This model is not supported on specified deployment target of ios 12.0. It requires 13.0 or greater

@@ -1,0 +1,138 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "outputSchema" : [
+      {
+        "valueType" : "String",
+        "isOptional" : "0",
+        "formattedType" : "Sequence (String 0)",
+        "sizeRange" : "[0, 0]",
+        "shortDescription" : "Tokens",
+        "type" : "Sequence",
+        "name" : "tokens"
+      },
+      {
+        "height" : "8",
+        "colorspace" : "Grayscale",
+        "isOptional" : "0",
+        "width" : "16",
+        "isColor" : "0",
+        "formattedType" : "Image (Grayscale 16 × 8)",
+        "hasSizeFlexibility" : "0",
+        "type" : "Image",
+        "shortDescription" : "A mask",
+        "name" : "mask"
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Int64",
+        "type" : "Int64",
+        "name" : "featureNames",
+        "shortDescription" : "Clash"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 7,
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "13.0",
+      "tvOS" : "16.0",
+      "visionOS" : "1.0",
+      "watchOS" : "9.0",
+      "iOS" : "16.0",
+      "macCatalyst" : "16.0"
+    },
+    "customModels" : [
+      {
+        "className" : "NamesModel",
+        "description" : ""
+      }
+    ],
+    "modelType" : {
+      "name" : "MLModelType_customModel"
+    },
+    "inputSchema" : [
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "class",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "default",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "self",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "Type",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "1st",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "a.b",
+        "shortDescription" : ""
+      },
+      {
+        "isOptional" : "0",
+        "formattedType" : "Double",
+        "type" : "Double",
+        "name" : "inputValue",
+        "shortDescription" : ""
+      },
+      {
+        "height" : "8",
+        "colorspace" : "Grayscale16Half",
+        "isOptional" : "0",
+        "width" : "16",
+        "isColor" : "0",
+        "formattedType" : "Image (Grayscale16Half 16 × 8)",
+        "hasSizeFlexibility" : "0",
+        "type" : "Image",
+        "shortDescription" : "Depth",
+        "name" : "depth"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Int32",
+        "formattedType" : "MultiArray (Int32 1 × 2 × 3 × 4)",
+        "shortDescription" : "",
+        "shape" : "[1, 2, 3, 4]",
+        "name" : "four",
+        "type" : "MultiArray"
+      }
+    ],
+    "userDefinedMetadata" : {
+
+    },
+    "generatedClassName" : "_2nd_model_v1",
+    "method" : "predict"
+  }
+]
