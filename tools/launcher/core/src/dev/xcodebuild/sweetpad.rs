@@ -164,6 +164,17 @@ fn host_foundation() -> Result<Option<PathBuf>> {
     Ok(Some(dir))
 }
 
+/// Clang.xcspec's typed allocator settings (YES / NO: -f[no-]typed-memory-operations, -f[no-]typed-cxx-new-delete)
+/// are Apple clang's alone: the open-source clang rejects those flags, and without them allocates as with NO. Both
+/// are the compiler's default unless the command line sets them
+fn typed_allocator_default(out: &mut Vec<String>) {
+    for s in ["CLANG_ENABLE_C_TYPED_ALLOCATOR_SUPPORT", "CLANG_ENABLE_CPLUSPLUS_TYPED_ALLOCATOR_SUPPORT"] {
+        if !out.iter().any(|o| o.split(['=', '[']).next() == Some(s)) {
+            out.push(format!("{s}=compiler-default"));
+        }
+    }
+}
+
 /// The build settings and options the command line gives Swift Build
 pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     let a = &x.a;
@@ -179,6 +190,7 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     if a.sdk().ends_with("simulator") && !out.iter().any(|s| s.starts_with("ARCHS=") || s.starts_with("ARCHS[")) {
         out.push("ARCHS=arm64".into());
     }
+    typed_allocator_default(&mut out);
     // code Swift Build compiles for this Linux host (macros, build tool plugins): on a Mac it is built for macOS, where
     // the swift-syntax modules load Foundation, and packages lean on its extension members (StatefulMacro's
     // `replacingOccurrences` with no `import Foundation`). The same here (host_foundation), for host targets only,
@@ -584,4 +596,14 @@ pub fn list_project(x: &Ctx) -> Result<i32> {
     }
     schemes.iter().for_each(|s| super::out(&format!("        {s}")));
     Ok(0)
+}
+
+#[cfg(test)]
+mod typed_allocator_tests {
+    #[test]
+    fn typed_allocator_is_the_compiler_default_unless_given() {
+        let mut out = vec!["CLANG_ENABLE_C_TYPED_ALLOCATOR_SUPPORT=YES".to_string()];
+        super::typed_allocator_default(&mut out);
+        assert_eq!(out, ["CLANG_ENABLE_C_TYPED_ALLOCATOR_SUPPORT=YES", "CLANG_ENABLE_CPLUSPLUS_TYPED_ALLOCATOR_SUPPORT=compiler-default"]);
+    }
 }

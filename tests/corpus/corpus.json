@@ -1133,6 +1133,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
@@ -1194,6 +1197,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
@@ -1255,6 +1261,9 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
+   ],
+   "prep": [
+    "run:cp podcasts/Credentials/ApiCredentials.tpl podcasts/Credentials/LocalApiCredentials.swift && sed -i 's/%{.*}//' podcasts/Credentials/LocalApiCredentials.swift"
    ]
   },
   {
@@ -1379,7 +1388,11 @@
    "extensions": [
     "com.apple.usernotifications.content-extension",
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "prep": [
+    "run:ln -sfn xDrip xdrip"
+   ],
+   "note": "its xcconfig names xdrip/xdripDebug.entitlements for the folder xDrip/ (works on a Mac's case-insensitive disk only)"
   },
   {
    "id": "provenance",
@@ -1470,9 +1483,6 @@
    "scheme": "Signal",
    "device": "iphone",
    "tier": 3,
-   "needs": [
-    "cocoapods"
-   ],
    "submodules": true,
    "frameworks": [
     "AVFoundation",
@@ -1598,7 +1608,9 @@
    ],
    "extensions": [
     "com.apple.share-services"
-   ]
+   ],
+   "secs": 45,
+   "note": "Flutter debug (JIT) build: its first frame comes after ~20 s under translation"
   },
   {
    "id": "kotlinconf",

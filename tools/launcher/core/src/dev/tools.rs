@@ -41,7 +41,7 @@ pub struct Tool {
 pub const TOOLS: &[Tool] = &[
     Tool { name: "pod", places: &[Place::Dir(super::setup::pods::bin_dir)], run: super::setup::pods::run },
     Tool { name: "xcbuild", places: &[], run: super::xcbuild::run },
-    Tool { name: "intentbuilderc", places: &[], run: super::intentbuilder::run },
+    Tool { name: "intentbuilderc", places: &[Place::Shims("apple-tool-lines")], run: super::intentbuilder::run },
     Tool { name: "plutil", places: &[Place::Shims("cocoapods")], run: super::shims::plutil },
     Tool { name: "ditto", places: &[Place::Shims("cocoapods")], run: super::shims::ditto },
     Tool { name: "command", places: &[Place::Shims("cocoapods")], run: super::shims::command },
@@ -93,6 +93,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "strip@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::strip_lines },
     Tool { name: "appintentsmetadataprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::metadata_main },
     Tool { name: "appintentsnltrainingprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::nltraining_main },
+    // Swift Build's ASSETCATALOG_EXEC (swbuild-events sets it): asset symbols as Xcode writes them, the rest sweetpad's
+    Tool { name: "actool", places: &[Place::Shims("apple-tool-lines")], run: super::actool::run },
     // embedAndSignAppleFrameworkForXcode of KMP's Xcode script phase (build/kmp.rs; run from Gradle)
     Tool { name: "kmp-xcode", places: &[Place::Shims("kmp")], run: super::build::kmp::xcode_main },
     // the Xcode-project kinds' tools (build/): Carthage and Tuist as the build runs them, NativeScript's CLI for iOS,

@@ -12,7 +12,7 @@ import Intents
 @objc public enum PostVisibility: Int {
     case `unknown` = 0
     case `public` = 1
-    case `default` = 2
+    case `default` = 0
 }
 
 @available(iOS 13.0, macOS 11.0, watchOS 6.0, *) @available(tvOS, unavailable)
