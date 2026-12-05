@@ -255,10 +255,18 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         let a = g.array("NSMutableArray", &subs);
         g.r(o, "UISubviews", a);
     }
-    // a table view's opaque white background is UIKit's cached table background color
+    // Interface Builder's default backgrounds: a table view's opaque white (and a plain one's system background) is
+    // UIKit's table background color, a collection or text view's opaque white the system background
     let bg = el.kids.iter().find(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
-    let table_white = kind == Kind::Table && bg.is_some_and(|c| c.get("white") == Some("1") && c.get("alpha") == Some("1") && !c.has("systemColor"));
-    match if table_white { Some(g.system_as(bg.unwrap(), "tableBackgroundColor")?) } else { g.color_key(el, "backgroundColor")? } {
+    let white = bg.is_some_and(|c| c.get("white") == Some("1") && c.get("alpha") == Some("1") && !c.has("systemColor"));
+    let system_bg = bg.is_some_and(|c| c.get("systemColor") == Some("systemBackgroundColor"));
+    let plain = el.get("style").is_none_or(|s| s == "plain");
+    let default = match kind {
+        Kind::Table if white || plain && system_bg => Some("tableBackgroundColor"),
+        Kind::Collection | Kind::TextView if white => Some("systemBackgroundColor"),
+        _ => None,
+    };
+    match if let Some(name) = default { Some(g.system_as(bg.unwrap(), name)?) } else { g.color_key(el, "backgroundColor")? } {
         Some(c) => g.r(o, "UIBackgroundColor", c),
         None if kind == Kind::ArScn => {
             let c = g.system("whiteColor")?;
@@ -278,13 +286,22 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
     let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
+    // Interface Builder's order: constraints and guides, then subviews (a table cell and its content view: subviews
+    // first)
+    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView");
+    let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
+    if subs_first {
+        children.extend(kids.iter().copied());
+    }
     children.extend(cons);
     children.extend(guides);
     children.extend(legacy_guides.iter().copied());
     if let (Some(c), Kind::Effect) = (content_obj, kind) {
         children.push(c);
     }
-    children.extend(subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)));
+    if !subs_first {
+        children.extend(kids);
+    }
     // an old-form cell's synthesized content view is no document object: its children stand in its place
     if old_cell {
         if let Some(c) = content_obj {
@@ -359,8 +376,8 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     if !g.no(el, "opaque") {
         g.flag(o, "UIOpaque", true);
     }
-    // an activity indicator's visibility follows its animation
-    if g.yes(el, "hidden") && kind != Kind::Activity {
+    // a hidden activity indicator stays hidden only if it hides when stopped
+    if g.yes(el, "hidden") && (kind != Kind::Activity || el.get("hidesWhenStopped") == Some("YES")) {
         g.flag(o, "UIHidden", true);
     }
     if g.yes(el, "multipleTouchEnabled") {
@@ -395,7 +412,8 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
             g.i(o, "UIContentMode", cm);
         }
     }
-    if g.yes(el, "clipsSubviews") {
+    // a text view that doesn't scroll doesn't keep its clipping
+    if g.yes(el, "clipsSubviews") && !(kind == Kind::TextView && el.get("scrollEnabled") == Some("NO")) {
         g.flag(o, "UIClipsToBounds", true);
     }
     if g.no(el, "clearsContextBeforeDrawing") {
@@ -709,6 +727,7 @@ fn control<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if let Some(v) = g.enum_attr(el, "contentVerticalAlignment", &V_ALIGN)? {
         if v != 0 {
             g.i(o, "UIContentVerticalAlignment", v);
+            g.i(o, "UIContentVerticalAlignment2", v);
         }
     }
     if g.no(el, "enabled") {
@@ -979,7 +998,8 @@ pub fn scroll_keys<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.no(el, "showsHorizontalScrollIndicator") {
         g.flag(o, "UIShowsHorizontalScrollIndicator", false);
     }
-    if g.no(el, "showsVerticalScrollIndicator") {
+    // a table view doesn't archive its vertical indicator
+    if g.no(el, "showsVerticalScrollIndicator") && el.tag != "tableView" {
         g.flag(o, "UIShowsVerticalScrollIndicator", false);
     }
     if !g.no(el, "bouncesZoom") {
@@ -994,8 +1014,14 @@ pub fn scroll_keys<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.no(el, "scrollEnabled") {
         g.flag(o, "UIScrollDisabled", true);
     }
+    if g.no(el, "bounces") {
+        g.flag(o, "UIBounceEnabled", false);
+    }
     if g.yes(el, "alwaysBounceVertical") {
         g.flag(o, "UIAlwaysBounceVertical", true);
+    }
+    if g.no(el, "canCancelContentTouches") {
+        g.flag(o, "UICanCancelContentTouches", false);
     }
     if g.no(el, "delaysContentTouches") {
         g.flag(o, "UIDelaysContentTouches", false);
@@ -1047,21 +1073,24 @@ fn slider<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
     let v = g.num(el, "value")?.unwrap_or(0.5);
     g.f32(o, "UIValue", v);
-    let v = g.num(el, "minValue")?.unwrap_or(0.0);
-    g.f32(o, "UIMinValue", v);
-    let v = g.num(el, "maxValue")?.unwrap_or(1.0);
-    g.f32(o, "UIMaxValue", v);
+    // bounds other than UISlider's 0...1
+    if let Some(v) = g.num(el, "minValue")?.filter(|v| *v != 0.0) {
+        g.f32(o, "UIMinValue", v);
+    }
+    if let Some(v) = g.num(el, "maxValue")?.filter(|v| *v != 1.0) {
+        g.f32(o, "UIMaxValue", v);
+    }
+    for (a, k) in [("minimumValueImage", "UIMinimumValueImage"), ("maximumValueImage", "UIMaximumValueImage")] {
+        if let Some(im) = g.image_attr(el, a) {
+            g.r(o, k, im);
+        }
+    }
     g.i(o, "UIBehavioralStyle", 0);
     Ok(())
 }
 
 fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
-    if let Some(v) = g.enum_attr(el, "contentVerticalAlignment", &V_ALIGN)? {
-        if v != 0 {
-            g.i(o, "UIContentVerticalAlignment2", v);
-        }
-    }
     g.flag(o, "UIPointerInteractionEnabled", true);
     // segments are Interface Builder's 32 pt tall whatever the control's frame
     let h = 32.0;
@@ -1220,6 +1249,11 @@ pub fn text_traits<'a>(g: &mut G<'a>, t: &'a El, o: usize) -> R<()> {
     }
     if let Some(v) = e(g, "spellCheckingType", &[("default", 0), ("no", 1), ("yes", 2)])? {
         g.i(o, "UISpellCheckingType", v);
+    }
+    for (a, k) in [("smartInsertDeleteType", "UITextSmartInsertDeleteType"), ("smartQuotesType", "UITextSmartQuotesType"), ("smartDashesType", "UITextSmartDashesType")] {
+        if let Some(v) = e(g, a, &[("default", 0), ("no", 1), ("yes", 2)])? {
+            g.i(o, k, v);
+        }
     }
     if let Some(v) = e(g, "keyboardType", &[("default", 0), ("alphabet", 1), ("numbersAndPunctuation", 2), ("URL", 3), ("numberPad", 4), ("phonePad", 5), ("namePhonePad", 6), ("emailAddress", 7), ("decimalPad", 8), ("twitter", 9), ("webSearch", 10), ("asciiCapableNumberPad", 11)])? {
         g.i(o, "UIKeyboardType", v);
@@ -1464,6 +1498,15 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.no(el, "allowsSelection") {
         g.flag(o, "UIAllowsSelection", false);
     }
+    if g.yes(el, "allowsMultipleSelection") {
+        g.flag(o, "UIAllowsMultipleSelection", true);
+    }
+    if g.yes(el, "allowsSelectionDuringEditing") {
+        g.flag(o, "UIAllowsSelectionDuringEditing", true);
+    }
+    if g.yes(el, "allowsMultipleSelectionDuringEditing") {
+        g.flag(o, "UIAllowsMultipleSelectionDuringEditing", true);
+    }
     g.flag(o, "UIInsetsContentViewsToSafeArea", true);
     if let Some(c) = g.color_key(el, "separatorColor")? {
         g.r(o, "UISeparatorColor", c);
@@ -1555,6 +1598,8 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
         g.geom(o, "UISeparatorInset", &v);
     }
     g.a(el, "rowHeight");
+    // not archived
+    g.a(el, "shouldIndentWhileEditing");
     if let Some(r) = g.a(el, "reuseIdentifier") {
         g.s(o, "UIReuseIdentifier", r);
     }
@@ -1627,18 +1672,21 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             prototypes(g, o, &cells, "UICollectionViewCellNibDict", "UICollectionViewCellPrototypeNibExternalObjects")?;
         }
     }
-    g.a(el, "dataMode");
-    g.nil(o, "UIDelegate");
+    if g.a(el, "dataMode") == Some("prototypes") {
+        g.nil(o, "UIDelegate");
+    }
     let layout = match el.kids.iter().find(|k| k.get("key") == Some("collectionViewLayout")) {
         Some(l) if l.tag == "collectionViewFlowLayout" => {
             g.take(l);
             g.a(l, "key");
-            let f = g.obj("UICollectionViewFlowLayout");
-            let n = |g: &G<'a>, k: &str, d: f64| g.num(l, k).map(|v| v.unwrap_or(d));
-            let v = n(g, "minimumInteritemSpacing", 10.0)?;
-            g.f32(f, "UIInteritemSpacing", v);
-            let v = n(g, "minimumLineSpacing", 10.0)?;
-            g.f32(f, "UILineSpacing", v);
+            let swap = g.class_of(l, "UICollectionViewFlowLayout");
+            let f = g.obj(if swap.is_some() { "UIClassSwapper" } else { "UICollectionViewFlowLayout" });
+            // spacings other than the default 10
+            for (a, k) in [("minimumInteritemSpacing", "UIInteritemSpacing"), ("minimumLineSpacing", "UILineSpacing")] {
+                if let Some(v) = g.num(l, a)?.filter(|v| *v != 10.0) {
+                    g.f32(f, k, v);
+                }
+            }
             if let Some(sz) = g.keyed(l, "size", "itemSize") {
                 let (w, h) = (g.num(sz, "width")?.unwrap_or(50.0), g.num(sz, "height")?.unwrap_or(50.0));
                 g.geom(f, "UIItemSize", &[w, h]);
@@ -1658,9 +1706,15 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
                 }
                 None => [0.0; 4],
             };
-            g.geom(f, "UISectionInset", &ins);
+            if ins != [0.0; 4] {
+                g.geom(f, "UISectionInset", &ins);
+            }
             if g.a(l, "scrollDirection") == Some("horizontal") {
                 g.i(f, "UIScrollDirection", 1);
+            }
+            if let Some(c) = swap {
+                g.s(f, "UIClassName", &c);
+                g.s(f, "UIOriginalClassName", "UICollectionViewFlowLayout");
             }
             if let Some(id) = l.get("id") {
                 g.ids.insert(id.into(), f);
@@ -1926,7 +1980,11 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     g.flag(o, "UIOpaque", true);
     g.flag(o, "UIAutoresizeSubviews", true);
     if pinned(cell) {
-        g.i(o, "UIAutoresizingMask", 36);
+        // the document's mask (none when it is empty)
+        let mask = g.keyed(cv, "autoresizingMask", "autoresizingMask").map_or(36, |m| RESIZE.iter().filter(|(k, _)| g.yes(m, k)).fold(0, |v, (_, bit)| v | bit));
+        if mask != 0 {
+            g.i(o, "UIAutoresizingMask", mask);
+        }
         g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
     }
     // the cell's own constraints and guides belong to the content view, which stands in for the cell in them
@@ -1991,7 +2049,11 @@ fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     let color = g.color_key(el, "textColor")?;
     let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
     // the text as an attributed string with the view's font, color and alignment
-    if let Some(t) = g.a(el, "text") {
+    let text = match g.keyed(el, "string", "text") {
+        Some(t) => Some(t.text.as_deref().unwrap_or("")),
+        None => g.a(el, "text"),
+    };
+    if let Some(t) = text {
         let s = g.text(t, &format!("{}.text", el.get("id").unwrap_or("")));
         g.r(o, "UIText", s);
         let at = g.obj("NSAttributedString");

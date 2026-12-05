@@ -1,6 +1,6 @@
 //! Auto Layout: constraints, layout guides, and size-class variations
 use super::{gen_refuse, Val, G, NO, R, YES};
-use crate::dev::ib::xib::{attr_num, margin_base, num, ATTRIBUTES};
+use crate::dev::ib::xib::{layout_attr, num, ATTRIBUTES};
 use crate::dev::xmltree::El;
 
 const RELATIONS: [(&str, i64); 3] = [("lessThanOrEqual", -1), ("equal", 0), ("greaterThanOrEqual", 1)];
@@ -130,14 +130,19 @@ fn margins_guide(g: &mut G, owner: usize) -> usize {
     gd
 }
 
+/// A scroll view's content or frame guide; the content guide's origin is pinned to the scroll view's by two system
+/// constraints (minX, minY)
 fn scroll_guide(g: &mut G, owner: usize, key: &str) -> usize {
+    let content = key == "contentLayoutGuide";
+    let ident = if content { "UIScrollView-contentLayoutGuide" } else { "UIScrollView-frameLayoutGuide" };
     let gd = g.obj("_UIScrollViewLayoutGuide");
     g.r(gd, "UILayoutGuideOwningView", owner);
-    g.s(gd, "UILayoutGuideIdentifier", if key == "contentLayoutGuide" { "UIScrollView-contentLayoutGuide" } else { "UIScrollView-frameLayoutGuide" });
-    g.set(gd, "UILayoutGuideOwningViewIsLocked", NO);
-    g.set(gd, "UILayoutGuideShouldBeArchived", YES);
-    g.set(gd, "UILayoutGuideAllowsNegativeDimensions", YES);
-    let a = g.array("NSArray", &[]);
+    g.s(gd, "UILayoutGuideIdentifier", ident);
+    g.set(gd, "UILayoutGuideOwningViewIsLocked", YES);
+    g.set(gd, "UILayoutGuideShouldBeArchived", NO);
+    g.set(gd, "UILayoutGuideAllowsNegativeDimensions", NO);
+    let cs: Vec<usize> = if content { [(1, "minX"), (3, "minY")].iter().map(|&(a, n)| system_constraint(g, gd, owner, a, &format!("{ident}-{n}"))).collect() } else { vec![] };
+    let a = g.array("NSArray", &cs);
     g.r(gd, "UILayoutGuideSystemConstraints", a);
     gd
 }
@@ -157,8 +162,9 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     let Some(fa) = g.a(el, "firstAttribute") else { gen_refuse!("{}: <constraint> without firstAttribute", g.path) };
     let first = g.a(el, "firstItem").map(String::from);
     g.pending.push((c, first, owner, true));
-    g.i(c, "NSFirstAttributeV2", attr_num(fa));
-    g.i(c, "NSFirstAttribute", num(ATTRIBUTES, margin_base(fa)).unwrap_or(0));
+    let Some((v2, v1)) = layout_attr(fa) else { gen_refuse!("{}: <constraint> attribute {fa}", g.path) };
+    g.i(c, "NSFirstAttributeV2", v2);
+    g.i(c, "NSFirstAttribute", v1);
     if let Some(r) = g.enum_attr(el, "relation", &RELATIONS)? {
         if r != 0 {
             g.i(c, "NSRelation", r);
@@ -177,23 +183,27 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     if let Some(second) = g.a(el, "secondItem") {
         g.pending.push((c, Some(second.to_string()), owner, false));
         let Some(sa) = sa else { gen_refuse!("{}: <constraint> secondItem without secondAttribute", g.path) };
-        g.i(c, "NSSecondAttributeV2", attr_num(sa));
-        g.i(c, "NSSecondAttribute", num(ATTRIBUTES, margin_base(sa)).unwrap_or(0));
+        let Some((v2, v1)) = layout_attr(sa) else { gen_refuse!("{}: <constraint> attribute {sa}", g.path) };
+        g.i(c, "NSSecondAttributeV2", v2);
+        g.i(c, "NSSecondAttribute", v1);
     } else if sa.is_some() {
         // a second attribute with the owner as its item
         g.pending.push((c, None, owner, false));
         let sa = sa.unwrap();
-        g.i(c, "NSSecondAttributeV2", attr_num(sa));
-        g.i(c, "NSSecondAttribute", num(ATTRIBUTES, margin_base(sa)).unwrap_or(0));
+        let Some((v2, v1)) = layout_attr(sa) else { gen_refuse!("{}: <constraint> attribute {sa}", g.path) };
+        g.i(c, "NSSecondAttributeV2", v2);
+        g.i(c, "NSSecondAttribute", v1);
     }
-    // the margin's size at design time: a table cell's content view has 16 pt margins, other views 8
+    // the margin's size at design time: the content view of a cell in a table view has 16 pt margins, other views
+    // (a xib's top-level cell's too) 8
+    let top_cells: Vec<&str> = g.doc.find("objects").map_or(vec![], |o| o.kids.iter().filter_map(|k| k.get("id")).collect());
     let margin_of = |id: Option<&str>| {
         let item = id.and_then(|i| g.els.get(i).copied());
         let item = match id {
             None | Some("") => g.els.get(owner_id(g, owner)).copied(),
             _ => item,
         };
-        if item.is_some_and(|e| e.tag == "tableViewCellContentView") {
+        if item.is_some_and(|e| e.tag == "tableViewCellContentView" && !e.get("tableViewCell").is_some_and(|c| top_cells.contains(&c))) {
             16.0
         } else {
             8.0
@@ -201,8 +211,8 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     };
     let (m1, m2) = (margin_of(el.get("firstItem")), margin_of(el.get("secondItem")));
     let off = |a: Option<&str>, m: f64| match a {
-        Some("leadingMargin" | "topMargin") => m,
-        Some("bottomMargin" | "trailingMargin") => -m,
+        Some("leadingMargin" | "leftMargin" | "topMargin") => m,
+        Some("bottomMargin" | "trailingMargin" | "rightMargin") => -m,
         _ => 0.0,
     };
     let (fo, so) = (off(Some(fa), m1), off(sa, m2));
@@ -214,7 +224,7 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     } else if let Some(k) = g.num(el, "constant")? {
         g.f64(c, "NSConstantV2", k);
         g.f64(c, "NSConstant", if margin { k + legacy } else { k });
-    } else if margin {
+    } else if margin && legacy != 0.0 {
         g.f64(c, "NSConstant", legacy);
     }
     g.set(c, "NSShouldBeArchived", if g.yes(el, "placeholder") { NO } else { YES });

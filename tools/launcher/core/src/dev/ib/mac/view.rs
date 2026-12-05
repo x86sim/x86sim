@@ -538,11 +538,13 @@ impl<'a> M<'a> {
         let first = self.item(el.get("firstItem"), owner, guides, kinds, lates.as_deref_mut())?;
         self.r(o, "NSFirstItem", first);
         let Some(fa) = el.get("firstAttribute") else { fail!("<constraint> missing firstAttribute") };
-        let attrs = |m: &mut Self, a: &str, v2: &str, v1: &str| {
-            m.i8(o, v2, super::super::xib::attr_num(a));
-            m.i8(o, v1, super::super::xib::num(super::super::xib::ATTRIBUTES, super::super::xib::margin_base(a)).unwrap_or(0));
+        let attrs = |m: &mut Self, a: &str, v2: &str, v1: &str| -> R<()> {
+            let Some((a2, a1)) = super::super::xib::layout_attr(a) else { fail!("<constraint> attribute {a}") };
+            m.i8(o, v2, a2);
+            m.i8(o, v1, a1);
+            Ok(())
         };
-        attrs(self, fa, "NSFirstAttributeV2", "NSFirstAttribute");
+        attrs(self, fa, "NSFirstAttributeV2", "NSFirstAttribute")?;
         if let Some(mul) = el.get("multiplier") {
             let v = num(Some(mul))?;
             if v != 1.0 {
@@ -560,7 +562,7 @@ impl<'a> M<'a> {
             let s = self.item(Some(second), owner, guides, kinds, lates)?;
             self.r(o, "NSSecondItem", s);
             let Some(sa) = el.get("secondAttribute") else { fail!("<constraint> secondItem without secondAttribute") };
-            attrs(self, sa, "NSSecondAttributeV2", "NSSecondAttribute");
+            attrs(self, sa, "NSSecondAttributeV2", "NSSecondAttribute")?;
         }
         if el.get("symbolic") == Some("YES") {
             self.s(o, "NSSymbolicConstant", "NSSpace");

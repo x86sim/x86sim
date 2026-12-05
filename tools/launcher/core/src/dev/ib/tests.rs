@@ -219,7 +219,7 @@ fn gen_probes() {
     std::fs::create_dir_all(tmp.join("Base.lproj")).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
     let mut pairs: Vec<(String, Vec<u8>, Vec<u8>)> = vec![];
-    for x in ["Controls", "Cell"] {
+    for x in ["Controls", "Cell", "Lists"] {
         let ours = compile_xib(&c, src.join(format!("{x}.xib")).to_str().unwrap()).unwrap_or_else(|e| panic!("{x}: {e:?}"));
         pairs.push((x.into(), ours, std::fs::read(golden.join(format!("{x}.nib"))).unwrap()));
     }
@@ -230,6 +230,16 @@ fn gen_probes() {
     for (k, v) in &want {
         if k.ends_with(".nib") {
             pairs.push((k.clone(), got[k].clone(), v.clone()));
+        }
+    }
+    // Pocket Casts' shapes: a tab bar controller, a plain table with prototype cells, a storyboard's float32 color
+    let tabs = compile_storyboard(&c, src.join("Tabs.storyboard").to_str().unwrap(), tmp.to_str().unwrap()).unwrap();
+    let want = tree(&golden.join("Tabs.storyboardc"));
+    let got = tree(Path::new(&tabs));
+    assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>());
+    for (k, v) in &want {
+        if k.ends_with(".nib") {
+            pairs.push((format!("Tabs/{k}"), got[k].clone(), v.clone()));
         }
     }
     let known = ["NSSet ", "NSOrderedSet ", "UITraitCollection ", "_NSLayoutConstraintConstant ", "UIColor "];

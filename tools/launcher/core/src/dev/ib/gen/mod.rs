@@ -138,6 +138,8 @@ pub struct G<'a> {
     pub alias: HashMap<String, usize>,
     /// a storyboard controller's external-objects dictionaries to finish once its segue templates exist
     pub pending_ext: Vec<(usize, Vec<(String, storyboard::Up)>, &'a El)>,
+    /// the empty external objects table the nib's controllers share
+    pub empty_ext: Option<usize>,
     /// prototype cells' external-object dictionaries: (dictionary, [(placeholder name, destination id)])
     pub proto_ext: Vec<(usize, Vec<(String, String)>)>,
     /// the scene root view's legacy top / bottom layout guides (element, guide object once made)
@@ -184,6 +186,7 @@ impl<'a> G<'a> {
             fnumbers: HashMap::new(),
             pending: vec![],
             pending_ext: vec![],
+            empty_ext: None,
             legacy: vec![],
             proto_ext: vec![],
             old_cells: vec![],

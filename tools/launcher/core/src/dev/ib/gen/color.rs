@@ -288,8 +288,11 @@ impl<'a> G<'a> {
             self.colors.insert(key, c);
             return Ok(c);
         }
+        // components are rounded to ten digits, except that a xib keeps one a float32 holds exactly (no -Double)
+        let xib = !self.doc.get("type").is_some_and(|t| t.contains("Storyboard"));
+        let t = |v: f64| if xib && f32_of(v) == v { v } else { t10(v) };
         let spec = match self.components(el)? {
-            C::Rgba(r, g, b, a) => C::Rgba(t10(r), t10(g), t10(b), t10(a)),
+            C::Rgba(r, g, b, a) => C::Rgba(t(r), t(g), t(b), t(a)),
             o => o,
         };
         let key = format!("{spec:?}");

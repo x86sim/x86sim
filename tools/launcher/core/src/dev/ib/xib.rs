@@ -54,8 +54,18 @@ const BUTTON_STATES: [(&str, i64); 2] = [("normal", 0), ("highlighted", 1)];
 pub const CONTENT_MODES: [(&str, i64); 8] = [("scaleToFill", 0), ("center", 4), ("left", 7), ("scaleAspectFit", 1), ("redraw", 3), ("top", 5), ("bottom", 6), ("right", 8)];
 /// NSLayoutAttribute as Apple encodes it (standard order shifted by one)
 pub const ATTRIBUTES: &str = "left=1,right=2,top=3,bottom=4,leading=5,trailing=6,width=7,height=8,centerX=9,centerY=10,baseline=11,firstBaseline=12,lastBaseline=11";
-const MARGIN_V2: [(&str, i64); 4] = [("topMargin", 15), ("bottomMargin", 16), ("leadingMargin", 17), ("trailingMargin", 18)];
-const MARGIN_BASE: [(&str, &str); 4] = [("topMargin", "top"), ("bottomMargin", "bottom"), ("leadingMargin", "leading"), ("trailingMargin", "trailing")];
+/// margin attributes: NSLayoutAttribute (the V2 key) and the attribute without margins the legacy key keeps; iOS
+/// documents' left and right margins are archived as the leading and trailing ones
+const MARGIN_ATTRIBUTES: [(&str, i64, &str); 8] = [
+    ("leftMargin", 17, "leading"),
+    ("rightMargin", 18, "trailing"),
+    ("topMargin", 15, "top"),
+    ("bottomMargin", 16, "bottom"),
+    ("leadingMargin", 17, "leading"),
+    ("trailingMargin", 18, "trailing"),
+    ("centerXWithinMargins", 19, "centerX"),
+    ("centerYWithinMargins", 20, "centerY"),
+];
 const TEXT_ALIGNMENTS: [(&str, i64); 4] = [("natural", 4), ("left", 0), ("center", 1), ("right", 2)];
 const SYMBOL_SCALES: [(&str, i64); 2] = [("small", 1), ("medium", 2)];
 
@@ -72,12 +82,21 @@ pub fn get<T: Copy>(t: &[(&str, T)], k: &str) -> Option<T> {
     t.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
 }
 
-pub fn attr_num(a: &str) -> i64 {
-    num(ATTRIBUTES, a).or(get(&MARGIN_V2, a)).unwrap_or(0)
+/// A constraint attribute as (NS…AttributeV2, NS…Attribute); None for one IB doesn't write
+pub fn layout_attr(a: &str) -> Option<(i64, i64)> {
+    match MARGIN_ATTRIBUTES.iter().find(|m| m.0 == a) {
+        Some(&(_, v2, base)) => Some((v2, num(ATTRIBUTES, base)?)),
+        None => num(ATTRIBUTES, a).map(|n| (n, n)),
+    }
 }
 
+pub fn is_margin(a: &str) -> bool {
+    MARGIN_ATTRIBUTES.iter().any(|m| m.0 == a)
+}
+
+/// a margin attribute's attribute without margins
 pub fn margin_base(a: &str) -> &str {
-    get(&MARGIN_BASE, a).unwrap_or(a)
+    MARGIN_ATTRIBUTES.iter().find(|m| m.0 == a).map_or(a, |m| m.2)
 }
 
 pub fn attr<'e>(el: &'e El, name: &str, where_: &str) -> R<&'e str> {
@@ -1046,8 +1065,9 @@ fn build_constraint(b: &mut B, el: &El, owner: usize, id_map: &Ids, where_: &str
     };
     b.add_ref(o, "NSFirstItem", first);
     let Some(fa) = el.get("firstAttribute") else { refuse!("<constraint> missing firstAttribute ({where_})") };
-    b.add_i8(o, "NSFirstAttributeV2", attr_num(fa));
-    b.add_i8(o, "NSFirstAttribute", num(ATTRIBUTES, margin_base(fa)).unwrap_or(0));
+    let Some((v2, v1)) = layout_attr(fa) else { refuse!("<constraint> attribute {fa} ({where_})") };
+    b.add_i8(o, "NSFirstAttributeV2", v2);
+    b.add_i8(o, "NSFirstAttribute", v1);
     if let Some(r) = relation(el) {
         b.add_i8(o, "NSRelation", r);
     }
@@ -1057,14 +1077,15 @@ fn build_constraint(b: &mut B, el: &El, owner: usize, id_map: &Ids, where_: &str
         let s = item(id_map, second)?;
         b.add_ref(o, "NSSecondItem", s);
         let Some(sa) = sa else { refuse!("<constraint> secondItem without secondAttribute ({where_})") };
-        b.add_i8(o, "NSSecondAttributeV2", attr_num(sa));
-        b.add_i8(o, "NSSecondAttribute", num(ATTRIBUTES, margin_base(sa)).unwrap_or(0));
+        let Some((v2, v1)) = layout_attr(sa) else { refuse!("<constraint> attribute {sa} ({where_})") };
+        b.add_i8(o, "NSSecondAttributeV2", v2);
+        b.add_i8(o, "NSSecondAttribute", v1);
     }
     // margin attributes carry a legacy NSConstant: the offset in the pre-margin space (default margins are 8 pt; a
     // margin on the second item resolves +8 for leading/top and -8 for trailing/bottom, on the first item the sign flips)
     let off = |a: Option<&str>| match a {
-        Some("leadingMargin" | "topMargin") => 8.0,
-        Some("bottomMargin" | "trailingMargin") => -8.0,
+        Some("leadingMargin" | "leftMargin" | "topMargin") => 8.0,
+        Some("bottomMargin" | "trailingMargin" | "rightMargin") => -8.0,
         _ => 0.0,
     };
     let (fo, so) = (off(Some(fa)), off(sa));
@@ -1256,8 +1277,9 @@ pub fn constraints_block(
         };
         end(b, c.get("firstItem"), "NSFirstItem")?;
         let Some(fa) = c.get("firstAttribute") else { refuse!("<constraint> missing firstAttribute ({where_})") };
-        b.add_i8(o, "NSFirstAttributeV2", attr_num(fa));
-        b.add_i8(o, "NSFirstAttribute", num(ATTRIBUTES, margin_base(fa)).unwrap_or(0));
+        let Some((v2, v1)) = layout_attr(fa) else { refuse!("<constraint> attribute {fa} ({where_})") };
+        b.add_i8(o, "NSFirstAttributeV2", v2);
+        b.add_i8(o, "NSFirstAttribute", v1);
         if let Some(r) = relation(c) {
             b.add(o, "NSRelation", if rel64 { Val::I64(r) } else { Val::I8(r) });
         }
@@ -1265,10 +1287,11 @@ pub fn constraints_block(
         if let Some(second) = c.get("secondItem") {
             end(b, Some(second), "NSSecondItem")?;
             let Some(sa) = c.get("secondAttribute") else { refuse!("<constraint> secondItem without secondAttribute ({where_})") };
-            b.add_i8(o, "NSSecondAttributeV2", attr_num(sa));
-            b.add_i8(o, "NSSecondAttribute", num(ATTRIBUTES, margin_base(sa)).unwrap_or(0));
+            let Some((v2, v1)) = layout_attr(sa) else { refuse!("<constraint> attribute {sa} ({where_})") };
+            b.add_i8(o, "NSSecondAttributeV2", v2);
+            b.add_i8(o, "NSSecondAttribute", v1);
         }
-        if [Some(fa), c.get("secondAttribute")].iter().any(|a| a.is_some_and(|a| get(&MARGIN_V2, a).is_some())) {
+        if [Some(fa), c.get("secondAttribute")].iter().any(|a| a.is_some_and(is_margin)) {
             refuse!("<constraint> margin attributes unverified in storyboard guide scenes ({where_})");
         }
         if c.get("symbolic") == Some("YES") {
@@ -1769,6 +1792,12 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
             }
             "tableViewCell" => {
                 let c = build_cell(&mut b, el, &w, Some(&res), &mut HashMap::new())?;
+                // a xib's top-level cell keeps a non-empty document mask (a storyboard's cells don't), after UIAutoresizeSubviews
+                let mask = autoresizing_mask(el, &w, 0)?;
+                if mask != 0 {
+                    let at = b.objs[c.obj].values.iter().position(|(k, _)| k == "UIAutoresizeSubviews").map_or(0, |i| i + 1);
+                    b.insert(c.obj, at, "UIAutoresizingMask", Val::I8(mask));
+                }
                 main = Some((c.obj, c.decode));
                 outlets = c.outlets;
                 events = c.events;
