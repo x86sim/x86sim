@@ -175,7 +175,7 @@ fn ssu_resources(env: &std::collections::HashMap<String, String>) -> Option<Path
     if let Some(s) = env_setting(env, "SSU_RESOURCES") {
         return Some(s.into());
     }
-    glob_dir(&super::home().join(".cache/xtool"), "darwin-", ".xtoolsdk.SiriSSUKitModel").into_iter().filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max().map(|x| x.1)
+    super::setup::sdk::ssu_resources()
 }
 
 /// Xcode's PRODUCT_MODULE_NAME for an executable name: a C99 identifier

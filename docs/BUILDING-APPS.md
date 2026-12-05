@@ -108,6 +108,14 @@ Notes per toolchain:
   tvOS; a file it refuses goes to sweetpad's ibtool), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
+- **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor` and
+  `appintentsnltrainingprocessor` (core `dev/ship/appintents.rs`, the ones `x86sim dev ship` uses) in place of
+  sweetpad's: Metadata.appintents, ExtractedAppShortcutsMetadata.stringsdata and the App Shortcuts training of every
+  locale the app has (root.ssu.yaml, `<locale>.lproj/nlu.appintents`) as Xcode 27.2 writes them. Apple's own outputs
+  vary in order between runs (Swift hash order); ours are one of those orders. Training needs Xcode's SiriSSUKitModel
+  resources: `x86sim dev setup sdk --xip` keeps them beside the SDK cache, `x86sim ctl xip siri-ssu Xcode.xip` adds
+  them to an SDK made before (or `SSU_RESOURCES`). A project whose App Intents the processor refuses builds again
+  without them (`LM_SKIP_METADATA_EXTRACTION=YES`).
 - **Core ML models** (`.mlmodel`, `.mlpackage`): `x86sim tool coremlc` (core `dev/coremlc/`). `compile` runs Core ML's
   own model compiler, the one in the iOS simulator runtime's CoreML.framework (the same code Xcode's coremlc links), as
   a small arm64 program (`host/coremlc`, built on Linux) under the translator in a private Darling prefix, without

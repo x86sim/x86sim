@@ -1,7 +1,7 @@
 //! The programs around the stand-in that others run by name or path: sweetpad's swbuild wrapper (swbuild-events) and
-//! provisioning adjuster (xcode-provisioning), the ld Swift Build's clang finds on PATH, Apple's tool lines around
-//! sweetpad's stand-ins (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor), xcode-select and
-//! fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
+//! provisioning adjuster (xcode-provisioning), the ld Swift Build's clang finds on PATH, Apple's tools first on Swift
+//! Build's PATH (codesign's lines around sweetpad's; x86Sim's own App Intents processors, appintentsmetadataprocessor
+//! and appintentsnltrainingprocessor, in place of sweetpad's), xcode-select and fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
 //! it hands to sweetpad itself, so a build works right after an update.
 //!
 //! The environment between the stand-in and these children is their private protocol:
@@ -39,7 +39,7 @@ pub fn cocoapods_shims() -> Result<PathBuf> {
     tools::ready(Place::Shims("cocoapods"))
 }
 
-/// the Apple tool lines' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor)
+/// the Apple tools' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor)
 fn tool_lines_dir() -> Result<PathBuf> {
     for n in ["codesign@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor"] {
         shim("apple-tool-lines", n)?;
@@ -175,7 +175,7 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     }
     let mut cmd = Command::new(&real);
     cmd.args(&args);
-    // Apple's tools' own lines around sweetpad's stand-ins: first on swbuild's PATH
+    // Apple's tools (codesign's lines, the App Intents processors): first on swbuild's PATH
     if env("X86SIM_SWBUILD_TOOL_LINES").unwrap_or("1".into()) == "1" {
         if let Ok(d) = tool_lines_dir() {
             cmd.env("PATH", std::env::join_paths(std::iter::once(d).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?);
@@ -416,71 +416,145 @@ fn signature_flags(path: &Path) -> Option<u32> {
     None
 }
 
-/// `x86sim tool codesign@lines` / appintentsmetadataprocessor / appintentsnltrainingprocessor: the lines Apple's build
-/// tools print around sweetpad's stand-ins (the next program of that name on PATH), so a task's output in Xcode's
-/// build log is what Xcode 27.2 shows: codesign's "<path>: replacing existing signature" for code signed by other than
-/// the linker; the App Intents processors' os_log lines (metadata extraction skipped without AppIntents.framework, no
-/// App Shortcuts found)
-pub fn tool_lines_main(tool: &str, argv: Vec<OsString>) -> Result<i32> {
+/// `x86sim tool codesign@lines`: sweetpad's codesign (the next one on PATH) with the line Apple's prints for code
+/// signed by other than the linker ("<path>: replacing existing signature"), as Xcode 27.2's build log shows it
+pub fn codesign_lines(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     let here = tools::dirs(Place::Shims("apple-tool-lines"))[0].clone();
-    let Some(exe) = real_tool(tool, &here) else {
-        eprintln!("{tool}: no {tool} on PATH after {}", here.display());
+    let Some(exe) = real_tool("codesign", &here) else {
+        eprintln!("codesign: no codesign on PATH after {}", here.display());
         return Ok(127);
     };
-    let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
-    let mut before = vec![];
-    match tool {
-        "codesign" if args.iter().any(|a| a == "--sign" || a == "-s") => {
-            for a in args.iter().filter(|a| !a.starts_with('-') && Path::new(a).exists()) {
-                if executable(Path::new(a)).and_then(|m| signature_flags(&m)).is_some_and(|f| f & LINKER_SIGNED == 0) {
-                    before.push(format!("{a}: replacing existing signature"));
-                }
+    let mut after = vec![];
+    if args.iter().any(|a| a == "--sign" || a == "-s") {
+        for a in args.iter().filter(|a| !a.starts_with('-') && Path::new(a).exists()) {
+            if executable(Path::new(a)).and_then(|m| signature_flags(&m)).is_some_and(|f| f & LINKER_SIGNED == 0) {
+                after.push(format!("{a}: replacing existing signature"));
             }
         }
-        "appintentsmetadataprocessor" => {
-            log_line(tool, "Starting App Intents metadata extraction");
-            let links = opt("--binary-file").and_then(|b| std::fs::read(b).ok()).is_some_and(|b| b.windows(32).any(|w| w == b"/AppIntents.framework/AppIntents"));
-            if !links {
-                log_line(tool, "warning: Metadata extraction skipped, no AppIntents.framework dependency found");
-            }
-        }
-        "appintentsnltrainingprocessor" => {
-            log_line(tool, "Parsing options for appintentsnltrainingprocessor");
-            log_line(tool, "Starting AppIntents SSU YAML Generation");
-            fn any_file(d: &Path) -> bool {
-                std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| {
-                    let p = e.path();
-                    if p.is_dir() {
-                        any_file(&p)
-                    } else {
-                        std::fs::read(&p).is_ok_and(|b| b.windows(11).any(|w| w == b"AppShortcut"))
-                    }
-                })
-            }
-            if !opt("--extracted-metadata-path").is_some_and(|m| any_file(Path::new(m))) {
-                log_line(tool, "No AppShortcuts found - Skipping.");
-            }
-        }
-        _ => {}
     }
     let rc = Command::new(&exe).args(&args).status()?.code().unwrap_or(1);
     if rc == 0 {
-        before.iter().for_each(|l| eprintln!("{l}"));
+        after.iter().for_each(|l| eprintln!("{l}"));
     }
     Ok(rc)
 }
 
-pub fn codesign_lines(a: Vec<OsString>) -> Result<i32> {
-    tool_lines_main("codesign", a)
+/// Xcode's options for Apple's App Intents processors: each value of a repeatable --NAME, and whether a flag is given
+struct XcodeOpts(Vec<String>);
+
+impl XcodeOpts {
+    fn all(&self, name: &str) -> Vec<PathBuf> {
+        self.0.windows(2).filter(|w| w[0] == name).map(|w| PathBuf::from(&w[1])).collect()
+    }
+    fn one(&self, name: &str) -> Option<PathBuf> {
+        self.all(name).pop()
+    }
+    fn text(&self, name: &str) -> String {
+        self.one(name).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+    fn has(&self, flag: &str) -> bool {
+        self.0.iter().any(|a| a == flag)
+    }
 }
 
-pub fn metadata_lines(a: Vec<OsString>) -> Result<i32> {
-    tool_lines_main("appintentsmetadataprocessor", a)
+/// `x86sim tool appintentsmetadataprocessor`: Apple's processor as Swift Build runs it, on x86Sim's own extraction
+/// ([`crate::dev::ship::appintents`]): Metadata.appintents in --output, ExtractedAppShortcutsMetadata.stringsdata in
+/// the last --stringsdata-file, Apple's log lines
+pub fn metadata_main(argv: Vec<OsString>) -> Result<i32> {
+    use crate::dev::ship::appintents::{self as ai, Extraction};
+    const TOOL: &str = "appintentsmetadataprocessor";
+    let x = XcodeOpts(strings(argv));
+    log_line(TOOL, "Starting App Intents metadata extraction");
+    let o = ai::Opts {
+        module_name: x.text("--module-name"),
+        bundle_identifier: x.text("--bundle-identifier"),
+        output: x.one("--output").unwrap_or_default(),
+        lists: x.all("--swift-const-vals-list"),
+        binary_file: x.one("--binary-file"),
+        force: x.has("--force"),
+        sdk_root: x.one("--sdk-root"),
+        xcode_version: x.text("--xcode-version"),
+        platform_family: x.text("--platform-family"),
+        ..Default::default()
+    };
+    let found = match ai::extract(&o) {
+        Err(e) => {
+            eprintln!("error: {TOOL}: {e:#}");
+            return Ok(1);
+        }
+        Ok(Extraction::Skipped) => {
+            log_line(TOOL, ai::SKIPPED);
+            None
+        }
+        Ok(Extraction::Empty) => {
+            log_line(TOOL, ai::EMPTY);
+            None
+        }
+        Ok(Extraction::Found(data, at)) => {
+            log_line(TOOL, "Writing Metadata.appintents");
+            let root = o.output.join("Metadata.appintents");
+            ai::write_metadata(&root, &data, &o.xcode_version)?;
+            log_line(TOOL, &format!("Metadata root: {}", root.display()));
+            Some((data, at))
+        }
+    };
+    // (one file for all architectures: Xcode writes the last one's)
+    if let Some(sd) = x.one("--stringsdata-file") {
+        let (data, at) = found.as_ref().map(|(d, a)| (Some(d), a.as_ref())).unwrap_or_default();
+        std::fs::create_dir_all(sd.parent().unwrap_or(Path::new(".")))?;
+        std::fs::write(&sd, ai::stringsdata(data, at)?)?;
+    }
+    Ok(0)
 }
 
-pub fn nltraining_lines(a: Vec<OsString>) -> Result<i32> {
-    tool_lines_main("appintentsnltrainingprocessor", a)
+/// `x86sim tool appintentsnltrainingprocessor`: Apple's App Shortcuts training as Swift Build runs it, on x86Sim's own
+/// ([`crate::dev::ship::appintents::train`], with Xcode's SiriSSUKitModel resources): root.ssu.yaml in --temp-dir-path
+/// and Metadata.appintents, an NLU archive per locale, Apple's log lines and archive progress
+pub fn nltraining_main(argv: Vec<OsString>) -> Result<i32> {
+    use crate::dev::ship::appintents as ai;
+    const TOOL: &str = "appintentsnltrainingprocessor";
+    let x = XcodeOpts(strings(argv));
+    log_line(TOOL, "Parsing options for appintentsnltrainingprocessor");
+    log_line(TOOL, "Starting AppIntents SSU YAML Generation");
+    let product = x.one("--product-path").unwrap_or_default();
+    let metadata = x.one("--extracted-metadata-path").unwrap_or_else(|| product.join("Metadata.appintents"));
+    let data: Option<serde_json::Value> = std::fs::read(metadata.join("extract.actionsdata")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let (temp, info, res) = (x.one("--temp-dir-path"), x.one("--infoplist-path").unwrap_or_else(|| product.join("Info.plist")), crate::dev::setup::sdk::ssu_resources());
+    let t = ai::Training {
+        product: &product,
+        metadata: &metadata,
+        temp_dir: temp.as_deref(),
+        bundle_id: &x.text("--bundle-id"),
+        info_plist: &info,
+        ssu_resources: res.as_deref(),
+        timestamp: None,
+    };
+    let r = match data.map(|d| ai::train(&t, &d)).transpose() {
+        Err(e) => {
+            eprintln!("error: {TOOL}: {e:#}");
+            return Ok(1);
+        }
+        Ok(r) => r.flatten(),
+    };
+    let Some(r) = r else {
+        log_line(TOOL, "No AppShortcuts found - Skipping.");
+        return Ok(0);
+    };
+    r.log.iter().for_each(|l| log_line(TOOL, l));
+    // the archiving progress bar, as it reaches a log: carriage returns, then the archives made
+    let n = r.archives.len();
+    let bar = |i: usize| format!("\r[{}{}] {}% ", "\u{1f062}".repeat(60 * i / n), "-".repeat(60 - 60 * i / n), 100 * i / n);
+    let mut out = String::from("Archiving all locales.\n");
+    for (i, (l, _, _)) in r.archives.iter().enumerate() {
+        out += &format!("{}archiving {l}{}archived {l}", bar(i), bar(i + 1));
+    }
+    out += &format!("{}archived {n} locales", bar(n));
+    for (_, dir, v) in &r.archives {
+        out += &format!("{}\n{}\n", dir.display(), v.display());
+    }
+    std::io::stdout().write_all(out.as_bytes())?;
+    Ok(0)
 }
 
 // ------------------------------------------------------------------------------------------------ xcode-select

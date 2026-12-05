@@ -417,7 +417,7 @@ fn deployment_retry(x: &Ctx, diags: &str) -> Option<Vec<String>> {
 }
 
 /// A build with the stand-in's retries: deployment targets the SDK no longer supports (not for test actions, as
-/// Xcode; XCODEBUILD_STRICT), App Intents metadata the Linux processor refuses, package Clang modules' module maps
+/// Xcode; XCODEBUILD_STRICT), App Intents x86Sim's processors refuse, package Clang modules' module maps
 /// for transitive importers. (ok, sweetpad's result data)
 pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) -> Result<(bool, J)> {
     let mut extra: Vec<String> = vec![];
@@ -439,8 +439,10 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
             say(&format!("raising deployment targets the SDK no longer supports (Xcode stops here; XCODEBUILD_STRICT=1 does too): {}", dt.join(" ")));
             more.extend(dt);
         }
-        if r.diags.contains("appintentsmetadataprocessor") && !extra.iter().any(|e| e == "LM_SKIP_METADATA_EXTRACTION=YES") {
-            say("the Linux App Intents processor refused this project's App Intents (above); building without their metadata (LM_SKIP_METADATA_EXTRACTION=YES): the app runs, its App Shortcuts are not registered");
+        // (Swift Build then plans neither ExtractAppIntentsMetadata nor AppIntentsSSUTraining)
+        let app_intents = ["appintentsmetadataprocessor: ", "appintentsnltrainingprocessor: "].iter().any(|t| r.diags.contains(t));
+        if app_intents && !extra.iter().any(|e| e == "LM_SKIP_METADATA_EXTRACTION=YES") {
+            say("x86Sim's App Intents processors refused this project's App Intents (above); building without their metadata (LM_SKIP_METADATA_EXTRACTION=YES): the app runs, its App Shortcuts are not registered");
             more.push("LM_SKIP_METADATA_EXTRACTION=YES".into());
         }
         // a Clang module a Swift package builds, needed by importers of the package's Swift modules further down the
