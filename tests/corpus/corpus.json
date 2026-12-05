@@ -338,7 +338,7 @@
     "VisionKit"
    ],
    "extensions": [],
-   "toolchain": "Swift (swift.org 6.4.2 and 6.4.3) fails RichTextKit's #Preview blocks whose local struct uses @State ($x not found); Xcode 27.2's compiler builds them"
+   "toolchain": "RichTextKit's #Preview blocks: swift.org swiftc (6.4.2 and 6.4.3) applies SwiftUI 27's @State macro to members of a local struct and, while it type-checks a #Preview argument, does not see names that macros add there ($x); Xcode 27.2's compiler treats @State in any local type as the State property wrapper (its own rule, in no public swift branch), so $x resolves"
   },
   {
    "id": "metal-spatial-mesh",
@@ -1007,8 +1007,7 @@
    "extensions": [
     "com.apple.share-services",
     "com.apple.usernotifications.service"
-   ],
-   "toolchain": "swift.org swiftc 6.4.3: `@State static var` in a #Preview / PreviewProvider type is not expanded as Apple's 6.4.2 does (same family as wordpress, productivity-pro)"
+   ]
   },
   {
    "id": "firefox",
@@ -1596,7 +1595,7 @@
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
    ],
-   "toolchain": "swift.org swiftc 6.4.3 type-checks a #Preview closure whose local struct uses @State and cannot find the $name peer (Apple's 6.4.2 compiles it); same as productivity-pro"
+   "toolchain": "Support's #Preview blocks: swift.org swiftc (6.4.2 and 6.4.3) applies SwiftUI 27's @State macro to members of a local struct and, while it type-checks a #Preview argument, does not see names that macros add there ($x); Xcode 27.2's compiler treats @State in any local type as the State property wrapper (its own rule, in no public swift branch), so $x resolves"
   },
   {
    "id": "localsend",

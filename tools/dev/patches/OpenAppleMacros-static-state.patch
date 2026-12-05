@@ -1,0 +1,52 @@
+diff --git a/Sources/SwiftUIMacros/StateMacro.swift b/Sources/SwiftUIMacros/StateMacro.swift
+index 8fea377..22800f9 100644
+--- a/Sources/SwiftUIMacros/StateMacro.swift
++++ b/Sources/SwiftUIMacros/StateMacro.swift
+@@ -37,6 +37,19 @@ struct StateMacro: PeerMacro, AccessorMacro {
+         let stateType = type.map { "<\($0)>" } ?? ""
+         let state = "SwiftUICore.State\(stateType)(initialValue: \(value))"
+ 
++        // static state, as Apple's StateMacro (Xcode 27.2) expands it: plain storage (no lazy storage even when
++        // private), `private static var _x` and `<access> static var $x`
++        if variable.isStatic {
++            let access = variable.modifiers.first { $0.isAccessLevel }.map { "\($0.name.trimmed) " } ?? ""
++            return [
++                "private static var _\(raw: name) = \(raw: state)",
++                """
++                @SwiftUICore._PropertyWrapperProjectedValue
++                \(raw: access)static var $\(raw: name) = \(raw: state).projectedValue
++                """,
++            ]
++        }
++
+         if !isPrivate {
+             return [
+                 "private var _\(raw: name) = \(raw: state)",
+@@ -96,6 +109,10 @@ struct StateMacro: PeerMacro, AccessorMacro {
+         let hasExplicitValue = binding.initializer != nil || node.stateValueArgument != nil
+         let hasValue = hasExplicitValue || binding.typeAnnotation?.type.as(OptionalTypeSyntax.self) != nil
+         let storage = isPrivate && hasValue ? "__\(name)" : "_\(name)"
++        // static: get and a plain set (a static setter can't be nonmutating), no init accessor, as Apple's
++        if variable.isStatic {
++            return ["get { _\(raw: name).wrappedValue }", "set { _\(raw: name).wrappedValue = newValue }"]
++        }
+         var accessors: [AccessorDeclSyntax] = []
+         if !isPrivate || !hasExplicitValue {
+             accessors.append(
+@@ -217,3 +234,16 @@ private extension AttributeSyntax {
+         return segment.content.text
+     }
+ }
++
++private extension VariableDeclSyntax {
++    var isStatic: Bool {
++        modifiers.contains { $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class) }
++    }
++}
++
++private extension DeclModifierSyntax {
++    var isAccessLevel: Bool {
++        [.keyword(.private), .keyword(.fileprivate), .keyword(.internal), .keyword(.package), .keyword(.public),
++         .keyword(.open)].contains(name.tokenKind) && detail == nil
++    }
++}
