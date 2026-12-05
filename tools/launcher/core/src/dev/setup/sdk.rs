@@ -481,8 +481,8 @@ pub fn patch_toolchain(root: &Path) -> Result<Vec<String>> {
 }
 
 /// OpenAppleMacros at the pinned commit (+ tools/dev/patches: @State on a backticked property, @Entry on an optional
-/// without a default) as the SDK's macro
-/// plugin server, its modules outranking the toolchain's through empty plugin stubs
+/// without a default, static @State) as the SDK's macro plugin server, its modules outranking the toolchain's through
+/// empty plugin stubs
 pub fn install_oam(say: Say) -> Result<()> {
     let p = pins::get("oam");
     let bundle = sdk_bundle();
