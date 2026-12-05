@@ -661,10 +661,32 @@ impl<'a> G<'a> {
         }
     }
 
-    /// The connection objects, in document order
+    /// The connection objects, in document order; an outlet collection is one connection to all its destinations
     pub fn resolve_connections(&mut self) -> R<Vec<usize>> {
         let mut out = vec![];
+        let mut groups: Vec<((usize, String), usize)> = vec![];
         for c in std::mem::take(&mut self.conns) {
+            if let Conn::Collection { src, el } = c {
+                let label = self.a(el, "property").unwrap_or("").to_string();
+                let dst = self.dest(el)?;
+                self.a(el, "collectionClass");
+                if let Some((_, arr)) = groups.iter().find(|(k, _)| *k == (src, label.clone())) {
+                    let arr = *arr;
+                    self.b.push(arr, dst);
+                    continue;
+                }
+                let o = self.obj("UIRuntimeOutletCollectionConnection");
+                self.s(o, "UILabel", &label);
+                self.r(o, "UISource", src);
+                let arr = self.array("NSMutableArray", &[dst]);
+                self.r(o, "UIDestination", arr);
+                let cc = self.a(el, "collectionClass").unwrap_or("NSArray").to_string();
+                self.s(o, "runtimeCollectionClassName", &cc);
+                self.flag(o, "addsContentToExistingCollection", false);
+                groups.push(((src, label), arr));
+                out.push(o);
+                continue;
+            }
             out.push(self.connection(&c)?);
         }
         Ok(out)

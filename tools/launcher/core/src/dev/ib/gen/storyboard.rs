@@ -89,10 +89,12 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         gen_refuse!("{path}: targetRuntime {:?} is not iOS or tvOS", doc.get("targetRuntime").unwrap_or(""));
     }
     let scenes = doc.findall("scenes/scene");
-    let size = doc.find("device").and_then(|d| {
+    // without a device, Interface Builder's old any-size canvas: 600 x 600
+    let size = if doc.find("device").is_none() { Some((600.0, 600.0)) } else { None };
+    let size = size.or_else(|| doc.find("device").and_then(|d| {
         let (w, h) = DEVICES.iter().find(|(n, _)| Some(*n) == d.get("id")).map(|(_, s)| *s)?;
         Some(if d.get("orientation") == Some("landscape") { (h, w) } else { (w, h) })
-    });
+    }));
     let mut board = Board { doc, vcs: HashMap::new(), parent: HashMap::new(), size, extras: HashMap::new() };
     for sc in &scenes {
         let objs: Vec<&El> = sc.find("objects").map(|o| o.kids.iter().collect()).unwrap_or_default();
@@ -773,9 +775,9 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
         g.take(lg);
     }
     g.resolve_items()?;
-    let mut conns = vec![];
     // the controller's outlets to its view's objects, then the view's own connections
     let mut view_outlet = None;
+    let mut first = vec![];
     if let Some(cs) = vc.kids.iter().find(|k| k.tag == "connections") {
         for k in cs.kids.iter().filter(|k| k.tag == "outlet" || k.tag == "outletCollection") {
             if k.get("destination").is_some_and(|d| in_controller_nib(board, vc, d)) {
@@ -787,13 +789,12 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
                 view_outlet = Some(g.outlet("view", fo, v));
                 continue;
             }
-            let c = if k.tag == "outlet" { Conn::Outlet { src: vc_proxy, el: k } } else { Conn::Collection { src: vc_proxy, el: k } };
-            conns.push(g.connection(&c)?);
+            first.push(if k.tag == "outlet" { Conn::Outlet { src: vc_proxy, el: k } } else { Conn::Collection { src: vc_proxy, el: k } });
         }
     }
-    for cn in std::mem::take(&mut g.conns) {
-        conns.push(g.connection(&cn)?);
-    }
+    let rest = std::mem::take(&mut g.conns);
+    g.conns = first.into_iter().chain(rest).collect();
+    let mut conns = g.resolve_connections()?;
     conns.push(view_outlet.unwrap_or_else(|| g.outlet("view", fo, v)));
     let objects = g.object_list(&top);
     let access = view::accessibility(&mut g)?;

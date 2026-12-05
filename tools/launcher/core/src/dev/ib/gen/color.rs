@@ -63,6 +63,7 @@ const SYSTEM: &[(&str, C)] = &[
     ("viewFlipsideBackgroundColor", C::Rgba(0.1215686275, 0.1294117647, 0.1411764706, 1.0)),
     ("scrollViewTexturedBackgroundColor", C::Rgba(0.4352941176, 0.4431372549, 0.4745098039, 1.0)),
     ("underPageBackgroundColor", C::Rgba(0.7098039216, 0.7176470588, 0.7411764706, 1.0)),
+    ("tableBackgroundColor", C::White(1.0, 1.0)),
 ];
 
 /// Primaries -> XYZ (D50-adapted, as ColorSync's profiles carry them) for the RGB spaces documents use
@@ -231,11 +232,11 @@ impl<'a> G<'a> {
     fn color_inner(&mut self, el: &'a El) -> R<usize> {
         self.take(el);
         self.a(el, "key");
-        let sys = self.a(el, "systemColor").or_else(|| self.a(el, "cocoaTouchSystemColor"));
+        let sys = self.a(el, "systemColor").or_else(|| self.a(el, "xcode11CocoaTouchSystemColor")).or_else(|| self.a(el, "cocoaTouchSystemColor"));
         if let Some(name) = sys {
-            if el.has("systemColor") {
-                self.a(el, "cocoaTouchSystemColor");
-            }
+            // the newer name wins; the older one is the fallback for old tools
+            self.a(el, "cocoaTouchSystemColor");
+            self.a(el, "xcode11CocoaTouchSystemColor");
             let key = format!("sys|{name}");
             if let Some(&o) = self.colors.get(&key) {
                 return Ok(o);

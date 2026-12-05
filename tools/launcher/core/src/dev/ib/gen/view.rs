@@ -251,7 +251,10 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         let a = g.array("NSMutableArray", &subs);
         g.r(o, "UISubviews", a);
     }
-    match g.color_key(el, "backgroundColor")? {
+    // a table view's opaque white background is UIKit's cached table background color
+    let bg = el.kids.iter().find(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
+    let table_white = kind == Kind::Table && bg.is_some_and(|c| c.get("white") == Some("1") && c.get("alpha") == Some("1") && !c.has("systemColor"));
+    match if table_white { Some(g.system_as(bg.unwrap(), "tableBackgroundColor")?) } else { g.color_key(el, "backgroundColor")? } {
         Some(c) => g.r(o, "UIBackgroundColor", c),
         None if kind == Kind::ArScn => {
             let c = g.system("whiteColor")?;
@@ -336,7 +339,8 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     if !g.no(el, "opaque") {
         g.flag(o, "UIOpaque", true);
     }
-    if g.yes(el, "hidden") {
+    // an activity indicator's visibility follows its animation
+    if g.yes(el, "hidden") && kind != Kind::Activity {
         g.flag(o, "UIHidden", true);
     }
     if g.yes(el, "multipleTouchEnabled") {
@@ -1070,16 +1074,17 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 }
 
 fn activity<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
-    let style = match g.a(el, "style") {
-        None | Some("medium") => 100,
-        Some("large") => 101,
-        Some("white") => 1,
-        Some("whiteLarge") => 0,
-        Some("gray") => 2,
+    // (modern style, legacy style); the modern ones tint with the secondary label color by default
+    let (modern, legacy) = match g.a(el, "style") {
+        None | Some("medium") => (100, 1),
+        Some("large") => (101, 0),
+        Some("white") => (1, 1),
+        Some("whiteLarge") => (0, 0),
+        Some("gray") => (2, 2),
         Some(v) => gen_refuse!("{}: <activityIndicatorView> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     };
-    g.i(o, "UIActivityIndicatorViewStyle", style);
-    g.i(o, "UIActivityIndicatorViewStyle-Modern", style);
+    g.i(o, "UIActivityIndicatorViewStyle-Modern", modern);
+    g.i(o, "UIActivityIndicatorViewStyle", legacy);
     if !g.yes(el, "hidesWhenStopped") {
         g.flag(o, "UIHidesWhenStopped", false);
     }
@@ -1089,6 +1094,10 @@ fn activity<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     match g.color_key(el, "color")? {
         Some(c) => g.r(o, "UIColor", c),
         None => g.nil(o, "UIColor"),
+    }
+    if modern >= 100 && !el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("tintColor")) {
+        let t = g.system("secondaryLabelColor")?;
+        g.r(o, "UITintColor", t);
     }
     Ok(())
 }
@@ -1115,7 +1124,7 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.yes(el, "adjustsFontForContentSizeCategory") {
         g.flag(o, "UIAdjustsFontForContentSizeCategory", true);
     }
-    if g.yes(el, "adjustsFontSizeToFit") {
+    if !g.no(el, "adjustsFontSizeToFit") {
         g.flag(o, "UIAdjustsFontSizeToFit", true);
     }
     match g.color_key(el, "textColor")? {
@@ -1125,7 +1134,7 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             g.r(o, "UITextColor", c);
         }
     }
-    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
+    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(0);
     g.i(o, "UITextAlignment", ta);
     let m = g.num(el, "minimumFontSize")?.unwrap_or(17.0);
     g.f32(o, "UIMinimumFontSize", m);
@@ -1170,6 +1179,11 @@ pub fn text_traits<'a>(g: &mut G<'a>, t: &'a El, o: usize) -> R<()> {
     }
     if g.yes(t, "secureTextEntry") {
         g.flag(o, "UISecureTextEntry", true);
+        // secure entry turns autocorrection and inline predictions off
+        if !t.has("autocorrectionType") {
+            g.i(o, "UIAutocorrectionType", 1);
+        }
+        g.i(o, "UITextInlinePredictionType", 1);
     }
     if let Some(v) = g.a(t, "textContentType") {
         g.s(o, "UITextContentType", v);
@@ -1178,6 +1192,13 @@ pub fn text_traits<'a>(g: &mut G<'a>, t: &'a El, o: usize) -> R<()> {
 }
 
 impl<'a> G<'a> {
+    /// A system color standing for a document's color element
+    pub fn system_as(&mut self, el: &'a El, name: &str) -> R<usize> {
+        self.take(el);
+        self.skip(el, &el.attrs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+        self.system(name)
+    }
+
     /// A system color by name, pooled
     pub fn system(&mut self, name: &str) -> R<usize> {
         let key = format!("sys|{name}");
