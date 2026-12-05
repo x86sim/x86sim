@@ -1590,7 +1590,8 @@
     "com.apple.ui-services",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "toolchain": "swift.org swiftc 6.4.3 type-checks a #Preview closure whose local struct uses @State and cannot find the $name peer (Apple's 6.4.2 compiles it); same as productivity-pro"
   },
   {
    "id": "localsend",
