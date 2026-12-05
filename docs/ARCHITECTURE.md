@@ -365,7 +365,10 @@ The simulator resolves names through the host's mDNSResponder socket (`/var/run/
 `x86sim ctl mdnsresponder` (core `services/mdns.rs`, real DNS through its own stub resolver, `services/dns.rs`) implements the dnssd_ipc protocol on Linux at
 `$ST/mDNSResponder` (one server per boot, started by the boot), linked into the container's `/var/run`
 (`X86SIM_MDNS=0`: none). Bonjour works on the device itself: services registered through it are found by Browse and
-Resolve, so apps on one device can advertise and connect; there is no multicast DNS on the host's network.
+Resolve, so apps on one device can advertise and connect; and, as the Mac's daemon does for Apple's simulator, Browse,
+Resolve, QueryRecord and GetAddrInfo of `.local` also ask the host's network by multicast DNS (services/mdnsnet.rs:
+port 5353 shared with avahi, a TTL cache of every record heard), so a phone finds the host's and the LAN's services
+(an Expo Metro's `_expo._tcp`). The phone's own registrations are not advertised to the LAN.
 Network state (what a Mac's configd publishes) comes from core `mksimdevice.rs` (the Linux default-route
 interface as Setup:/State: keys), loaded by `host/netconfig` into a second `configd_sim` registered as
 `com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors. Sockets
