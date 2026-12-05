@@ -74,6 +74,12 @@ def fetch(app, work):
     name = app["repo"].rstrip("/").split("/")[-1]
     d = os.path.join(work, "src", "%s-%s" % (name, app["commit"][:12]))
     if os.path.isfile(os.path.join(d, ".corpus-ok")):
+        # every run from the commit's files: a build's own scripts edit sources (Wikipedia's localization tool
+        # assumes a case-insensitive disk and adds a second sr-ec.lproj on Linux); build/ (derived data) stays
+        sh(["git", "reset", "-q", "--hard"], d)
+        sh(["git", "clean", "-fdq", "-e", "build/", "-e", ".corpus-ok"], d)
+        if app.get("submodules"):
+            sh(["git", "submodule", "foreach", "-q", "--recursive", "git reset -q --hard && git clean -fdq"], d)
         return d
     os.makedirs(d, exist_ok=True)
     if not os.path.isdir(os.path.join(d, ".git")):

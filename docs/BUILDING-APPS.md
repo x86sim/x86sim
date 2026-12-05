@@ -108,6 +108,15 @@ Notes per toolchain:
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads
   nothing: Swift, xtool, the SDK, Swift Build, CocoaPods and the rest stay where they were installed.
+- **File names are case-sensitive on Linux.** A Mac's disk ignores case; this one doesn't. Frameworks a source
+  includes in another case (`#include <openssl/evp.h>` from OpenSSL.framework) build: the Xcode build links each
+  capitalized framework in the build folder under its lowercase name. What a project's own scripts write in another
+  case is not caught: Wikipedia's localization tool, run by a build phase, writes `sr-ec.lproj` beside the committed
+  `sr-EC.lproj` (one folder on a Mac), and the next package resolution refuses the duplicate resources. Reset such
+  files (`git clean`) before building again.
+- **Messages extensions.** `x86sim dev setup sdk --xip` takes the platforms' stub executables Swift Build copies into
+  iMessage app / sticker extensions (MessagesApplicationExtensionStub); for an SDK set up before, `x86sim ctl xip
+  sdk-support Xcode.xip` adds them.
 
 ## Real devices and publishing
 

@@ -308,6 +308,12 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         }
         if let Some(m) = err["message"].as_str().filter(|m| !m.is_empty()) {
             diags.push(format!("error: {m}"));
+            // an error before Swift Build had a word (package resolution: "couldn't resolve the package
+            // dependencies: ...") comes only as the result's message: the build log and console show it like
+            // sweetpad's own diagnostics, as xcodebuild prints a package resolution failure
+            if !x.last.diagnostics.iter().any(|d| d["message"].as_str().is_some_and(|dm| m.contains(dm))) {
+                x.last.diagnostics.push(json!({"severity": "error", "message": m}));
+            }
         }
     }
     let data = res.get("data").filter(|d| d.is_object()).cloned().unwrap_or(json!({}));
