@@ -1,7 +1,8 @@
 //! momc for Swift Build: Core Data models (.xcdatamodel / .xcdatamodeld) compiled to .momd bundles (one NSKeyedArchiver
-//! .mom per version plus VersionInfo.plist), and `--action generate` Swift classes, as Xcode 27.0's momc (tool version
-//! 25249) writes them: the same archive keys, `note:` / `warning:` lines and generated text. The bytes are the ones
-//! the Python original wrote (plistlib's layout, pyplist.rs).
+//! .mom per version plus VersionInfo.plist) as Xcode 27.0's momc (tool version 25249) writes them, with the same archive
+//! keys and `note:` / `warning:` lines (bytes as the Python original wrote them: plistlib's layout, pyplist.rs); and
+//! `--action generate` classes as Xcode 27.2's momc writes them: Swift, or Objective-C .h/.m when the model's
+//! sourceLanguage is Objective-C (--swift-version changes nothing).
 use super::py::{repr_f64, repr_str};
 use super::pyplist::V;
 use super::xcbuild::path::abspath;
@@ -115,7 +116,8 @@ struct Attr {
     optional: bool,
     transient: bool,
     external: bool,
-    scalar: bool,
+    /// usesScalarValueType; unset is scalar for numbers and Bool, an object for Date
+    scalar: Option<bool>,
     transformer: Option<String>,
     custom_class: Option<String>,
     default: Option<Default>,
@@ -138,6 +140,8 @@ struct Rel {
 struct Entity {
     name: Option<String>,
     class_name: Option<String>,
+    /// representedClassName is set: code generation writes files only for these
+    represented: bool,
     abstract_: bool,
     hash_modifier: Option<String>,
     parent: Option<String>,
@@ -153,6 +157,8 @@ struct Model {
     name: String,
     dir: PathBuf,
     identifier: String,
+    /// sourceLanguage="Objective-C": code generation writes .h/.m (Swift otherwise, whatever --swift-version says)
+    objc: bool,
     entities: Vec<Entity>,
     configurations: Vec<(Option<String>, Vec<Option<String>>)>,
     fetch_requests: Vec<(Option<String>, Option<String>, Option<String>)>,
@@ -210,7 +216,7 @@ fn attr_of(el: &El) -> R<Attr> {
         optional: el.get("optional") == Some("YES"),
         transient: el.get("transient") == Some("YES"),
         external: el.get("allowsExternalBinaryDataStorage") == Some("YES"),
-        scalar: el.get("usesScalarValueType") == Some("YES"),
+        scalar: el.get("usesScalarValueType").map(|v| v == "YES"),
         transformer: own(el.get("valueTransformerName")),
         custom_class: own(el.get("customClassName")),
         default,
@@ -249,6 +255,7 @@ fn entity_of(el: &El) -> R<Entity> {
     }
     Ok(Entity {
         class_name: own(el.get("representedClassName").filter(|c| !c.is_empty())).or(name.clone()),
+        represented: el.get("representedClassName").is_some_and(|c| !c.is_empty()),
         name,
         abstract_: el.get("isAbstract") == Some("YES"),
         hash_modifier: own(el.get("versionHashModifier")),
@@ -270,7 +277,7 @@ fn model_of(name: String, dir: PathBuf) -> R<Model> {
     let contents = dir.join("contents");
     let bytes = std::fs::read(&contents).map_err(|e| Stop::Crash(format!("{}: {e}", contents.display())))?;
     let root = super::xmltree::parse(&bytes).map_err(|e| Stop::Crash(format!("{e:?}")))?;
-    let mut m = Model { name, dir, identifier: root.get("userDefinedModelVersionIdentifier").unwrap_or("").into(), entities: vec![], configurations: vec![], fetch_requests: vec![] };
+    let mut m = Model { name, dir, identifier: root.get("userDefinedModelVersionIdentifier").unwrap_or("").into(), objc: root.get("sourceLanguage") == Some("Objective-C"), entities: vec![], configurations: vec![], fetch_requests: vec![] };
     for el in &root.kids {
         match el.tag.as_str() {
             "entity" => m.entities.push(entity_of(el)?),
@@ -894,7 +901,6 @@ fn checksum(m: &Model) -> R<String> {
 struct Opts {
     action: String,
     module: String,
-    swift_version: String,
     dry_run: bool,
     no_warnings: bool,
     input: String,
@@ -903,7 +909,7 @@ struct Opts {
 
 /// The options; Err is the exit status after usage or help
 fn parse_args(argv: &[String]) -> Result<Opts, i32> {
-    let mut o = Opts { action: "compile".into(), module: String::new(), swift_version: String::new(), dry_run: false, no_warnings: false, input: String::new(), dest: String::new() };
+    let mut o = Opts { action: "compile".into(), module: String::new(), dry_run: false, no_warnings: false, input: String::new(), dest: String::new() };
     let mut pos = vec![];
     let mut i = 0;
     while i < argv.len() {
@@ -931,7 +937,6 @@ fn parse_args(argv: &[String]) -> Result<Opts, i32> {
             match a {
                 "--action" => o.action = val,
                 "--module" => o.module = val,
-                "--swift-version" => o.swift_version = val,
                 _ => {}
             }
         } else if a == "--dry-run" {
@@ -1015,8 +1020,27 @@ fn compile(o: &Opts) -> R<()> {
 
 // ---------------------------------------------------------------- code generation
 
+/// A number or Bool is a scalar unless usesScalarValueType="NO"; a Date only with "YES"
+fn num_scalar(a: &Attr) -> bool {
+    a.scalar != Some(false)
+}
+
+fn date_scalar(a: &Attr) -> bool {
+    a.scalar == Some(true)
+}
+
+/// A Transformable's customClassName as written, NSObject without one
+fn tf_raw(a: &Attr) -> String {
+    a.custom_class.clone().filter(|c| !c.is_empty()).unwrap_or("NSObject".into())
+}
+
+/// A Transformable's class in generated code: without its module (`Tm.T`: `T`)
+fn tf_class(a: &Attr) -> String {
+    tf_raw(a).rsplit('.').next().unwrap().to_string()
+}
+
 fn swift_type(a: &Attr) -> String {
-    let opt_num = |t: &str| if a.scalar { t.to_string() } else { "NSNumber?".into() };
+    let opt_num = |t: &str| if num_scalar(a) { t.to_string() } else { "NSNumber?".into() };
     match a.ty {
         700 => "String?".into(),
         800 => opt_num("Bool"),
@@ -1026,20 +1050,44 @@ fn swift_type(a: &Attr) -> String {
         600 => opt_num("Float"),
         500 => opt_num("Double"),
         400 => "NSDecimalNumber?".into(),
-        900 => {
-            if a.scalar {
-                "TimeInterval".into()
-            } else {
-                "Date?".into()
-            }
-        }
+        900 => (if date_scalar(a) { "TimeInterval" } else { "Date?" }).into(),
         1000 => "Data?".into(),
         1100 => "UUID?".into(),
         1200 => "URL?".into(),
-        _ => format!("{}?", a.custom_class.clone().filter(|c| !c.is_empty()).unwrap_or("NSObject".into())),
+        _ => format!("{}?", tf_class(a)),
     }
 }
 
+/// An attribute's ObjC property declaration
+fn objc_property(a: &Attr) -> String {
+    let scalar = match a.ty {
+        100 => "int16_t",
+        200 => "int32_t",
+        300 => "int64_t",
+        500 => "double",
+        600 => "float",
+        800 => "BOOL",
+        900 => "NSTimeInterval",
+        _ => "",
+    };
+    let name = s(a.name.as_deref());
+    if !scalar.is_empty() && if a.ty == 900 { date_scalar(a) } else { num_scalar(a) } {
+        return format!("@property (nonatomic) {scalar} {name};");
+    }
+    let (attr, class) = match a.ty {
+        100 | 200 | 300 | 500 | 600 | 800 => ("copy", "NSNumber".into()),
+        900 => ("copy", "NSDate".into()),
+        400 => ("copy", "NSDecimalNumber".into()),
+        700 => ("copy", "NSString".into()),
+        1000 => ("retain", "NSData".into()),
+        1100 => ("copy", "NSUUID".into()),
+        1200 => ("copy", "NSURL".into()),
+        _ => ("retain", tf_class(a)),
+    };
+    format!("@property (nullable, nonatomic, {attr}) {class} *{name};")
+}
+
+/// The class's name without its module (`Mod.Dotted`, `.Mod`); generated file names use it
 fn short_class(e: &Entity) -> String {
     s(e.class_name.as_deref()).rsplit('.').next().unwrap().to_string()
 }
@@ -1060,95 +1108,193 @@ fn by_name<'m>(m: &'m Model, name: &Option<String>) -> R<&'m Entity> {
     m.entities.iter().rev().find(|e| e.name == *name).map_or_else(|| crash(format!("KeyError: {}", s(name.as_deref()))), Ok)
 }
 
-fn properties_file(m: &Model, e: &Entity) -> R<String> {
+/// A relationship's destination class: NSManagedObject for an entity without representedClassName
+fn dest_class(m: &Model, r: &Rel) -> R<String> {
+    let d = by_name(m, &r.dest)?;
+    Ok(if d.represented { short_class(d) } else { "NSManagedObject".into() })
+}
+
+/// A to-many relationship's name with its first letter upper-cased (accessor names)
+fn cap_name(r: &Rel) -> R<String> {
+    let Some(name) = r.name.clone().filter(|n| !n.is_empty()) else { return crash("'NoneType' object is not subscriptable") };
+    let mut ch = name.chars();
+    Ok(ch.next().map(|c| c.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default())
+}
+
+fn swift_properties(m: &Model, e: &Entity) -> R<String> {
     let n = short_class(e);
-    let mut out = format!("public import Foundation\npublic import CoreData\n\n\npublic typealias {n}CoreDataPropertiesSet = NSSet\n\nextension {n} {{\n\n    @nonobjc public class func fetchRequest() -> NSFetchRequest<{n}> {{\n        return NSFetchRequest<{n}>(entityName: \"{}\")\n    }}\n", s(e.name.as_deref()));
-    let mut decls: Vec<String> = e.attrs.iter().map(|a| format!("    @NSManaged nonisolated public var {}: {}", s(a.name.as_deref()), swift_type(a))).collect();
+    // the modules of module-qualified destination and Transformable classes
+    let mut classes: Vec<String> = e.attrs.iter().filter(|a| a.ty == 1800).map(tf_raw).collect();
     for r in &e.rels {
-        let dn = short_class(by_name(m, &r.dest)?);
-        let t = if r.to_many {
-            if r.ordered {
-                "NSOrderedSet?".into()
-            } else {
-                "NSSet?".into()
-            }
-        } else {
-            format!("{dn}?")
+        let d = by_name(m, &r.dest)?;
+        if d.represented {
+            classes.push(s(d.class_name.as_deref()));
+        }
+    }
+    let mut modules: Vec<&str> = classes.iter().filter_map(|c| c.split_once('.')).map(|(m, _)| m).filter(|m| !m.is_empty()).collect();
+    modules.sort();
+    modules.dedup();
+    let imports = if modules.is_empty() { "\n".into() } else { modules.iter().map(|m| format!("import {m}\n")).collect::<String>() };
+    let mut out = format!("public import Foundation\npublic import CoreData\n{imports}\npublic typealias {n}CoreDataPropertiesSet = NSSet\n\nextension {n} {{\n\n    @nonobjc public class func fetchRequest() -> NSFetchRequest<{n}> {{\n        return NSFetchRequest<{n}>(entityName: \"{}\")\n    }}\n\n", s(e.name.as_deref()));
+    for a in &e.attrs {
+        let _ = writeln!(out, "    @NSManaged nonisolated public var {}: {}", s(a.name.as_deref()), swift_type(a));
+    }
+    for r in &e.rels {
+        let t = match (r.to_many, r.ordered) {
+            (true, true) => "NSOrderedSet?".into(),
+            (true, false) => "NSSet?".into(),
+            _ => format!("{}?", dest_class(m, r)?),
         };
-        decls.push(format!("    @NSManaged nonisolated public var {}: {t}", s(r.name.as_deref())));
+        let _ = writeln!(out, "    @NSManaged nonisolated public var {}: {t}", s(r.name.as_deref()));
     }
-    if !decls.is_empty() {
-        let _ = write!(out, "\n{}\n", decls.join("\n"));
-    }
-    out += if e.rels.iter().any(|r| r.to_many) { "}\n" } else { "\n}\n" };
+    out += "\n}\n";
     for r in e.rels.iter().filter(|r| r.to_many) {
-        let Some(name) = r.name.clone().filter(|n| !n.is_empty()) else { return crash("'NoneType' object is not subscriptable") };
-        let mut ch = name.chars();
-        let cap: String = ch.next().map(|c| c.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default();
-        let dn = short_class(by_name(m, &r.dest)?);
-        let _ = write!(out, "// MARK: Generated accessors for {name}\nextension {n} {{\n");
-        let mut lines = vec![];
+        let (cap, dn) = (cap_name(r)?, dest_class(m, r)?);
+        let _ = write!(out, "\n// MARK: Generated accessors for {}\nextension {n} {{\n\n", s(r.name.as_deref()));
+        let mut pairs = vec![];
         if r.ordered {
-            lines.extend([
-                format!("@objc(insertObject:in{cap}AtIndex:)"),
-                format!("@NSManaged nonisolated public func insertInto{cap}(_ value: {dn}, at idx: Int)"),
-                format!("@objc(removeObjectFrom{cap}AtIndex:)"),
-                format!("@NSManaged nonisolated public func removeFrom{cap}(at idx: Int)"),
-                format!("@objc(insert{cap}:atIndexes:)"),
-                format!("@NSManaged nonisolated public func insertInto{cap}(_ values: [{dn}], at indexes: NSIndexSet)"),
-                format!("@objc(remove{cap}AtIndexes:)"),
-                format!("@NSManaged nonisolated public func removeFrom{cap}(at indexes: NSIndexSet)"),
-                format!("@objc(replaceObjectIn{cap}AtIndex:withObject:)"),
-                format!("@NSManaged nonisolated public func replace{cap}(at idx: Int, with value: {dn})"),
-                format!("@objc(replace{cap}AtIndexes:with{cap}:)"),
-                format!("@NSManaged nonisolated public func replace{cap}(at indexes: NSIndexSet, with values: [{dn}])"),
+            pairs.extend([
+                (format!("insertObject:in{cap}AtIndex:"), format!("insertInto{cap}(_ value: {dn}, at idx: Int)")),
+                (format!("removeObjectFrom{cap}AtIndex:"), format!("removeFrom{cap}(at idx: Int)")),
+                (format!("insert{cap}:atIndexes:"), format!("insertInto{cap}(_ values: [{dn}], at indexes: NSIndexSet)")),
+                (format!("remove{cap}AtIndexes:"), format!("removeFrom{cap}(at indexes: NSIndexSet)")),
+                (format!("replaceObjectIn{cap}AtIndex:withObject:"), format!("replace{cap}(at idx: Int, with value: {dn})")),
+                (format!("replace{cap}AtIndexes:with{cap}:"), format!("replace{cap}(at indexes: NSIndexSet, with values: [{dn}])")),
             ]);
         }
         let set = if r.ordered { "NSOrderedSet" } else { "NSSet" };
-        lines.extend([
-            format!("@objc(add{cap}Object:)"),
-            format!("@NSManaged nonisolated public func addTo{cap}(_ value: {dn})"),
-            format!("@objc(remove{cap}Object:)"),
-            format!("@NSManaged nonisolated public func removeFrom{cap}(_ value: {dn})"),
-            format!("@objc(add{cap}:)"),
-            format!("@NSManaged nonisolated public func addTo{cap}(_ values: {set})"),
-            format!("@objc(remove{cap}:)"),
-            format!("@NSManaged nonisolated public func removeFrom{cap}(_ values: {set})"),
+        pairs.extend([
+            (format!("add{cap}Object:"), format!("addTo{cap}(_ value: {dn})")),
+            (format!("remove{cap}Object:"), format!("removeFrom{cap}(_ value: {dn})")),
+            (format!("add{cap}:"), format!("addTo{cap}(_ values: {set})")),
+            (format!("remove{cap}:"), format!("removeFrom{cap}(_ values: {set})")),
         ]);
-        for l in &lines {
-            let _ = writeln!(out, "    {l}");
+        for (sel, func) in &pairs {
+            let _ = write!(out, "    @objc({sel})\n    @NSManaged nonisolated public func {func}\n\n");
         }
         out += "}\n";
     }
-    Ok(header(&format!("{}+CoreDataProperties.swift", s(e.name.as_deref()))) + &out)
+    Ok(out)
 }
 
-fn codegen_files(m: &Model, base: &str) -> R<Vec<(String, String)>> {
-    let mut out = vec![];
-    for e in &m.entities {
-        let en = s(e.name.as_deref());
-        match e.codegen.as_deref() {
-            Some("class") => {
-                let n = short_class(e);
-                let sup = match &e.parent {
-                    Some(p) if !p.is_empty() => short_class(by_name(m, &e.parent)?),
-                    _ => "NSManagedObject".into(),
-                };
-                out.push((
-                    format!("{en}+CoreDataClass.swift"),
-                    header(&format!("{en}+CoreDataClass.swift"))
-                        + &format!("public import Foundation\npublic import CoreData\n\npublic typealias {n}CoreDataClassSet = NSSet\n\n@objc({n})\npublic class {n}: {sup} {{\n\n}}\n"),
-                ));
-                out.push((format!("{en}+CoreDataProperties.swift"), properties_file(m, e)?));
-            }
-            Some("category") => out.push((format!("{en}+CoreDataProperties.swift"), properties_file(m, e)?)),
-            _ => {}
+/// `<Class>+CoreDataProperties.h`
+fn objc_properties_h(m: &Model, e: &Entity) -> R<String> {
+    let n = short_class(e);
+    // the class's own header; a module-qualified class keeps its module in the name, as Apple's momc writes it
+    let raw = s(e.class_name.as_deref());
+    let own = if e.codegen.as_deref() == Some("class") { format!("{raw}+CoreDataClass.h") } else { format!("{raw}.h") };
+    // NS_SWIFT_NAME only where no subentity inherits the class method
+    let swift_name = if m.entities.iter().any(|x| x.parent.is_some() && x.parent == e.name) { "" } else { " NS_SWIFT_NAME(fetchRequest())" };
+    let mut out = format!("#import \"{own}\"\n\n\nNS_ASSUME_NONNULL_BEGIN\n\n@interface {n} (CoreDataProperties)\n\n+ (NSFetchRequest<{n} *> *)fetchRequest{swift_name};\n\n");
+    for a in &e.attrs {
+        let _ = writeln!(out, "{}", objc_property(a));
+    }
+    let mut groups = vec![];
+    for r in &e.rels {
+        let dn = dest_class(m, r)?;
+        let set = if r.ordered { "NSOrderedSet" } else { "NSSet" };
+        let t = if r.to_many { format!("{set}<{dn} *>") } else { dn.clone() };
+        let _ = writeln!(out, "@property (nullable, nonatomic, retain) {t} *{};", s(r.name.as_deref()));
+        if !r.to_many {
+            continue;
         }
+        let cap = cap_name(r)?;
+        let mut g = String::new();
+        if r.ordered {
+            let _ = write!(
+                g,
+                "- (void)insertObject:({dn} *)value in{cap}AtIndex:(NSUInteger)idx;\n- (void)removeObjectFrom{cap}AtIndex:(NSUInteger)idx;\n- (void)insert{cap}:(NSArray<{dn} *> *)value atIndexes:(NSIndexSet *)indexes;\n- (void)remove{cap}AtIndexes:(NSIndexSet *)indexes;\n- (void)replaceObjectIn{cap}AtIndex:(NSUInteger)idx withObject:({dn} *)value;\n- (void)replace{cap}AtIndexes:(NSIndexSet *)indexes with{cap}:(NSArray<{dn} *> *)values;\n"
+            );
+        }
+        let _ = write!(g, "- (void)add{cap}Object:({dn} *)value;\n- (void)remove{cap}Object:({dn} *)value;\n- (void)add{cap}:({t} *)values;\n- (void)remove{cap}:({t} *)values;\n");
+        groups.push(g);
     }
-    if !out.is_empty() {
-        out.push((format!("{base}+CoreDataModel.swift"), header(&format!("{base}+CoreDataModel.swift")) + &format!("public import Foundation\npublic import CoreData\n\npublic typealias {base}FoundationFrameworkSet = NSSet\npublic typealias {base}CoreDataFrameworkManagedObject = NSManagedObject\n\n\n")));
+    out += "\n@end\n";
+    if !groups.is_empty() {
+        let _ = write!(out, "\n@interface {n} (CoreDataGeneratedAccessors)\n\n{}\n@end\n", groups.join("\n"));
     }
-    Ok(out)
+    Ok(out + "\nNS_ASSUME_NONNULL_END\n")
+}
+
+/// `<Class>+CoreDataProperties.m`
+fn objc_properties_m(e: &Entity) -> String {
+    let n = short_class(e);
+    let mut out = format!(
+        "#import \"{n}+CoreDataProperties.h\"\n\n@implementation {n} (CoreDataProperties)\n\n+ (NSFetchRequest<{n} *> *)fetchRequest {{\n\treturn [NSFetchRequest fetchRequestWithEntityName:@\"{}\"];\n}}\n\n",
+        s(e.name.as_deref())
+    );
+    for p in e.attrs.iter().map(|a| &a.name).chain(e.rels.iter().map(|r| &r.name)) {
+        let _ = writeln!(out, "@dynamic {};", s(p.as_deref()));
+    }
+    out + "\n@end\n"
+}
+
+/// `<Class>+CoreDataClass.h`: the superclass's header and the classes the properties name (@class)
+fn objc_class_h(m: &Model, e: &Entity) -> R<String> {
+    let n = short_class(e);
+    let (import, sup) = match &e.parent {
+        Some(p) if !p.is_empty() => {
+            let pe = by_name(m, &e.parent)?;
+            let pn = short_class(pe);
+            (if pe.codegen.as_deref() == Some("category") { format!("\"{pn}.h\"") } else { format!("\"{pn}+CoreDataClass.h\"") }, pn)
+        }
+        _ => ("<CoreData/CoreData.h>".into(), "NSManagedObject".into()),
+    };
+    let mut classes: Vec<String> = e.attrs.iter().filter(|a| a.ty == 1800).map(tf_class).collect();
+    for r in &e.rels {
+        classes.push(dest_class(m, r)?);
+    }
+    classes.retain(|c| *c != n && c != "NSManagedObject");
+    classes.sort();
+    classes.dedup();
+    let fwd = if classes.is_empty() { String::new() } else { format!("@class {};\n\n", classes.join(", ")) };
+    Ok(format!("#import <Foundation/Foundation.h>\n#import {import}\n\n{fwd}NS_ASSUME_NONNULL_BEGIN\n\n@interface {n} : {sup}\n\n@end\n\nNS_ASSUME_NONNULL_END\n\n#import \"{n}+CoreDataProperties.h\"\n"))
+}
+
+/// The generated files (name, text) for the current version, in the order Apple's momc lists them
+fn codegen_files(m: &Model, base: &str) -> R<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = vec![];
+    let mut umbrella = vec![];
+    for e in m.entities.iter().filter(|e| e.represented) {
+        let n = short_class(e);
+        let class = match e.codegen.as_deref() {
+            Some("class") => true,
+            Some("category") => false,
+            _ => continue,
+        };
+        if m.objc {
+            if class {
+                out.push((format!("{n}+CoreDataClass.h"), objc_class_h(m, e)?));
+                out.push((format!("{n}+CoreDataClass.m"), format!("#import \"{n}+CoreDataClass.h\"\n\n@implementation {n}\n\n@end\n")));
+            }
+            out.push((format!("{n}+CoreDataProperties.h"), objc_properties_h(m, e)?));
+            out.push((format!("{n}+CoreDataProperties.m"), objc_properties_m(e)));
+            umbrella.push((s(e.class_name.as_deref()), if class { "CoreDataClass" } else { "CoreDataProperties" }));
+            continue;
+        }
+        if class {
+            let sup = match &e.parent {
+                Some(p) if !p.is_empty() => short_class(by_name(m, &e.parent)?),
+                _ => "NSManagedObject".into(),
+            };
+            // a module-qualified class has no @objc name
+            let objc = if s(e.class_name.as_deref()).contains('.') { String::new() } else { format!("@objc({n})") };
+            out.push((format!("{n}+CoreDataClass.swift"), format!("public import Foundation\npublic import CoreData\n\npublic typealias {n}CoreDataClassSet = NSSet\n\n{objc}\npublic class {n}: {sup} {{\n\n}}\n")));
+        }
+        out.push((format!("{n}+CoreDataProperties.swift"), swift_properties(m, e)?));
+    }
+    if out.is_empty() {
+        return Ok(out);
+    }
+    if m.objc {
+        umbrella.sort();
+        let imports: String = umbrella.iter().map(|(c, kind)| format!("#import \"{c}+{kind}.h\"\n")).collect();
+        out.push((format!("{base}+CoreDataModel.h"), format!("#import <Foundation/Foundation.h>\n#import <CoreData/CoreData.h>\n\n{imports}\n\n\n\n")));
+        out.push((format!("{base}+CoreDataModel.m"), format!("#import \"{base}+CoreDataModel.h\"\n\n\n")));
+    } else {
+        out.push((format!("{base}+CoreDataModel.swift"), format!("public import Foundation\npublic import CoreData\n\npublic typealias {base}FoundationFrameworkSet = NSSet\npublic typealias {base}CoreDataFrameworkManagedObject = NSManagedObject\n\n\n")));
+    }
+    Ok(out.into_iter().map(|(f, text)| (f.clone(), header(&f) + &text)).collect())
 }
 
 fn codegen(o: &Opts) -> R<()> {
@@ -1160,9 +1306,6 @@ fn codegen(o: &Opts) -> R<()> {
             println!("{}", abspath(&format!("{}/{f}", o.dest)));
         }
         return Ok(());
-    }
-    if !files.is_empty() && o.swift_version.is_empty() {
-        return die("Swift code generation requires --swift-version (ObjC code generation is not supported by the Linux momc)");
     }
     std::fs::create_dir_all(&o.dest).map_err(|e| Stop::Crash(format!("{}: {e}", o.dest)))?;
     for (f, text) in files {
@@ -1218,7 +1361,7 @@ mod tests {
         }
     }
 
-    /// The Python original's output for a model with every attribute type, defaults (decimal, date, boxed numbers and
+    /// The Python original's .momd (generated classes: Xcode 27.2's) for a model with every attribute type, defaults (decimal, date, boxed numbers and
     /// strings), relationships, indexes, uniqueness constraints, configurations, fetch requests and two versions
     #[test]
     fn golden_model() {
@@ -1243,6 +1386,36 @@ mod tests {
             assert!(notes.contains(&format!("Model {} version checksum: {}\n", m.name, checksum(m).ok().unwrap())), "{}", m.name);
         }
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Xcode 27.2's momc output (made on a Mac) for one model as Objective-C and as Swift (sourceLanguage unset): every
+    /// attribute type with and without usesScalarValueType, to-one / to-many / ordered relationships, parent entities
+    /// (class, category and manual codegen), custom and module-qualified class names, a destination without a class,
+    /// a fetched property (nothing generated) and the umbrella files; Swift's imports of other classes' modules (a bare
+    /// .xcdatamodel); and the --dry-run listing
+    #[test]
+    fn golden_codegen() {
+        let dir = fixtures().join("codegen");
+        let undated = |t: String| t.lines().filter(|l| !l.starts_with("//  Created by")).collect::<Vec<_>>().join("\n");
+        for (lang, src) in [("ObjC", "ObjC.xcdatamodeld"), ("Swift", "Swift.xcdatamodeld"), ("Imports", "Imports.xcdatamodel"), ("ImportsObjC", "ImportsObjC.xcdatamodel")] {
+            let src = dir.join(src);
+            let golden = dir.join("golden").join(lang);
+            let out = std::env::temp_dir().join(format!("x86sim-momc-gen-{lang}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&out);
+            assert_eq!(main(&argv(&["--action", "generate", "--module", "Mymod", src.to_str().unwrap(), out.to_str().unwrap()])), 0);
+            let mut want: Vec<_> = std::fs::read_dir(&golden).unwrap().map(|e| e.unwrap().file_name()).collect();
+            let mut got: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+            (want.sort(), got.sort());
+            assert_eq!(got, want, "{lang}");
+            for f in &want {
+                assert_eq!(undated(std::fs::read_to_string(out.join(f)).unwrap()), undated(std::fs::read_to_string(golden.join(f)).unwrap()), "{lang}/{f:?}");
+            }
+            let (_, models, cur) = load_input(src.to_str().unwrap()).ok().unwrap();
+            let m = models.iter().find(|m| m.name == cur).unwrap();
+            let listed: String = codegen_files(m, lang).ok().unwrap().iter().map(|(f, _)| format!("/OUT/{f}\n")).collect();
+            assert_eq!(listed, std::fs::read_to_string(dir.join("golden").join(format!("{lang}.dry"))).unwrap(), "{lang} --dry-run");
+            let _ = std::fs::remove_dir_all(&out);
+        }
     }
 
     #[test]

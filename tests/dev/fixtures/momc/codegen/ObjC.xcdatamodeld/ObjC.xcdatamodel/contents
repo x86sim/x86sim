@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="22757" systemVersion="23C71" minimumToolsVersion="Automatic" sourceLanguage="Objective-C" userDefinedModelVersionIdentifier="">
+<entity name="Host" representedClassName="Host" syncable="YES" codeGenerationType="class">
+<attribute name="s" optional="YES" attributeType="String"/>
+<attribute name="sReq" attributeType="String" defaultValueString="x"/>
+<attribute name="i16" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+<attribute name="i16o" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+<attribute name="i16n" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="NO"/>
+<attribute name="i32" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="YES"/>
+<attribute name="i32n" optional="YES" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="NO"/>
+<attribute name="i64" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+<attribute name="i64n" optional="YES" attributeType="Integer 64" defaultValueString="0"/>
+<attribute name="dec" optional="YES" attributeType="Decimal" defaultValueString="0.0"/>
+<attribute name="dbl" attributeType="Double" defaultValueString="0.0" usesScalarValueType="YES"/>
+<attribute name="dbln" optional="YES" attributeType="Double" defaultValueString="0.0" usesScalarValueType="NO"/>
+<attribute name="flt" attributeType="Float" defaultValueString="0.0" usesScalarValueType="YES"/>
+<attribute name="fltn" optional="YES" attributeType="Float" defaultValueString="0.0" usesScalarValueType="NO"/>
+<attribute name="b" attributeType="Boolean" usesScalarValueType="YES"/>
+<attribute name="bn" optional="YES" attributeType="Boolean" usesScalarValueType="NO"/>
+<attribute name="date" optional="YES" attributeType="Date" usesScalarValueType="NO"/>
+<attribute name="dateS" optional="YES" attributeType="Date" usesScalarValueType="YES"/>
+<attribute name="bin" optional="YES" attributeType="Binary"/>
+<attribute name="uuid" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+<attribute name="uri" optional="YES" attributeType="URI"/>
+<attribute name="tf" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData"/>
+<attribute name="tfc" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="NSArray"/>
+<attribute name="tfs" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="[String]"/>
+<attribute name="tfp" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="NSDictionary&lt;NSString *, id&gt;"/>
+<attribute name="tr" optional="YES" attributeType="String" transient="YES"/>
+<relationship name="apps" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="App" inverseName="host" inverseEntity="App"/>
+<relationship name="ordered" optional="YES" toMany="YES" deletionRule="Nullify" ordered="YES" destinationEntity="App" inverseName="orderHost" inverseEntity="App"/>
+<relationship name="best" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="App"/>
+<relationship name="reqOne" maxCount="1" deletionRule="Nullify" destinationEntity="Custom"/>
+<relationship name="customs" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Custom"/>
+<fetchedProperty name="recent" optional="YES">
+<fetchRequest name="fetchedPropertyFetchRequest" entity="App" predicateString="name != nil"/>
+</fetchedProperty>
+</entity>
+<entity name="App" representedClassName="App" syncable="YES" codeGenerationType="category">
+<attribute name="name" optional="YES" attributeType="String"/>
+<attribute name="id" optional="YES" attributeType="String"/>
+<relationship name="host" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Host" inverseName="apps" inverseEntity="Host"/>
+<relationship name="orderHost" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Host" inverseName="ordered" inverseEntity="Host"/>
+</entity>
+<entity name="Custom" representedClassName="MyCustomClass" syncable="YES" codeGenerationType="class">
+<attribute name="v" optional="YES" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="YES"/>
+</entity>
+<entity name="Sub" representedClassName="SubThing" parentEntity="Custom" syncable="YES" codeGenerationType="class">
+<attribute name="w" optional="YES" attributeType="String"/>
+<relationship name="kids" optional="YES" toMany="YES" deletionRule="Nullify" ordered="YES" destinationEntity="Host"/>
+</entity>
+<entity name="SubCat" representedClassName="SubCat" parentEntity="Host" isAbstract="YES" syncable="YES" codeGenerationType="category"/>
+<entity name="Empty" representedClassName="Empty" syncable="YES" codeGenerationType="class"/>
+<entity name="Manual" representedClassName="Manual" syncable="YES">
+<attribute name="m" optional="YES" attributeType="String"/>
+</entity>
+<entity name="Mod" representedClassName=".Mod" syncable="YES" codeGenerationType="class">
+<attribute name="z" optional="YES" attributeType="String"/>
+</entity>
+<entity name="Base" representedClassName="Base" syncable="YES" codeGenerationType="category">
+<attribute name="i16" optional="YES" attributeType="Integer 16"/>
+<attribute name="i32" optional="YES" attributeType="Integer 32"/>
+<attribute name="i64" optional="YES" attributeType="Integer 64"/>
+<attribute name="dbl" optional="YES" attributeType="Double"/>
+<attribute name="flt" optional="YES" attributeType="Float"/>
+<attribute name="b" optional="YES" attributeType="Boolean"/>
+<attribute name="date" optional="YES" attributeType="Date"/>
+<attribute name="dec" optional="YES" attributeType="Decimal"/>
+<attribute name="decS" optional="YES" attributeType="Decimal" usesScalarValueType="YES"/>
+<attribute name="uuidS" optional="YES" attributeType="UUID" usesScalarValueType="YES"/>
+<attribute name="uriS" optional="YES" attributeType="URI" usesScalarValueType="YES"/>
+<attribute name="strS" optional="YES" attributeType="String" usesScalarValueType="YES"/>
+<attribute name="binS" optional="YES" attributeType="Binary" usesScalarValueType="YES"/>
+<attribute name="tfS" optional="YES" attributeType="Transformable" usesScalarValueType="YES"/>
+</entity>
+<entity name="Kid" representedClassName="Kid" parentEntity="Base" syncable="YES" codeGenerationType="class">
+<relationship name="noCls" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="NoCls"/>
+<relationship name="dotted" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Dotted"/>
+<relationship name="xURL" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Kid"/>
+<relationship name="_under" optional="YES" toMany="YES" ordered="YES" deletionRule="Nullify" destinationEntity="Kid"/>
+</entity>
+<entity name="KidCat" representedClassName="KidCat" parentEntity="CatParent" syncable="YES" codeGenerationType="class"/>
+<entity name="CatParent" representedClassName="CatParent" syncable="YES" codeGenerationType="category">
+<attribute name="p" optional="YES" attributeType="String"/>
+</entity>
+<entity name="Grand" representedClassName="Grand" parentEntity="Kid" syncable="YES" codeGenerationType="category"/>
+<entity name="NoCls" syncable="YES" codeGenerationType="class"/>
+<entity name="Dotted" representedClassName="Mod.Dotted" syncable="YES" codeGenerationType="class"/>
+<entity name="DotKid" representedClassName="DotKid" parentEntity="Dotted" syncable="YES" codeGenerationType="class"/>
+<entity name="CatDot" representedClassName="Mod2.CatDot" syncable="YES" codeGenerationType="category">
+<attribute name="c" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="NSString"/>
+</entity>
+<entity name="lower" representedClassName="lower" parentEntity="CatDot" syncable="YES" codeGenerationType="class">
+<relationship name="up" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="CatDot"/>
+<relationship name="zeds" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Base"/>
+</entity>
+</model>
