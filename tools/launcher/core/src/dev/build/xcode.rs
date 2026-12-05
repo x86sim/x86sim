@@ -48,6 +48,13 @@ pub fn build(d: &Path, platform: &str, device: bool, release: bool, say: Say) ->
     let (flag, path) = container(d).context("no .xcodeproj or .xcworkspace")?;
     anyhow::ensure!(crate::dev::setup::swiftbuild::sweetpad().is_some(), "Swift Build is not installed: x86sim dev setup swiftbuild");
     let s = scheme(d, flag, &path)?;
+    let platform = match platform == "xros" && designed_for_ipad(d, flag, &path, &s) {
+        true => {
+            say("== the scheme's app has no visionOS: built for iPad, as Xcode's \"Apple Vision Pro (Designed for iPad)\" destination does");
+            "ios"
+        }
+        false => platform,
+    };
     let dest = format!("generic/platform={}{}", crate::sim::platform_name(platform), if device { "" } else { " Simulator" });
     let cfg = if release { "Release" } else { "Debug" };
     say(&format!("== build {s} ({dest}, {cfg}{})", if device { ", unsigned: converted for the simulator at install" } else { "" }));
@@ -70,4 +77,18 @@ pub fn build(d: &Path, platform: &str, device: bool, release: bool, say: Say) ->
         Some(a) => Ok(a),
         None => bail!("the build named no .app (is the scheme an app?)"),
     }
+}
+
+/// Whether the scheme's app runs on Apple Vision Pro only as an iPad app ("Designed for iPad"): its target supports
+/// the iOS simulator and not visionOS's, and doesn't turn that off (SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD)
+fn designed_for_ipad(d: &Path, flag: &str, path: &Path, scheme: &str) -> bool {
+    let mut c = tool("xcodebuild");
+    c.arg(flag).arg(path).args(["-scheme", scheme, "-destination", "generic/platform=iOS Simulator", "-showBuildSettings", "-json"]).current_dir(d);
+    let Ok(o) = c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output() else { return false };
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    let app = rows.iter().map(|r| &r["buildSettings"]).find(|b| b["WRAPPER_EXTENSION"] == "app");
+    app.is_some_and(|b| {
+        let p: Vec<&str> = b["SUPPORTED_PLATFORMS"].as_str().unwrap_or("").split_whitespace().collect();
+        p.contains(&"iphonesimulator") && !p.contains(&"xrsimulator") && b["SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD"] != "NO"
+    })
 }

@@ -833,7 +833,8 @@
    ],
    "prep": [
     "run:cp IceCubesApp.xcconfig.template IceCubesApp.xcconfig"
-   ]
+   ],
+   "apple": "build fails with Xcode 27.2 too: 'glassEffect(_:in:)' is unavailable in visionOS (DesignSystem ToastOverlayView)"
   },
   {
    "id": "bilibili-tv",
