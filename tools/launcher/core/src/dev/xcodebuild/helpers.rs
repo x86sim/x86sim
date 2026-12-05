@@ -5,7 +5,7 @@
 //! it hands to sweetpad itself, so a build works right after an update.
 //!
 //! The environment between the stand-in and these children is their private protocol:
-//! X86SIM_SWBUILD_{REAL,EVENTS,CONTINUE_AFTER_ERRORS,TOOL_LINES,XCODE_PROVISIONING}, X86SIM_PROVISIONING_{REAL,LOG,AS_IS}.
+//! X86SIM_SWIFT_EXEC_MANIFEST, X86SIM_SWBUILD_{REAL,EVENTS,CONTINUE_AFTER_ERRORS,TOOL_LINES,XCODE_PROVISIONING}, X86SIM_PROVISIONING_{REAL,LOG,AS_IS}.
 use crate::dev::tools::strings;
 use crate::dev::tools::{self, Place};
 use crate::dev::var as env;
@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn shim(dir: &'static str, name: &str) -> Result<PathBuf> {
+pub fn shim(dir: &'static str, name: &str) -> Result<PathBuf> {
     let d = &tools::dirs(Place::Shims(dir))[0];
     tools::write_wrapper(d, name)?;
     Ok(d.join(tools::file_name(name)))

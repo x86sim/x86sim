@@ -41,6 +41,13 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     let path = std::env::var("PATH").unwrap_or_default();
     let rest = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty() && !extra.contains(p));
     env.push(("PATH".into(), std::env::join_paths(extra.iter().cloned().chain(rest))?.to_string_lossy().into_owned()));
+    // package manifests evaluated as Xcode evaluates them, on macOS (manifest.rs); a user's own manifest compiler
+    // stays the one it runs
+    let manifest = helpers::shim("swiftbuild", "manifest-swiftc")?;
+    if let Some(own) = ["SWIFT_EXEC_MANIFEST", "SWIFT_EXEC"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty() && Path::new(v) != manifest)) {
+        env.push(("X86SIM_SWIFT_EXEC_MANIFEST".into(), own));
+    }
+    env.push(("SWIFT_EXEC_MANIFEST".into(), manifest.display().to_string()));
     // KMP's script phase: embedAndSignAppleFrameworkForXcode, which Gradle registers only on a Mac
     env.extend(crate::dev::build::kmp::xcode_env()?);
     if std::env::var("TMPDIR").map_or(true, |t| t.is_empty()) {
