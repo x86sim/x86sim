@@ -170,12 +170,13 @@ fn fix_pif(pif: &Path) -> Result<()> {
     }
     let mut refs = std::collections::HashSet::new();
     models(&doc, &mut refs);
-    // Swift Build keeps PIF objects by signature (a content hash) and objects name their children by it: a changed
-    // target gets a new one, and so do the project and workspace that list it
+    // Swift Build keeps PIF objects by signature (a content hash), also from one build to the next, and objects name
+    // their children by it: a changed target gets a new one, and so do the project and workspace that list it. The new
+    // one hashes the changed contents: the same project fixed another way (a newer x86Sim) is another object
     let mut renamed: std::collections::HashMap<String, String> = Default::default();
-    let resign = |sig: &str| -> String {
+    let resign = |sig: &str, contents: &serde_json::Value| -> String {
         use md5::Digest;
-        let h: String = md5::Md5::digest(format!("{sig}:x86sim-pif")).iter().map(|b| format!("{b:02x}")).collect();
+        let h: String = md5::Md5::digest(format!("{sig}:{contents}")).iter().map(|b| format!("{b:02x}")).collect();
         match sig.split_once("hash=") {
             Some((head, _)) => format!("{head}hash={h}"),
             None => h,
@@ -216,7 +217,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
             }
         }
         if let (true, Some(sig)) = (changed, obj["signature"].as_str().map(String::from)) {
-            obj["signature"] = resign(&sig).into();
+            obj["signature"] = resign(&sig, &obj["contents"]).into();
             renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
         }
     }
@@ -237,7 +238,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
                 }
             }
             if let (true, Some(sig)) = (hit, obj["signature"].as_str().map(String::from)) {
-                obj["signature"] = resign(&sig).into();
+                obj["signature"] = resign(&sig, &obj["contents"]).into();
                 renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
             }
         }
@@ -992,6 +993,13 @@ mod icon_tests {
         let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
         assert_eq!(out[1]["contents"]["groupTree"]["children"][0]["fileType"], "folder.iconcomposer.icon");
         assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
+        // the same project (signature) with other fixed contents is another object: Swift Build keeps the first one
+        let mut other = doc.clone();
+        other[1]["contents"]["groupTree"]["children"][0]["path"] = "Other.icon".into();
+        std::fs::write(&pif, other.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out2: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        assert_ne!(out2[1]["signature"], out[1]["signature"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
