@@ -71,23 +71,55 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
         Some("Objective-C") => bail!("Objective-C code generation is not supported on this platform"),
         Some(_) => return usage("Incorrect language, should be \"Objective-C\" or \"Swift\""),
     }
-    for p in generate(Path::new(input), output, dry_run)? {
+    let style = Style { prefix: o.get("classPrefix").copied().unwrap_or(""), internal: o.get("visibility") == Some(&"project") };
+    for p in generate(Path::new(input), output, dry_run, &style)? {
         println!("{p}");
     }
     Ok(0)
 }
 
-/// Writes the Swift files of one intent definition into `out` (not with `dry_run`); their paths
-pub fn generate(input: &Path, out: &str, dry_run: bool) -> Result<Vec<String>> {
+/// How the generated classes are named and seen: -classPrefix, -visibility
+#[derive(Default)]
+pub struct Style<'a> {
+    pub prefix: &'a str,
+    /// -visibility project: `internal` (public and private both give `public`)
+    pub internal: bool,
+}
+
+/// Writes the Swift files of one intent definition into `out` (not with `dry_run`); their paths. Customized system
+/// intents (INIntentType System) get none. The class prefix goes before every generated type's name where it stands
+/// as a word (not inside selectors), and on the file names
+pub fn generate(input: &Path, out: &str, dry_run: bool, style: &Style) -> Result<Vec<String>> {
     let m = load(input)?;
     let list = |k: &str| m.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_dictionary).collect::<Vec<_>>();
     let mut files = vec![];
-    for d in list("INIntents") {
-        files.push(intent_file(&Intent::new(d))?);
+    let mut names = vec![];
+    for d in list("INIntents").into_iter().filter(|d| s(d, "INIntentType") != Some("System")) {
+        let it = Intent::new(d);
+        names.push(format!("{}Intent", it.name));
+        files.push(intent_file(&it)?);
     }
-    files.extend(list("INEnums").into_iter().map(enum_file));
+    for d in list("INEnums") {
+        names.push(s(d, "INEnumName").unwrap_or_default().to_string());
+        files.push(enum_file(d));
+    }
     for d in list("INTypes") {
+        names.push(s(d, "INTypeName").unwrap_or_default().to_string());
         files.push(type_file(d)?);
+    }
+    if !style.prefix.is_empty() && !names.is_empty() {
+        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        let re = regex_lite::Regex::new(&format!(r"\b({})", names.iter().map(|n| regex_lite::escape(n)).collect::<Vec<_>>().join("|"))).unwrap();
+        for (name, text) in &mut files {
+            *name = format!("{}{name}", style.prefix);
+            *text = re.replace_all(text, |c: &regex_lite::Captures| format!("{}{}", style.prefix, &c[1])).into_owned();
+        }
+    }
+    if style.internal {
+        let re = regex_lite::Regex::new(r"\bpublic\b").unwrap();
+        for (_, text) in &mut files {
+            *text = re.replace_all(text, "internal").into_owned();
+        }
     }
     use super::xcbuild::path::{join, normpath};
     let paths: Vec<String> = files.iter().map(|(n, _)| normpath(&join(out, n))).collect();

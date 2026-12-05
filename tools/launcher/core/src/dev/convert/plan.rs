@@ -421,7 +421,7 @@ impl Generator {
                 self.warn(format!("{e:#}"));
                 continue;
             }
-            match crate::dev::intentbuilder::generate(std::path::Path::new(&self.proj(p)), &dir, false) {
+            match crate::dev::intentbuilder::generate(std::path::Path::new(&self.proj(p)), &dir, false, &Default::default()) {
                 Ok(files) => out.extend(files.into_iter().map(|f| (format!("Sources/{target}/Generated/{}/{}", basename(p), basename(&f)), super::super::xcbuild::path::abspath(&f)))),
                 Err(e) => self.warn(format!("intentbuilderc failed for {p} (rc=1): error: {e:#}")),
             }
