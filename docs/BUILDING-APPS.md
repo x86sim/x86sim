@@ -88,6 +88,9 @@ Notes per toolchain:
   (`PlugIns/<name>.appex`), the icons (`actool`), the storyboards the Runner target lists (`ibtool`) and the
   Info.plist with the configuration's settings. It writes `DIR/build/ios-linux/Runner.ipa` (unsigned: `--install`
   signs and installs it with xtool, as `x86sim dev device` does) and a dSYM per image in `build/ios-linux/dSYMs`.
+  A project that pins its Flutter for FVM (`.fvmrc`, `.fvm/fvm_config.json`) builds with that version when FVM has it
+  (`.fvm/flutter_sdk`, `$FVM_CACHE_PATH/versions/<v>`, `~/fvm/versions/<v>`; `FLUTTER` still wins); its gen_snapshot
+  comes from `FLUTTER=<that flutter> x86sim dev setup flutter`.
   `KEY=VALUE` arguments are `--dart-define`s. Env: `BUNDLE_ID`, `BUILD_NAME`, `BUILD_NUMBER`, `MIN_IOS` (defaults:
   the Runner target's settings in the configuration and `pubspec.yaml`), `FLAVOR` and `TARGET` (`flutter build ios
   --flavor` and `-t`: the scheme and its Release configuration with Flutter's own matching), `SPLIT_DEBUG_INFO` and

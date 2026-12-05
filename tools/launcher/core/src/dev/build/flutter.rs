@@ -5,6 +5,9 @@
 //! <app>/build/ios-linux/Runner.ipa (unsigned: `xtool install` signs it; `x86sim dev flutter ship` for the App Store)
 //! and build/ios-linux/dSYMs.
 //!
+//! Flutter: FLUTTER, else the version the project pins for FVM (.fvmrc, .fvm/fvm_config.json) when FVM has it
+//! (the project's .fvm/flutter_sdk, $FVM_CACHE_PATH/versions/<v>, ~/fvm/versions/<v>), else flutter on PATH.
+//!
 //! Env: FLUTTER, BUNDLE_ID, BUILD_NAME, BUILD_NUMBER, MIN_IOS (defaults: the Runner target's settings in the
 //! configuration, pubspec.yaml); FLAVOR / TARGET (`flutter build ios --flavor` / `-t`); STRIP_FRAMEWORKS (frameworks left
 //! out); SPLIT_DEBUG_INFO, DART_OBFUSCATION; WEAK_FRAMEWORKS (default SwiftUICore; empty: none), WEAK_IMPORTS; XTOOL.
@@ -21,6 +24,32 @@ use std::process::{Command, Stdio};
 
 fn fail(msg: impl Into<String>) -> anyhow::Error {
     Exit(1, msg.into()).into()
+}
+
+/// The Flutter version an FVM pin names for APP: (version, the directory holding the pin), from the nearest .fvmrc
+/// (FVM 3: "flutter") or .fvm/fvm_config.json (FVM 2: "flutterSdkVersion") at or above it
+pub fn fvm_pin(app: &Path) -> Option<(String, PathBuf)> {
+    app.ancestors().find_map(|d| {
+        [(".fvmrc", "flutter"), (".fvm/fvm_config.json", "flutterSdkVersion")].iter().find_map(|(f, k)| {
+            let j: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(f)).ok()?).ok()?;
+            Some((j[*k].as_str().filter(|v| !v.is_empty())?.to_string(), d.to_path_buf()))
+        })
+    })
+}
+
+/// The flutter that builds APP (see the module comment) and, when the project pins one FVM lacks, a note
+fn flutter_for(app: &Path) -> Result<(PathBuf, Option<String>)> {
+    if let Some(f) = env("FLUTTER") {
+        return Ok((PathBuf::from(f), None));
+    }
+    let path = || crate::dev::which("flutter").ok_or_else(|| fail("flutter is not on PATH; set FLUTTER"));
+    let Some((v, at)) = fvm_pin(app) else { return Ok((path()?, None)) };
+    let cache = std::env::var_os("FVM_CACHE_PATH").filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| crate::dev::home().join("fvm"));
+    let pinned = [at.join(".fvm/flutter_sdk"), cache.join("versions").join(&v)].into_iter().map(|r| r.join("bin/flutter")).find(|f| f.is_file());
+    match pinned {
+        Some(f) => Ok((f, None)),
+        None => Ok((path()?, Some(format!("the project pins Flutter {v} for FVM ({}), not installed: building with flutter on PATH (`fvm install {v}`, or a clone of that tag in {})", at.display(), cache.join("versions").join(&v).display())))),
+    }
 }
 
 /// The last N lines of a log, or its lines matching "error" (the first N)
@@ -79,7 +108,10 @@ fn cp(args: &[&OsStr]) -> Result<()> {
 pub fn build(dir: &Path, defines: &[String], install: bool, say: Say) -> Result<PathBuf> {
     let app = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?;
     let ios = app.join("ios");
-    let flutter = env("FLUTTER").map(PathBuf::from).or_else(|| crate::dev::which("flutter")).ok_or_else(|| fail("flutter is not on PATH; set FLUTTER"))?;
+    let (flutter, note) = flutter_for(&app)?;
+    if let Some(n) = note {
+        say(&n);
+    }
     let flutter_root = std::fs::canonicalize(&flutter)?.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
     let sdkb = crate::dev::shims::bundle();
     ensure!(sdkb.is_dir(), fail("no Darwin SDK bundle: x86sim dev setup sdk"));
@@ -92,7 +124,7 @@ pub fn build(dir: &Path, defines: &[String], install: bool, say: Say) -> Result<
     let missing: Vec<&str> = ["llvm-strip", "llvm-lipo", "llvm-otool", "llvm-install-name-tool", "llvm-ar", "rsync"].into_iter().filter(|t| crate::dev::which(t).is_none()).collect();
     ensure!(missing.is_empty(), fail(format!("missing: {} (the llvm and rsync packages; docs/BUILDING-APPS.md lists them per distribution)", missing.join(" "))));
     let gs = std::fs::read(flutter_root.join("bin/cache/artifacts/engine/ios-release/gen_snapshot_arm64")).unwrap_or_default();
-    ensure!(gs.starts_with(b"\x7fELF"), fail("Flutter's iOS gen_snapshot is not the Linux build: x86sim dev setup flutter"));
+    ensure!(gs.starts_with(b"\x7fELF"), fail(format!("Flutter's iOS gen_snapshot is not the Linux build: {}x86sim dev setup flutter", if crate::dev::which("flutter").is_some_and(|p| p == flutter) { String::new() } else { format!("FLUTTER={} ", flutter.display()) })));
 
     // the configuration and scheme (flutter build ios --flavor), then the Runner's settings in it
     let (configuration, flavor_opts) = match env("FLAVOR") {
@@ -476,4 +508,21 @@ pub fn build(dir: &Path, defines: &[String], install: bool, say: Say) -> Result<
         super::step(c, "xtool install", say)?;
     }
     Ok(bundle)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fvm_pins() {
+        let t = std::env::temp_dir().join(format!("x86sim-fvm-{}", std::process::id()));
+        let app = t.join("repo/app");
+        std::fs::create_dir_all(app.join(".fvm")).unwrap();
+        assert_eq!(super::fvm_pin(&app), None);
+        // FVM 2 beside the app; FVM 3's .fvmrc above it loses to the nearer pin
+        std::fs::write(t.join("repo/.fvmrc"), r#"{"flutter": "3.41.9"}"#).unwrap();
+        assert_eq!(super::fvm_pin(&app), Some(("3.41.9".into(), t.join("repo"))));
+        std::fs::write(app.join(".fvm/fvm_config.json"), r#"{"flutterSdkVersion": "3.24.0", "flavors": {}}"#).unwrap();
+        assert_eq!(super::fvm_pin(&app), Some(("3.24.0".into(), app.clone())));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 }
