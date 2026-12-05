@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder.WatchKit.Storyboard" version="3.0" toolsVersion="23504" targetRuntime="watchKit" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="ctl-00-001">
+    <device id="watch38"/>
+    <dependencies>
+        <deployment identifier="watchOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBWatchKitPlugin" version="23500"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="scn-00-001">
+            <objects>
+                <controller identifier="Controls" title="Controls" id="ctl-00-001" customClass="ControlsController" customModuleProvider="target">
+                    <items>
+                        <label alignment="left" text="Plain" id="lbl-00-001"/>
+                        <label width="0.5" height="20" alignment="center" verticalAlignment="bottom" text="Styled" textAlignment="right" numberOfLines="2" minimumScaleFactor="0.5" id="lbl-00-002">
+                            <color key="textColor" red="0.2" green="0.4" blue="0.6" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            <fontDescription key="font" type="boldSystem" pointSize="17"/>
+                        </label>
+                        <label alignment="right" text="Custom font" id="lbl-00-003">
+                            <color key="textColor" systemColor="systemRedColor"/>
+                            <fontDescription key="font" name="Avenir-Heavy" family="Avenir" pointSize="15"/>
+                        </label>
+                        <label alignment="left" hidden="YES" alpha="0.5" text="Styled text" id="lbl-00-004">
+                            <fontDescription key="font" style="UICTFontTextStyleTitle2"/>
+                            <accessibility key="accessibilityConfiguration" label="AX label" hint="AX hint" identifier="axid" value="AX value">
+                                <accessibilityTraits key="traits" button="YES" staticText="YES"/>
+                            </accessibility>
+                        </label>
+                        <label alignment="left" text="Italic" id="lbl-00-005">
+                            <color key="textColor" white="0.5" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                            <fontDescription key="font" type="italicSystem" pointSize="13"/>
+                        </label>
+                        <label alignment="left" text="Heavy" id="lbl-00-006">
+                            <color key="textColor" red="1" green="0.5" blue="0" alpha="0.5" colorSpace="custom" customColorSpace="displayP3"/>
+                            <fontDescription key="font" type="system" weight="heavy" pointSize="20"/>
+                        </label>
+                        <button width="1" alignment="left" title="Tap" id="btn-00-001">
+                            <color key="titleColor" red="1" green="0" blue="0" alpha="1" colorSpace="calibratedRGB"/>
+                            <color key="backgroundColor" white="0.2" alpha="1" colorSpace="calibratedWhite"/>
+                            <fontDescription key="font" type="system" pointSize="16"/>
+                            <connections>
+                                <action selector="tapped" destination="ctl-00-001" id="act-00-001"/>
+                            </connections>
+                        </button>
+                        <button alignment="left" enabled="NO" title="Disabled" backgroundImage="bg" id="btn-00-002"/>
+                        <imageView alignment="left" image="photo" contentMode="scaleAspectFill" id="img-00-001">
+                            <color key="tintColor" red="0" green="1" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        </imageView>
+                        <imageView width="40" height="40" alignment="left" image="anim" animationDuration="1.5" initiallyAnimated="NO" id="img-00-002"/>
+                        <separator alignment="left" id="sep-00-001">
+                            <color key="color" red="0.5" green="0.5" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        </separator>
+                        <switch width="1" alignment="left" value="YES" title="Switch" id="swt-00-001">
+                            <color key="color" red="0" green="0" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            <connections>
+                                <action selector="switched:" destination="ctl-00-001" id="act-00-002"/>
+                            </connections>
+                        </switch>
+                        <switch width="1" alignment="left" title="Off" id="swt-00-002"/>
+                        <slider width="1" alignment="left" value="3" maximum="10" steps="5" id="sld-00-001">
+                            <color key="color" red="1" green="1" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            <connections>
+                                <action selector="slid:" destination="ctl-00-001" id="act-00-003"/>
+                            </connections>
+                        </slider>
+                        <slider width="1" alignment="left" continuous="YES" value="0.5" minimumImage="minus" maximumImage="plus" steps="3" id="sld-00-002"/>
+                        <picker height="100" alignment="left" style="sequence" focusStyle="outline" indicatorMode="shownWhileFocused" id="pck-00-001">
+                            <connections>
+                                <action selector="picked:" destination="ctl-00-001" id="act-00-004"/>
+                            </connections>
+                        </picker>
+                        <picker height="50" alignment="left" id="pck-00-002"/>
+                        <timer alignment="left" textAlignment="center" format="short" previewedSeconds="3600" id="tmr-00-001">
+                            <fontDescription key="font" type="system" pointSize="30"/>
+                            <calendarUnit key="units" hour="YES" minute="YES" second="YES"/>
+                        </timer>
+                        <timer alignment="left" id="tmr-00-002"/>
+                        <dateLabel alignment="left" format="yyyy-MM-dd" id="dat-00-001"/>
+                        <dateLabel alignment="left" dateStyle="long" timeStyle="short" id="dat-00-002">
+                            <color key="textColor" red="1" green="0" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        </dateLabel>
+                        <map height="100" alignment="left" id="map-00-001"/>
+                        <movie width="1" height="100" alignment="left" videoGravity="resizeAspectFill" posterImage="poster" id="mov-00-001"/>
+                        <inlineMovie width="1" height="100" alignment="left" autoplays="NO" loops="YES" videoGravity="resize" id="ilm-00-001"/>
+                        <textField width="1" alignment="left" placeholder="Type" id="txf-00-001">
+                            <connections>
+                                <action selector="typed:" destination="ctl-00-001" id="act-00-005"/>
+                            </connections>
+                        </textField>
+                        <sceneKitScene width="1" height="100" alignment="left" id="scn-ks-001"/>
+                        <spriteKitScene width="1" height="100" alignment="left" scene="MyScene" preferredFramesPerSecond="30" id="spr-00-001"/>
+                        <nowPlayingView alignment="left" id="npv-00-001"/>
+                        <volumeControlView alignment="left" id="vcv-00-001"/>
+                        <paymentButton alignment="left" id="pay-00-001"/>
+                        <authorizationAppleIDButton alignment="left" id="aid-00-001"/>
+                        <activity alignment="left" id="act-ring-01"/>
+                        <homekitCamera width="1" height="100" alignment="left" id="hkc-00-001"/>
+                    </items>
+                    <connections>
+                        <outlet property="plainLabel" destination="lbl-00-001" id="out-00-001"/>
+                        <outlet property="theSwitch" destination="swt-00-001" id="out-00-002"/>
+                        <outlet property="slider" destination="sld-00-001" id="out-00-003"/>
+                        <outlet property="picker" destination="pck-00-001" id="out-00-004"/>
+                        <outlet property="timer" destination="tmr-00-001" id="out-00-005"/>
+                        <outlet property="map" destination="map-00-001" id="out-00-006"/>
+                    </connections>
+                </controller>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemRedColor">
+            <color red="1" green="0.23137254901960785" blue="0.18823529411764706" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <image name="photo" width="20" height="20"/>
+        <image name="bg" width="20" height="20"/>
+        <image name="anim" width="20" height="20"/>
+        <image name="minus" width="10" height="10"/>
+        <image name="plus" width="10" height="10"/>
+        <image name="poster" width="10" height="10"/>
+    </resources>
+</document>

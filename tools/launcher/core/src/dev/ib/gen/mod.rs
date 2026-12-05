@@ -9,6 +9,7 @@
 //! Every attribute and element of the document must be one this compiler handles or knowingly skips (Interface
 //! Builder-only state): anything else is refused, as the strict compiler does.
 mod color;
+pub(crate) use color::to_srgb;
 mod controller;
 mod layout;
 mod storyboard;

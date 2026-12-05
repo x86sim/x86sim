@@ -129,9 +129,12 @@ fn golden_storyboards() {
 
 #[test]
 fn command_line() {
-    assert_eq!(swift_module("Pkg_My-Target", &["a/Intermediates.noindex/Pkg.build/x".into(), "y".into()]), "My_Target");
-    assert_eq!(swift_module("Pkg_1x", &["Intermediates.noindex/Pkg.build/x".into()]), "_1x");
-    assert_eq!(swift_module("Other", &["Intermediates.noindex/Pkg.build/x".into()]), "Other");
+    assert_eq!(swift_module("Pkg_My-Target", &["a/Intermediates.noindex/Pkg.build/Debug-iphonesimulator/Pkg_My-Target.build/x".into(), "y".into()]), "My_Target");
+    assert_eq!(swift_module("Pkg_1x", &["Intermediates.noindex/Pkg.build/Debug/Pkg_1x-b.build/x".into()]), "_1x");
+    assert_eq!(swift_module("Other", &["Intermediates.noindex/Pkg.build/Debug/Other.build/x".into()]), "Other");
+    // an Xcode project's target whose module starts with the project name
+    let pomosh = "D/Build/Intermediates.noindex/Pomosh.build/Debug-watchsimulator/Pomosh Watch.build/Base.lproj";
+    assert_eq!(swift_module("Pomosh_Watch_Extension", &["--compilation-directory".into(), pomosh.into()]), "Pomosh_Watch_Extension");
     assert_eq!(deployment_target("16.6"), Some((16, 6)));
     assert_eq!(deployment_target("17"), Some((17, 0)));
     assert_eq!(deployment_target("x"), None);
