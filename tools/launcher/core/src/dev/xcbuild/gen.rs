@@ -568,7 +568,9 @@ impl Gen {
                         continue;
                     }
                     let stamp = path::join(&stamps, &format!("copy-{phase_i}.stamp"));
-                    let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| c.0.clone()).filter(|c| c.starts_with(&bb.dd))).collect();
+                    // another target's product (an .appex, a .framework: a folder no build line makes) is its done stamp
+                    let built = |c: &String| bb.product_owner.get(path::basename(c)).and_then(|o| self.done.get(o)).unwrap_or(c).clone();
+                    let oo: Vec<String> = prev.iter().cloned().chain(copies.iter().map(|c| &c.0).filter(|c| c.starts_with(&bb.dd)).map(built)).collect();
                     let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap: None, swift_submodule: None })?;
                     self.build_step(&nesc(&stamp), &st, &order_only(&oo), format!("Copy {tname}"));
                     prev = vec![stamp];

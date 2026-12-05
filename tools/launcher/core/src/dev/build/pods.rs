@@ -103,6 +103,13 @@ pub fn node_modules(d: &Path, say: Say) -> Result<Js> {
     Ok(js)
 }
 
+/// The app's React Native (node_modules/react-native): (major, minor)
+fn rn_version(d: &Path) -> Option<(u32, u32)> {
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join("node_modules/react-native/package.json")).ok()?).ok()?;
+    let mut v = j["version"].as_str()?.split('.').map(|n| n.parse().ok());
+    Some((v.next()??, v.next()??))
+}
+
 /// The ios/ workspace pod install made: (ios dir, workspace)
 fn workspace(d: &Path) -> Option<(PathBuf, PathBuf)> {
     let ios = d.join("ios");
@@ -129,6 +136,11 @@ fn prepare(d: &Path, kind: Kind, say: Say) -> Result<Js> {
     if lock.is_none() || lock != manifest || mtime(&ios.join("Podfile")) > mtime(&ios.join("Pods/Manifest.lock")) || workspace(d).is_none() {
         let mut c = js.cmd(crate::dev::setup::pods::pod().context("CocoaPods is not installed: x86sim dev setup cocoapods")?);
         c.arg("install").current_dir(&ios);
+        // React Native 0.82 dropped the old architecture: use_react_native! sets RCT_NEW_ARCH_ENABLED=1, but pods
+        // the Podfile reads before it (use_expo_modules!, use_native_modules!) check it already
+        if std::env::var_os("RCT_NEW_ARCH_ENABLED").is_none() && rn_version(d).is_some_and(|v| v >= (0, 82)) {
+            c.env("RCT_NEW_ARCH_ENABLED", "1");
+        }
         titled(c, "pod install", say)?;
     }
     Ok(js)
@@ -255,6 +267,11 @@ mod tests {
         assert_eq!(super::pm_pin(&app).as_deref(), Some("bun"));
         std::fs::write(app.join("package.json"), r#"{"packageManager": "yarn@4.5.0+sha512.abc"}"#).unwrap();
         assert_eq!(super::pm_pin(&app).as_deref(), Some("yarn"));
+        // React Native's version
+        assert_eq!(super::rn_version(&app), None);
+        std::fs::create_dir_all(app.join("node_modules/react-native")).unwrap();
+        std::fs::write(app.join("node_modules/react-native/package.json"), r#"{"version": "0.83.9"}"#).unwrap();
+        assert_eq!(super::rn_version(&app), Some((0, 83)));
         std::fs::remove_dir_all(&t).unwrap();
     }
 }

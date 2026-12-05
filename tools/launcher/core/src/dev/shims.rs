@@ -447,10 +447,12 @@ pub fn codesign_flutter(args: Vec<OsString>) -> Result<i32> {
 }
 
 /// The toolchain's clang, linking with the SDK bundle's ld64.lld (the toolchain's lld refuses iOS; without
-/// -mlinker-version clang assumes an old linker and leaves out -platform_version)
+/// -mlinker-version clang assumes an old linker and leaves out -platform_version); the platform from -isysroot's SDK
+/// when the arguments name no target, as Apple's clang
 pub fn clang(args: Vec<OsString>) -> Result<i32> {
     let ld = format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display());
-    exec(toolchain().join("clang"), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], args].concat())
+    let target = super::xcrun::sysroot_target(&strings(args.clone())).map_or(vec![], |t| t.map(OsString::from).to_vec());
+    exec(toolchain().join("clang"), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], target, args].concat())
 }
 
 pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {

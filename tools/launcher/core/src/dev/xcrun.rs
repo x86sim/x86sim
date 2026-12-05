@@ -145,6 +145,20 @@ const PLATFORMS: [(&str, &str, &str); 9] = [
     ("macosx", "MacOSX", "macos"),
 ];
 
+/// clang's `-target ARCH-apple-OS` for arguments with no target and an -isysroot in an Apple SDK, as Apple's clang reads
+/// the platform from the SDK (`$(xcrun -find cc) -arch arm64 -isysroot .../iPhoneOS.sdk`, RN's ios-configure-glog.sh);
+/// the deployment target stays clang's (-m*-version-min, else the SDK's)
+pub(crate) fn sysroot_target(args: &[String]) -> Option<[String; 2]> {
+    if args.iter().any(|x| matches!(x.as_str(), "-target" | "--target" | "-triple") || x.starts_with("--target=") || x.starts_with("-target=")) {
+        return None;
+    }
+    let root = args.windows(2).filter(|w| w[0] == "-isysroot").map(|w| w[1].as_str()).next_back()?;
+    let sdk = Path::new(root).file_name()?.to_str()?;
+    let os = PLATFORMS.iter().find(|p| sdk.starts_with(p.1))?.2;
+    let arch = args.windows(2).filter(|w| w[0] == "-arch").map(|w| w[1].as_str()).next_back().unwrap_or("arm64");
+    Some(["-target".into(), format!("{arch}-apple-{os}")])
+}
+
 /// SDK name (or a name it starts with: iphonesimulator27.2) -> (platform dir, clang's OS)
 fn platform_of(sdk: &str) -> Option<(&'static str, &'static str)> {
     PLATFORMS.iter().find(|p| sdk.starts_with(p.0)).map(|p| (p.1, p.2))
@@ -600,6 +614,15 @@ mod tests {
     }
 
     const SIM: &str = "/b/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk";
+
+    #[test]
+    fn sysroot_targets() {
+        let t = |x: &str| super::sysroot_target(&v(x)).map(|a| a.join(" "));
+        assert_eq!(t("-arch arm64 -isysroot /b/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk c.c").as_deref(), Some("-target arm64-apple-ios"));
+        assert_eq!(t("-arch x86_64 -isysroot /s/iPhoneSimulator27.0.sdk c.c").as_deref(), Some("-target x86_64-apple-ios-simulator"));
+        assert_eq!(t("-target arm64-apple-ios -isysroot /s/iPhoneOS.sdk c.c"), None);
+        assert_eq!(t("-isysroot /usr c.c"), None);
+    }
 
     #[test]
     fn single_dash_options() {
