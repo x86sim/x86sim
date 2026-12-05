@@ -56,6 +56,27 @@ const PER_RUN: [&str; 4] = ["X86SIM_SWBUILD_EVENTS", "X86SIM_SWBUILD_REAL", "X86
 /// `x86sim tool swbuild-events` (sweetpad's SWEETPAD_SWBUILD): Swift Build's swbuild, its length-prefixed JSON message
 /// stream passed through unchanged, each message also written with the time it arrived ("_t") as one JSON line to
 /// $X86SIM_SWBUILD_EVENTS. X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS=1: the build request's continueBuildingAfterErrors set
+/// The command that runs sweetpad in a mount namespace with /usr/bin/what (bwrap: a tmp overlay on /usr/bin and
+/// x86Sim's `what` bound into it), for a project with Core ML models (sweetpad::run): Swift Build has its client
+/// (sweetpad) run `/usr/bin/what -q coremlc` for coremlc's version, and Linux has no `what`. Nothing else changes for
+/// the build; coremlc runs Darling rootless inside it. None when the system has a /usr/bin/what, or bwrap cannot make
+/// the namespace (the build then fails on `what` as before, with a line saying why)
+pub fn what_namespace() -> Option<(PathBuf, Vec<String>)> {
+    if Path::new("/usr/bin/what").exists() {
+        return None;
+    }
+    let bwrap = crate::dev::which("bwrap")?;
+    let what = crate::dev::tools::shim_path("what", "what")?;
+    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--overlay-src", "/usr/bin", "--tmp-overlay", "/usr/bin", "--ro-bind"].map(String::from).to_vec();
+    a.extend([what.display().to_string(), "/usr/bin/what".into(), "--die-with-parent".into(), "--".into()]);
+    let ok = Command::new(&bwrap).args(&a).arg("/usr/bin/what").arg("-q").arg(&what).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("x86sim: bwrap cannot give Swift Build a /usr/bin/what here (unprivileged user namespaces with overlayfs are needed); Core ML models will not build");
+        return None;
+    }
+    Some((bwrap, a))
+}
+
 pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     if args.first().is_some_and(|a| a == "--record") {
