@@ -1,0 +1,2 @@
+coremlc: error: usage: coremlc <command> <inputdocument> <outputpath> [options ...]
+

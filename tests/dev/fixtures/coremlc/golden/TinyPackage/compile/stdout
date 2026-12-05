@@ -1,0 +1,6 @@
+$OUT/TinyPackage.mlmodelc/coremldata.bin
+$OUT/TinyPackage.mlmodelc/model.espresso.shape
+$OUT/TinyPackage.mlmodelc/model.espresso.weights
+$OUT/TinyPackage.mlmodelc/model.espresso.net
+$OUT/TinyPackage.mlmodelc/model/coremldata.bin
+$OUT/TinyPackage.mlmodelc/neural_network_optionals/coremldata.bin

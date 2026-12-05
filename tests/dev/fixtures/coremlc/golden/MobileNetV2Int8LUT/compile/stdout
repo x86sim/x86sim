@@ -1,0 +1,6 @@
+$OUT/MobileNetV2Int8LUT.mlmodelc/coremldata.bin
+$OUT/MobileNetV2Int8LUT.mlmodelc/model.espresso.weights
+$OUT/MobileNetV2Int8LUT.mlmodelc/model.espresso.shape
+$OUT/MobileNetV2Int8LUT.mlmodelc/model.espresso.net
+$OUT/MobileNetV2Int8LUT.mlmodelc/model/coremldata.bin
+$OUT/MobileNetV2Int8LUT.mlmodelc/neural_network_optionals/coremldata.bin

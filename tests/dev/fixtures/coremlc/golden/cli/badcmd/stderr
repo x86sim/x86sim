@@ -1,0 +1,3 @@
+coremlc: error: unexpected command name frobnicate
+coremlc: error: usage: coremlc <command> <inputdocument> <outputpath> [options ...]
+
