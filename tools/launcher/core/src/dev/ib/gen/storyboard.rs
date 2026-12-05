@@ -303,8 +303,15 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
             };
             pairs.push((k, t));
         }
-        // segue templates the view triggers are filled in below
-        let d = g.dict("NSDictionary", &pairs);
+        // segue templates the view triggers are filled in below; controllers whose view reaches nothing share one
+        // empty table
+        let d = match g.empty_ext.filter(|_| up.is_empty()) {
+            Some(d) => d,
+            None => g.dict("NSDictionary", &pairs),
+        };
+        if up.is_empty() {
+            g.empty_ext = Some(d);
+        }
         g.r(o, "UIExternalObjectsTableForViewLoading", d);
         g.s(o, "UINibName", &vn);
         g.pending_ext.push((d, up, vc));
@@ -434,7 +441,11 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
                 // like a navigation bar: zero wide, 54 pt tall at the frame's y
                 let y = g.frame_of(bar).map_or(0.0, |f| f[1]);
                 let b = view::view(g, bar, Some((0.0, 54.0)))?;
-                g.b.set(b, "UICenter", super::super::geom(&[0.0, y + 27.0]));
+                // that size and flexible width and top margin whatever the document says (a frame or none)
+                g.b.objs[b].values.retain(|(k, _)| !matches!(k.as_str(), "UIBounds" | "UICenter" | "UIAutoresizingMask"));
+                g.geom(b, "UIBounds", &[0.0, 0.0, 0.0, 54.0]);
+                g.geom(b, "UICenter", &[0.0, y + 27.0]);
+                g.i(b, "UIAutoresizingMask", 10);
                 g.r(b, "UIDelegate", o);
                 // the bar's items: the children's tab bar items
                 let items: Vec<usize> = kids.iter().filter_map(|&k| g.b.objs[k].values.iter().find(|(kk, _)| kk == "UITabBarItem").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None })).collect();
