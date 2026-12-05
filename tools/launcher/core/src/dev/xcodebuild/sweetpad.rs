@@ -48,6 +48,14 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
         env.push(("X86SIM_SWIFT_EXEC_MANIFEST".into(), own));
     }
     env.push(("SWIFT_EXEC_MANIFEST".into(), manifest.display().to_string()));
+    // SourceKit for Linux builds of SwiftLint (and other SourceKitten tools) a script phase builds and runs: it is
+    // the host Swift toolchain's lib/libsourcekitdInProc.so, which they find only through this variable or /usr/lib
+    if std::env::var_os("LINUX_SOURCEKIT_LIB_PATH").is_none() {
+        let lib = crate::dev::which("swift").and_then(|s| std::fs::canonicalize(s).ok()).and_then(|s| s.parent()?.parent().map(|p| p.join("lib")));
+        if let Some(lib) = lib.filter(|l| l.join("libsourcekitdInProc.so").is_file()) {
+            env.push(("LINUX_SOURCEKIT_LIB_PATH".into(), lib.display().to_string()));
+        }
+    }
     // KMP's script phase: embedAndSignAppleFrameworkForXcode, which Gradle registers only on a Mac
     env.extend(crate::dev::build::kmp::xcode_env()?);
     if std::env::var("TMPDIR").map_or(true, |t| t.is_empty()) {
