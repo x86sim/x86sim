@@ -874,7 +874,8 @@
    "prep": [
     "run:git lfs install --local >/dev/null && git lfs pull && make audio fonts secrets && W=$(mktemp) && curl -sfL https://raw.githubusercontent.com/dwyl/english-words/20f5cc9b3f0ccc8ce45d814c532b7c2031bba31c/words_alpha.txt | tr -d '\\r' > $W && sed \"s#/usr/share/dict/words#$W#\" Makefile > Makefile.corpus && make -f Makefile.corpus words-import-sqlite && rm -f $W Makefile.corpus"
    ],
-   "note": "make bootstrap-client (README) with a public word list: its dictionary import reads macOS's /usr/share/dict/words"
+   "note": "make bootstrap-client (README) with a public word list: its dictionary import reads macOS's /usr/share/dict/words",
+   "apple": "build fails with Xcode 27.2 too: swift-dependencies 1.3.7 (its pin), WithDependencies.swift:71 'sending' result risks causing data races"
   },
   {
    "id": "mastodon",
