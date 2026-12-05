@@ -603,11 +603,15 @@ pub fn install_name_tool(args: Vec<OsString>) -> Result<i32> {
 }
 
 /// xcodebuild for Flutter, CocoaPods and xcbuild's script phases: -version from the SDK xtool built (Flutter and React
-/// Native ask it); builds of a workspace, a project or a Swift package go to xcbuild
+/// Native ask it); -create-xcframework as xcodebuild's (a Podfile's own script runs it); builds of a workspace, a project
+/// or a Swift package go to xcbuild
 pub fn xcodebuild_flutter(args: Vec<OsString>) -> Result<i32> {
     if args.iter().all(|a| a.is_empty()) || args.iter().any(|a| a == "-version") {
         xcode_version();
         return Ok(0);
+    }
+    if args.iter().any(|a| a == "-create-xcframework") {
+        return super::xcodebuild::archive::create_xcframework(&args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
     }
     super::xcbuild::run(args)
 }

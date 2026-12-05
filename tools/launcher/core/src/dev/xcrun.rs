@@ -92,6 +92,38 @@ pub fn command_v(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(name)).find(|p| ok(p))
 }
 
+/// xcrun's options as `--NAME`, a find last (`--find TOOL`): Apple's xcrun takes `-find`, `-show-sdk-path`, ... too, and
+/// its find names the tool where the tool goes (React Native's ios-configure-glog.sh runs `xcrun -find -sdk iphoneos
+/// cc`); the tool's own arguments stay as they are
+fn long_options(args: Vec<String>) -> Vec<String> {
+    const LONG: &[&str] = &["sdk", "toolchain", "run", "log", "verbose", "no-cache", "kill-cache", "version", "show-sdk-path", "show-sdk-version",
+        "show-sdk-build-version", "show-sdk-platform-path", "show-sdk-platform-version", "show-toolchain-path"];
+    let (mut out, mut find) = (vec![], false);
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let name = a.trim_start_matches('-').to_string();
+        match name.as_str() {
+            _ if !a.starts_with('-') => {
+                if find {
+                    out.push("--find".into());
+                }
+                out.push(a);
+                break;
+            }
+            "find" | "f" => find = true,
+            n if LONG.contains(&n) => {
+                out.push(format!("--{n}"));
+                if matches!(n, "sdk" | "toolchain") {
+                    out.extend(it.next());
+                }
+            }
+            _ => out.push(a),
+        }
+    }
+    out.extend(it);
+    out
+}
+
 fn log_call(var: &str, args: &[String]) {
     if let Some(f) = std::env::var_os(var).filter(|v| !v.is_empty()) {
         use std::io::Write;
@@ -157,7 +189,7 @@ fn exec_do(d: Do) -> Result<i32> {
 // ------------------------------------------------------------------------------------------------ the general xcrun
 
 pub fn run(argv: Vec<OsString>) -> Result<i32> {
-    let args = strings(argv);
+    let args = long_options(strings(argv));
     if args.first().is_some_and(|a| a == "xcresulttool") {
         // Apple's own xcresulttool, from the user's Xcode.xip, run in a booted device
         let e = Command::new(crate::aot::bin()).arg("xcresulttool").args(&args[1..]).exec();
@@ -252,7 +284,7 @@ fn general(args: &[String], l: &dyn Look) -> Do {
 // ------------------------------------------------------------------------------------------------ Carthage's
 
 pub fn run_carthage(argv: Vec<OsString>) -> Result<i32> {
-    let args = strings(argv);
+    let args = long_options(strings(argv));
     log_call("XCRUN_LOG", &args);
     exec_do(carthage(&args, &Host)?)
 }
@@ -312,7 +344,7 @@ struct SdkSimulator {
 // ------------------------------------------------------------------------------------------------ .NET's
 
 pub fn run_dotnet(argv: Vec<OsString>) -> Result<i32> {
-    let args = strings(argv);
+    let args = long_options(strings(argv));
     log_call("XCRUN_LOG", &args);
     exec_do(dotnet(&args, &Host))
 }
@@ -568,6 +600,17 @@ mod tests {
     }
 
     const SIM: &str = "/b/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk";
+
+    #[test]
+    fn single_dash_options() {
+        let l = |x: &str| super::long_options(v(x)).join(" ");
+        assert_eq!(l("-find -sdk iphoneos cc"), "--sdk iphoneos --find cc");
+        assert_eq!(l("--find xcodebuild"), "--find xcodebuild");
+        assert_eq!(l("-f clang"), "--find clang");
+        assert_eq!(l("-sdk iphonesimulator -show-sdk-path"), "--sdk iphonesimulator --show-sdk-path");
+        assert_eq!(l("-sdk iphoneos clang -version"), "--sdk iphoneos clang -version");
+        assert_eq!(l("clang -find x"), "clang -find x");
+    }
 
     /// the general xcrun (the fork's linux-bin/xcrun over flutter/shims/xcrun; rust/bin/xcrun was a link to it)
     #[test]

@@ -12,7 +12,7 @@ use super::{path_first, titled, xcode, Say};
 use crate::dev::project::{has_dep, package_json, shell_native_dir};
 use crate::dev::setup::pods::{bin_dir as pod_bin, pod, pod_home, tempdir};
 use crate::dev::tools::{self, Place};
-use crate::dev::{assets, command, data_dir, pins, stream, Kind};
+use crate::dev::{assets, data_dir, pins, stream, Kind};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -45,10 +45,11 @@ fn prepare(d: &Path, kind: Kind, say: Say) -> Result<()> {
         Kind::Unity => return unity_export(d, &native, say),
         _ => {}
     }
-    let pm = super::pods::node_modules(d, say)?;
+    let js = super::pods::node_modules(d, say)?;
+    let pm = js.pm.as_str();
     let mut pj = package_json(d).unwrap_or_default();
     let cmd = |args: &[&str]| {
-        let mut c = command(args[0]);
+        let mut c = js.cmd(args[0]);
         c.args(&args[1..]).current_dir(d);
         c
     };
@@ -75,7 +76,7 @@ fn prepare(d: &Path, kind: Kind, say: Say) -> Result<()> {
         }
         Kind::Cordova => {
             let local = d.join("node_modules/.bin/cordova");
-            let mut c = if local.exists() { command(&local) } else { cmd(&["npx", "--yes", "cordova"]) };
+            let mut c = if local.exists() { js.cmd(&local) } else { cmd(&["npx", "--yes", "cordova"]) };
             // prepare adds the platform package.json lists when it is missing, then copies www/ and config.xml
             c.args(["prepare", "ios", "--no-telemetry"]).current_dir(d);
             with_pod(&mut c);
