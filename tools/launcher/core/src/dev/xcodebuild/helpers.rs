@@ -103,7 +103,13 @@ fn quote_toolsets(file: &Path) -> Result<()> {
 /// - Core ML models' generated classes: a model in a Sources phase gets Xcode's default code generation visibility,
 ///   "project" (an internal Swift class, no headers copied), where the PIF names none (no code generation);
 /// - a .strings file's encoding when it starts with a UTF-16 or UTF-32 byte order mark and the project names none:
-///   Xcode reads it from the file, and Swift Build detects encodings only on macOS (the SDK's default here is UTF-8)
+///   Xcode reads it from the file, and Swift Build detects encodings only on macOS (the SDK's default here is UTF-8);
+/// - a Swift package's project is a package (isPackage): without it Swift Build does not take a package product in a
+///   Link Binary phase for the package product it is, evaluates its name ($(WRAPPER_NAME)) as the linking target's
+///   own product and makes the target depend on another target with that product name (Backyard Birds' watch app on
+///   its iPhone app, a dependency cycle). For the same reason a package framework product named $(WRAPPER_NAME) gets
+///   its concrete name (<PRODUCT_NAME>.framework, when every configuration names the same product): Swift Build
+///   resolves a Link Binary entry's name in the linking target's scope, where $(WRAPPER_NAME) is that target's own
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -153,12 +159,28 @@ fn fix_pif(pif: &Path) -> Result<()> {
     let mut renamed: std::collections::HashMap<String, String> = Default::default();
     let resign = |sig: &str| -> String {
         use md5::Digest;
-        let (head, _) = sig.split_once("hash=").unwrap_or((sig, ""));
         let h: String = md5::Md5::digest(format!("{sig}:x86sim-pif")).iter().map(|b| format!("{b:02x}")).collect();
-        format!("{head}hash={h}")
+        match sig.split_once("hash=") {
+            Some((head, _)) => format!("{head}hash={h}"),
+            None => h,
+        }
     };
     for obj in doc.as_array_mut().into_iter().flatten() {
         let mut changed = false;
+        let package = obj["type"] == "project" && obj.pointer("/contents/path").and_then(|p| p.as_str()).is_some_and(|p| p.ends_with("/Package.swift"));
+        if let (true, Some(c)) = (package, obj.get_mut("contents").and_then(|c| c.as_object_mut())) {
+            if !c.contains_key("isPackage") {
+                c.insert("isPackage".into(), "true".into());
+                changed = true;
+            }
+        }
+        if obj["type"] == "target" && obj.pointer("/contents/productReference/name").and_then(|n| n.as_str()) == Some("$(WRAPPER_NAME)") && obj.pointer("/contents/productTypeIdentifier").and_then(|t| t.as_str()) == Some("com.apple.product-type.framework") {
+            let names: std::collections::BTreeSet<&str> = obj.pointer("/contents/buildConfigurations").and_then(|c| c.as_array()).into_iter().flatten().map(|c| c.pointer("/buildSettings/PRODUCT_NAME").and_then(|n| n.as_str()).unwrap_or("")).collect();
+            if let Some(n) = names.first().filter(|n| names.len() == 1 && !n.is_empty() && !n.contains('$')).map(|n| format!("{n}.framework")) {
+                obj["contents"]["productReference"]["name"] = n.into();
+                changed = true;
+            }
+        }
         if let Some(root) = obj.pointer("/contents/projectDirectory").and_then(|d| d.as_str()).map(PathBuf::from) {
             if let Some(tree) = obj.pointer_mut("/contents/groupTree") {
                 changed |= strings_encodings(tree, &root, &root);
@@ -187,8 +209,13 @@ fn fix_pif(pif: &Path) -> Result<()> {
         for obj in doc.as_array_mut().into_iter().flatten() {
             let mut hit = false;
             for c in obj.pointer_mut(&format!("/contents/{list}")).and_then(|l| l.as_array_mut()).into_iter().flatten() {
-                if let Some(n) = c.as_str().and_then(|s| renamed.get(s)) {
-                    *c = n.clone().into();
+                // (an object renamed twice: changed itself, then for a renamed child)
+                let mut n = c.as_str().and_then(|s| renamed.get(s)).cloned();
+                while let Some(next) = n.as_deref().and_then(|s| renamed.get(s)) {
+                    n = Some(next.clone());
+                }
+                if let Some(n) = n {
+                    *c = n.into();
                     hit = true;
                 }
             }
@@ -769,7 +796,8 @@ mod strings_encoding_tests {
         }
         let file = |l: &str| serde_json::json!({"type": "file", "fileType": "text.plist.strings", "sourceTree": "<group>", "path": format!("{l}.lproj/Localizable.strings")});
         let doc = serde_json::json!([
-            {"type": "workspace", "signature": "WORKSPACE@v11_hash=w0", "contents": {"projects": ["PROJECT@v11_hash=p0"]}},
+            {"type": "workspace", "signature": "WORKSPACE@v11_hash=w0", "contents": {"projects": ["PROJECT@v11_hash=p0", "PROJECT@v11_hash=k0"]}},
+            {"type": "project", "signature": "PROJECT@v11_hash=k0", "contents": {"path": "/src/Lib/Package.swift", "targets": []}},
             {"type": "project", "signature": "PROJECT@v11_hash=p0", "contents": {"projectDirectory": d, "targets": [], "groupTree": {
                 "type": "group", "sourceTree": "<group>", "path": "", "children": [{"type": "group", "sourceTree": "<group>", "path": "Translations", "children": [
                     {"type": "variantGroup", "sourceTree": "<group>", "path": "", "children": [file("th"), file("en"), file("ja")]}]}]}}}
@@ -778,6 +806,10 @@ mod strings_encoding_tests {
         std::fs::write(&pif, doc.to_string()).unwrap();
         super::fix_pif(&pif).unwrap();
         let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        // the package project is one, under a new signature
+        assert_eq!(out[1]["contents"]["isPackage"], "true");
+        assert_eq!(out[0]["contents"]["projects"][1], out[1]["signature"]);
+        let out = serde_json::Value::Array(vec![out[0].clone(), out[2].clone()]);
         let files = &out[1]["contents"]["groupTree"]["children"][0]["children"][0]["children"];
         assert_eq!(files[0]["fileTextEncoding"], "utf-16");
         assert!(files[1].get("fileTextEncoding").is_none());
@@ -785,6 +817,32 @@ mod strings_encoding_tests {
         // the project changed: a new signature, and the workspace lists it
         assert_ne!(out[1]["signature"], "PROJECT@v11_hash=p0");
         assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod package_product_tests {
+    #[test]
+    fn package_products_named_and_renames_followed() {
+        let d = std::env::temp_dir().join(format!("x86sim-pifpkg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let conf = |n: &str| serde_json::json!({"name": n, "buildSettings": {"PRODUCT_NAME": "UI"}});
+        let doc = serde_json::json!([
+            {"type": "workspace", "signature": "WORKSPACE@v11_hash=w0", "contents": {"projects": ["pk"]}},
+            {"type": "project", "signature": "pk", "contents": {"path": "/src/UI/Package.swift", "targets": ["t0"]}},
+            {"type": "target", "signature": "t0", "contents": {"productTypeIdentifier": "com.apple.product-type.framework",
+                "productReference": {"name": "$(WRAPPER_NAME)", "type": "file"}, "buildConfigurations": [conf("Debug"), conf("Release")]}}
+        ]);
+        let pif = d.join("workspace.pif.json");
+        std::fs::write(&pif, doc.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        assert_eq!(out[2]["contents"]["productReference"]["name"], "UI.framework");
+        // the project changed twice (a package, then a renamed target): each list names the last signature
+        assert_eq!(out[1]["contents"]["targets"][0], out[2]["signature"]);
+        assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
+        assert_ne!(out[1]["signature"], "pk");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
