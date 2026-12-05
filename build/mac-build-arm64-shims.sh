@@ -3,7 +3,7 @@
 # the guest's frameworks, so they must be guest code): simshim, SimFramebuffer (simfb), the host side of Apple's SimulatorHID (indigohid),
 # metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, netconfig, fpsim2host, nisimhost, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
 # them up).
-# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent]
+# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent coremlc]
 # Platforms 1: X86SIM_PLATFORM=tvos|watchos builds the same for the tvOS / watchOS simulator (dyld_sim takes only
 # Mach-Os of its own platform) into host/<name>/arm64-tvos|arm64-watchos (default ios: host/<name>/arm64).
 set -e
@@ -154,6 +154,14 @@ xcrt)
 	xcrun -sdk $SIMSDK clang $T27 -O1 -dynamiclib -install_name /usr/lib/libxcrtshim.dylib $F -o "$W/libxcrtshim.dylib" "$X/host/xcrt/xcrtshim.c"
 	xcrun -sdk $SIMSDK clang $T27 -O1 -o "$W/batch" "$X/host/xcrt/batch.c"
 	mkdir -p "$D" && mv "$W/libxcrtshim.dylib" "$W/batch" "$W/xcrt.src" "$D/" ;;
+coremlc)
+	# `x86sim tool coremlc`'s compiler (core dev/coremlc): Core ML's model compiler from the iOS runtime, run without a
+	# device; iOS only (it compiles for every platform). coremlc.src: the first 16 hex digits of coremlc.m's sha256
+	[ -z "$SUF" ] || { echo "coremlc: iOS only" >&2; exit 1; }
+	D=$X/host/coremlc/arm64
+	sha256sum "$X/host/coremlc/coremlc.m" | cut -c1-16 > "$W/coremlc.src"
+	xcrun -sdk $SIMSDK clang $T -O1 -fobjc-arc -framework Foundation -framework CoreML -o "$W/coremlc" "$X/host/coremlc/coremlc.m"
+	mkdir -p "$D" && mv "$W/coremlc" "$W/coremlc.src" "$D/" ;;
 *) echo "unknown target: $w" >&2; exit 1 ;;
 esac; done
 file "$X"/host/sim*/arm64$SUF/*/* "$X"/host/sim*/arm64$SUF/*/*/* \
