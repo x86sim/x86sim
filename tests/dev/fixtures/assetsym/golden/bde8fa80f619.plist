@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>colors</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtOff.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameOffColor</string>
+			<key>relativePath</key>
+			<string>./offColor.colorset</string>
+			<key>swiftSymbol</key>
+			<string>off</string>
+		</dict>
+	</array>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtOff.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameOffImage</string>
+			<key>relativePath</key>
+			<string>./offImage.imageset</string>
+			<key>swiftSymbol</key>
+			<string>off</string>
+		</dict>
+	</array>
+	<key>symbols</key>
+	<array/>
+</dict>
+</plist>

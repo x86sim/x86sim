@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>colors</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtOn.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameOnColor</string>
+			<key>relativePath</key>
+			<string>./onColor.colorset</string>
+			<key>swiftSymbol</key>
+			<string>on</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtOn.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameOnSpaced</string>
+			<key>relativePath</key>
+			<string>./OnSpace/onSpaced.colorset</string>
+			<key>swiftSymbol</key>
+			<string>onSpaced</string>
+		</dict>
+	</array>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtOn.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameOnImage</string>
+			<key>relativePath</key>
+			<string>./onImage.imageset</string>
+			<key>swiftSymbol</key>
+			<string>on</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Images.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameOnlyImage</string>
+			<key>relativePath</key>
+			<string>./onlyImage.imageset</string>
+			<key>swiftSymbol</key>
+			<string>only</string>
+		</dict>
+	</array>
+	<key>symbols</key>
+	<array/>
+</dict>
+</plist>

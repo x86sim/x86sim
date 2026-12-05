@@ -6,7 +6,8 @@
 //! - GeneratedAssetSymbols.swift: ColorResource / ImageResource members, in DeveloperToolsSupport's types from
 //!   iOS / tvOS 17, macOS 14, watchOS 10 (visionOS always), below that in the file's own back-deployed types; the
 //!   extensions on NSColor / UIColor / Color / ShapeStyle / NSImage / UIImage
-//!   (--generate-swift-asset-symbol-extensions, default YES) for the frameworks named by
+//!   (--generate-swift-asset-symbol-extensions, default YES; a catalog's own generate-swift-asset-symbol-extensions
+//!   property, "enabled" / "disabled", decides for its assets and writes the sections even with NO) for the frameworks named by
 //!   --generate-asset-symbol-framework-support (each flag one of AppKit, UIKit, SwiftUI; none known: all three);
 //!   --generate-asset-symbol-backwards-deployment-support YES forces the back-deployed form, any other value leaves
 //!   the file empty where it would be needed;
@@ -63,6 +64,8 @@ struct Asset {
     /// "./Icons/arrow.imageset"
     rel: String,
     thin: bool,
+    /// in the extensions: its catalog's generate-swift-asset-symbol-extensions property, else the flag
+    ext: bool,
 }
 
 impl Asset {
@@ -223,7 +226,7 @@ fn walk(dir: &Path, rel: &str, ns: &[String], atlas: bool, catalog: &str, t: &Ta
         let set = |kind: Kind, list: &str, key: &str, out: &mut Vec<Asset>| {
             if let Some(thin) = present(&contents(&p), list, key, t) {
                 let path: Vec<String> = ns.iter().cloned().chain([base.to_string()]).collect();
-                out.push(Asset { kind, name: path.join("/"), path, catalog: catalog.into(), rel: r.clone(), thin });
+                out.push(Asset { kind, name: path.join("/"), path, catalog: catalog.into(), rel: r.clone(), thin, ext: false });
             }
         };
         let inner = |namespace: bool, atlas: bool, out: &mut Vec<Asset>| {
@@ -585,11 +588,14 @@ extension SwiftUI.Image {
 }
 #endif";
 
-fn swift_file(assets: &[Asset], back: bool, ext: bool, k: Kits) -> String {
+/// `flag`: --generate-swift-asset-symbol-extensions; without it a section of extensions is written only for the
+/// assets of catalogs that turn them on
+fn swift_file(assets: &[Asset], back: bool, flag: bool, k: Kits) -> String {
     let f = if back { &BACK } else { &NEW };
     // without the extensions, thinnable assets have no initializer to use
-    let shown = |kinds: &[Kind]| tree(assets.iter().filter(|a| kinds.contains(&a.kind) && (ext || !a.thin)));
-    let (colors, images) = (shown(&[Kind::Color]), shown(&[Kind::Image, Kind::Symbol]));
+    let shown = |kinds: &[Kind], extension: bool| tree(assets.iter().filter(|a| kinds.contains(&a.kind) && if extension { a.ext } else { a.ext || !a.thin }));
+    let (colors, images) = (shown(&[Kind::Color], false), shown(&[Kind::Image, Kind::Symbol], false));
+    let ext = flag || assets.iter().any(|a| a.ext);
     let mut o = String::from("import Foundation\n");
     for (on, kit) in [(k.appkit, "AppKit"), (k.uikit, "UIKit"), (k.swiftui, "SwiftUI")] {
         if on && (ext || back) {
@@ -603,33 +609,39 @@ fn swift_file(assets: &[Asset], back: bool, ext: bool, k: Kits) -> String {
         o.push_str("}\n\n");
     }
     if ext {
-        o.push_str("// MARK: - Color Symbol Extensions -\n\n");
-        if k.appkit {
+        let (ext_colors, ext_images) = (shown(&[Kind::Color], true), shown(&[Kind::Image, Kind::Symbol], true));
+        let (with_colors, with_images) = (flag || !ext_colors.is_empty(), flag || !ext_images.is_empty());
+        if with_colors {
+            o.push_str("// MARK: - Color Symbol Extensions -\n\n");
+        }
+        if k.appkit && with_colors {
             let _ = write!(o, "#if canImport(AppKit)\n{}\n@available(macCatalyst, unavailable)\nextension AppKit.NSColor {{\n\n", f.appkit_color);
-            extension_items(&mut o, &colors, "AppKit.NSColor", "NSColor", Some(MAC_GUARD), &[], "    ");
+            extension_items(&mut o, &ext_colors, "AppKit.NSColor", "NSColor", Some(MAC_GUARD), &[], "    ");
             o.push_str("}\n#endif\n\n");
         }
-        if k.uikit {
+        if k.uikit && with_colors {
             let _ = write!(o, "#if canImport(UIKit)\n{}\n@available(watchOS, unavailable)\nextension UIKit.UIColor {{\n\n", f.uikit);
-            extension_items(&mut o, &colors, "UIKit.UIColor", "UIColor", Some(WATCH_GUARD), &[], "    ");
+            extension_items(&mut o, &ext_colors, "UIKit.UIColor", "UIColor", Some(WATCH_GUARD), &[], "    ");
             o.push_str("}\n#endif\n\n");
         }
-        if k.swiftui {
+        if k.swiftui && with_colors {
             let _ = write!(o, "#if canImport(SwiftUI)\n{}\nextension SwiftUI.Color {{\n\n", f.swiftui);
-            extension_items(&mut o, &colors, "SwiftUI.Color", "Color", None, &[], "    ");
+            extension_items(&mut o, &ext_colors, "SwiftUI.Color", "Color", None, &[], "    ");
             let _ = write!(o, "}}\n\n{}\nextension SwiftUI.ShapeStyle where Self == SwiftUI.Color {{\n\n", f.swiftui);
-            extension_items(&mut o, &colors, "SwiftUI.Color", "ShapeStyle", None, &[], "    ");
+            extension_items(&mut o, &ext_colors, "SwiftUI.Color", "ShapeStyle", None, &[], "    ");
             o.push_str("}\n#endif\n\n");
         }
-        o.push_str("// MARK: - Image Symbol Extensions -\n\n");
-        if k.appkit {
+        if with_images {
+            o.push_str("// MARK: - Image Symbol Extensions -\n\n");
+        }
+        if k.appkit && with_images {
             let _ = write!(o, "#if canImport(AppKit)\n{}\n@available(macCatalyst, unavailable)\nextension AppKit.NSImage {{\n\n", f.appkit_image);
-            extension_items(&mut o, &images, "AppKit.NSImage", "NSImage", Some(MAC_GUARD), &[], "    ");
+            extension_items(&mut o, &ext_images, "AppKit.NSImage", "NSImage", Some(MAC_GUARD), &[], "    ");
             o.push_str("}\n#endif\n\n");
         }
-        if k.uikit {
+        if k.uikit && with_images {
             let _ = write!(o, "#if canImport(UIKit)\n{}\n@available(watchOS, unavailable)\nextension UIKit.UIImage {{\n\n", f.uikit);
-            extension_items(&mut o, &images, "UIKit.UIImage", "UIImage", Some(WATCH_GUARD), &[], "    ");
+            extension_items(&mut o, &ext_images, "UIKit.UIImage", "UIImage", Some(WATCH_GUARD), &[], "    ");
             o.push_str("}\n#endif\n\n");
         }
         o.push_str("// MARK: - Thinnable Asset Support -\n\n");
@@ -767,9 +779,17 @@ fn generate(args: &[String]) -> Result<Option<String>> {
     let mut catalogs: Vec<&str> = inputs.into_iter().filter(|c| c.ends_with(".xcassets")).collect();
     catalogs.sort();
     let mut assets: Vec<Asset> = vec![];
+    let flag = opt("--generate-swift-asset-symbol-extensions") != Some("NO");
     for c in catalogs {
         let mut found = vec![];
         walk(Path::new(c), ".", &[], false, c, &t, &mut found);
+        // a catalog's own setting wins over the flag (a folder's is ignored)
+        let own = match contents(Path::new(c))["properties"]["generate-swift-asset-symbol-extensions"].as_str() {
+            Some("enabled") => true,
+            Some("disabled") => false,
+            _ => flag,
+        };
+        found.iter_mut().for_each(|a| a.ext = own);
         found.retain(|a| !assets.iter().any(|b| b.kind == a.kind && b.name == a.name));
         assets.extend(found);
     }
@@ -790,8 +810,7 @@ fn generate(args: &[String]) -> Result<Option<String>> {
     let has = |k: &str| kits.contains(&k);
     let any = ["AppKit", "UIKit", "SwiftUI"].iter().any(|k| has(k));
     let k = Kits { appkit: !any || has("AppKit"), uikit: !any || has("UIKit"), swiftui: !any || has("SwiftUI") };
-    let ext = opt("--generate-swift-asset-symbol-extensions") != Some("NO");
-    let texts = [index_file(&assets), objc_file(&assets, bundle), back.map(|b| swift_file(&assets, b, ext, k)).unwrap_or_default()];
+    let texts = [index_file(&assets), objc_file(&assets, bundle), back.map(|b| swift_file(&assets, b, flag, k)).unwrap_or_default()];
     let mut written = vec![];
     for (path, text) in outs.iter().zip(texts) {
         if let Some(p) = path {

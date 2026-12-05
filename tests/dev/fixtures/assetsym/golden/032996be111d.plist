@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>colors</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Colors.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameOnlyColor</string>
+			<key>relativePath</key>
+			<string>./onlyColor.colorset</string>
+			<key>swiftSymbol</key>
+			<string>only</string>
+		</dict>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/Colors.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACColorNameSecond</string>
+			<key>relativePath</key>
+			<string>./second.colorset</string>
+			<key>swiftSymbol</key>
+			<string>second</string>
+		</dict>
+	</array>
+	<key>images</key>
+	<array>
+		<dict>
+			<key>catalogPath</key>
+			<string>@PROBE@/ExtImg.xcassets</string>
+			<key>objcSymbol</key>
+			<string>ACImageNameImgOnly</string>
+			<key>relativePath</key>
+			<string>./imgOnly.imageset</string>
+			<key>swiftSymbol</key>
+			<string>imgOnly</string>
+		</dict>
+	</array>
+	<key>symbols</key>
+	<array/>
+</dict>
+</plist>

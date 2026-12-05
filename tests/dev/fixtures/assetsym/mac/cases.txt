@@ -73,3 +73,16 @@ mix-ios16-fw-swiftui+uikit|iphonesimulator|iphone ipad|16.2|-|SwiftUI+UIKit|-|Co
 mix-ios16-fw-swiftui+bogus|iphonesimulator|iphone ipad|16.2|-|SwiftUI+Bogus|-|Colors Images
 mix-ios16-fw-appkit+swiftui|iphonesimulator|iphone ipad|16.2|-|AppKit+SwiftUI|-|Colors Images
 mix-ios16-fw-swiftui-lower|iphonesimulator|iphone ipad|16.2|-|swiftui|-|Colors Images
+ext-prop-ios17-no|iphonesimulator|iphone ipad|17.0|NO|-|-|ExtOn Colors Images
+ext-prop-ios17-yes|iphonesimulator|iphone ipad|17.0|YES|-|-|ExtOff ExtOn Colors Images
+ext-prop-ios17-default|iphonesimulator|iphone ipad|17.0|-|-|-|ExtOff Colors
+ext-prop-ios16-no|iphonesimulator|iphone ipad|16.2|NO|-|-|ExtOn Colors Images
+ext-prop-ios16-yes|iphonesimulator|iphone ipad|16.2|YES|-|-|ExtOff Images
+ext-prop-only-no|iphonesimulator|iphone ipad|17.0|NO|-|-|ExtOn
+ext-prop-sub-no|iphonesimulator|iphone ipad|17.0|NO|-|-|ExtSub
+ext-prop-watch9-no|watchsimulator|watch|9.0|NO|-|-|ExtOn Colors
+ext-prop-fw-no|iphonesimulator|iphone ipad|17.0|NO|SwiftUI|-|ExtOn Images
+ext-prop-off-yes|iphonesimulator|iphone ipad|17.0|YES|-|-|ExtOff
+ext-prop-off-ios16|iphonesimulator|iphone ipad|16.2|-|-|-|ExtOff
+ext-prop-img-no|iphonesimulator|iphone ipad|17.0|NO|-|-|ExtImg Colors
+ext-prop-col-no|iphonesimulator|iphone ipad|16.2|NO|-|-|ExtOff Images ExtSub

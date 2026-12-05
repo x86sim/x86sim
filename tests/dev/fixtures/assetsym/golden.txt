@@ -73,3 +73,16 @@ mix-ios16-fw-swiftui+uikit 994eec70595a.swift f5d9a10a84f7.h eec9f3b7a088.plist
 mix-ios16-fw-swiftui+bogus 4630c021568d.swift f5d9a10a84f7.h eec9f3b7a088.plist
 mix-ios16-fw-appkit+swiftui cb63447ec614.swift f5d9a10a84f7.h eec9f3b7a088.plist
 mix-ios16-fw-swiftui-lower 81d4900c07e4.swift f5d9a10a84f7.h eec9f3b7a088.plist
+ext-prop-ios17-no 2a42a0d27a0f.swift 7dfdd8c89779.h cd892c831972.plist
+ext-prop-ios17-yes faa6b9212da2.swift be5024468a54.h 9b6d4fa0c915.plist
+ext-prop-ios17-default f4086fb0965e.swift 9ab116c5d7ae.h 1f99a586d7b5.plist
+ext-prop-ios16-no 79704e0174f0.swift 7dfdd8c89779.h cd892c831972.plist
+ext-prop-ios16-yes 85d7b625c0d6.swift 942be3288c8d.h 30e1a24e455b.plist
+ext-prop-only-no 751628f3d751.swift cdeba3c454ce.h 63d6bd6d95e7.plist
+ext-prop-sub-no 44fc039a8618.swift e707a4f2bb8d.h 10ca7fa9a726.plist
+ext-prop-watch9-no ab9a80492fee.swift 1b9d78c4a6a5.h 119adef54d7d.plist
+ext-prop-fw-no 7dc371be306d.swift bda3e587d0e8.h dddf41a444cd.plist
+ext-prop-off-yes 14281c785ca1.swift 6a534399e80a.h bde8fa80f619.plist
+ext-prop-off-ios16 51c36f31e463.swift 6a534399e80a.h bde8fa80f619.plist
+ext-prop-img-no e2a371e87759.swift e6e7ea3bb207.h 032996be111d.plist
+ext-prop-col-no e772c22b66e9.swift 3970264c2210.h 9b97e4b831f5.plist

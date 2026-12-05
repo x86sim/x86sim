@@ -125,3 +125,14 @@ image_idioms(j, "dark", ["universal"], {"appearances": [{"appearance": "luminosi
 image_idioms(j, "gamut", ["universal"], {"display-gamut": "display-P3"})
 image_idioms(j, "subtype", ["ipad"], {"subtype": "1366h"})
 color_idioms(j, "colVision", ["vision"]); color_idioms(j, "colTv", ["tv"]); color_idioms(j, "colMac", ["mac"])
+# K: the catalog / folder property generate-swift-asset-symbol-extensions
+def catalog(name, props=None):
+    d = f"{root}/{name}.xcassets"
+    w(d, {**INFO, "properties": props} if props else INFO)
+    return d
+k = catalog("ExtOn", {"generate-swift-asset-symbol-extensions": "enabled"}); color(k, "onColor"); image(k, "onImage")
+color(folder(k, "OnSpace", True), "onSpaced")
+k = catalog("ExtOff", {"generate-swift-asset-symbol-extensions": "disabled"}); color(k, "offColor"); image(k, "offImage")
+k = catalog("ExtSub"); sub = f"{k}/Sub"; w(sub, {**INFO, "properties": {"generate-swift-asset-symbol-extensions": "enabled"}})
+color(sub, "subColor"); image(sub, "subImage"); color(k, "plainColor")
+k = catalog("ExtImg", {"generate-swift-asset-symbol-extensions": "enabled"}); image(k, "imgOnly")
