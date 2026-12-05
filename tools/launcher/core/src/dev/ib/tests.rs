@@ -205,8 +205,8 @@ fn signatures(raw: &[u8]) -> BTreeMap<String, i64> {
 
 /// The general compiler on probe documents (tests/dev/fixtures/ibtool/gen/src; golden: Apple's ibtool 27.2 with
 /// Swift Build's arguments, --module Probe): Apple's objects and values, order and identity aside. What is known not
-/// to match is listed in `known`: segments' positions and subview order, ColorSync's float32 rounding of converted colors
-/// (to 1e-3 it matches), trait storage lists' duplicates and set order.
+/// to match is listed in `known`: ColorSync's float32 rounding of converted colors (to 1e-3 it matches), trait storage
+/// lists' duplicates and set order.
 #[test]
 fn gen_probes() {
     let base = fixtures().join("gen");
@@ -229,12 +229,39 @@ fn gen_probes() {
             pairs.push((k.clone(), got[k].clone(), v.clone()));
         }
     }
-    let known = ["UISegment ", "NSSet ", "NSOrderedSet ", "UITraitCollection ", "_NSLayoutConstraintConstant ", "UIColor "];
+    let known = ["NSSet ", "NSOrderedSet ", "UITraitCollection ", "_NSLayoutConstraintConstant ", "UIColor "];
     for (name, ours, apple) in pairs {
         let (o, a) = (signatures(&ours), signatures(&apple));
 
         let diff: Vec<String> = a.keys().chain(o.keys()).filter(|k| a.get(*k) != o.get(*k)).filter(|k| !known.iter().any(|p| k.starts_with(p)) && !k.contains("TraitStorage")).cloned().collect();
         assert!(diff.is_empty(), "{name}: {} differences, e.g.\n{}", diff.len(), diff.iter().take(6).cloned().collect::<Vec<_>>().join("\n"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The general compiler, byte for byte, on two probe storyboards in the shapes of an older app's (tests/dev/fixtures/
+/// ibtool/gen/src/{Legacy,TV}.storyboard; golden: Apple's ibtool 27.2, --module Probe): an iPad document without safe
+/// areas (push and custom segues, a bare navigation controller, an old-form collection cell, fixed-frame controls,
+/// segmented controls, a slider) and a tvOS one (an untranslucent bar, tvOS activity indicators). The Info.plists are
+/// compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
+#[test]
+fn gen_storyboards_byte_identical() {
+    let base = fixtures().join("gen");
+    let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
+    for name in ["Legacy", "TV"] {
+        let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
+        assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");
+        for (k, v) in &want {
+            if k.ends_with(".plist") {
+                let p = |b: &[u8]| plist::Value::from_reader(std::io::Cursor::new(b.to_vec())).unwrap();
+                assert_eq!(p(&got[k]), p(v), "{name}/{k}");
+            } else {
+                assert!(got[k] == *v, "{name}/{k} differs from Apple's");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }

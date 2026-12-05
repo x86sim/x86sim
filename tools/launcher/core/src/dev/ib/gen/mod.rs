@@ -81,6 +81,8 @@ pub const DOC_ATTRS: [&str; 12] = [
 pub enum Conn<'a> {
     /// a connection object made already
     Made(usize),
+    /// a segue template's viewController outlet (archived after the scene's sceneViewController)
+    Template(usize),
     Outlet { src: usize, el: &'a El },
     /// a segue a control triggers: a perform: action to the template's upstream placeholder
     Segue { src: usize, el: &'a El },
@@ -301,7 +303,15 @@ impl<'a> G<'a> {
     }
 
     pub fn nil(&mut self, o: usize, k: &str) {
+        // tvOS archives have no large content viewer state
+        if k == "UIViewLargeContentStoredProperties" && self.tv() {
+            return;
+        }
         self.b.add_nil(o, k);
+    }
+
+    pub fn tv(&self) -> bool {
+        self.doc.get("targetRuntime") == Some("AppleTV")
     }
 
     /// The smallest integer tag that holds `v` (Apple's encoder does the same)
@@ -409,7 +419,8 @@ impl<'a> G<'a> {
         self.r(root, "UINibTopLevelObjectsKey", t);
         let o = self.array("NSArray", &objects);
         self.r(root, "UINibObjectsKey", o);
-        let c = self.array("NSArray", &conns);
+        // no connections: the empty list the trailing keys share
+        let c = if conns.is_empty() { self.empty() } else { self.array("NSArray", &conns) };
         self.r(root, "UINibConnectionsKey", c);
         let e = self.empty();
         self.r(root, "UINibVisibleWindowsKey", e);
@@ -549,7 +560,8 @@ pub fn order(mut objs: Vec<Obj>) -> (Vec<Obj>, Vec<usize>) {
         };
         o.values.sort_by_key(|(k, _)| rank(k));
     }
-    // renumber: depth-first from the root, each object at its first reference
+    // renumber: depth-first from the root, each object at its first reference (a navigation item's bar where its
+    // controller encodes it, as keyorder.rs's first-use walk)
     let mut new_of = vec![usize::MAX; objs.len()];
     let mut order = vec![];
     fn visit(o: usize, objs: &[Obj], new_of: &mut Vec<usize>, order: &mut Vec<usize>) {
@@ -560,6 +572,9 @@ pub fn order(mut objs: Vec<Obj>) -> (Vec<Obj>, Vec<usize>) {
         order.push(o);
         for (_, v) in &objs[o].values {
             if let Val::Ref(r) = v {
+                if objs[o].cls == "UINavigationItem" && objs[*r].cls == "UINavigationBar" {
+                    continue;
+                }
                 visit(*r, objs, new_of, order);
             }
         }
@@ -708,7 +723,7 @@ impl<'a> G<'a> {
 
     pub fn connection(&mut self, c: &Conn<'a>) -> R<usize> {
         Ok(match *c {
-            Conn::Made(o) => o,
+            Conn::Made(o) | Conn::Template(o) => o,
             Conn::Segue { src, el } => {
                 let id = el.get("id").unwrap_or("");
                 let Some(&dst) = self.ids.get(id) else { gen_refuse!("{}: a segue outside a storyboard isn't something x86Sim's ibtool compiles yet", self.path) };
