@@ -83,6 +83,7 @@ pub enum Kind {
     WebView,
     Container,
     CardView,
+    Refresh,
 }
 
 fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
@@ -112,6 +113,7 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
         "wkWebView" => ("WKWebView", Kind::WebView),
         "containerView" => ("UIView", Kind::Container),
         "tvCardView" => ("TVCardView", Kind::CardView),
+        "refreshControl" => ("UIRefreshControl", Kind::Refresh),
         _ => return None,
     })
 }
@@ -195,10 +197,23 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
             }
         }
     }
+    let mut table_hf = vec![];
+    if kind == Kind::Table {
+        for (key, nk) in [("tableHeaderView", "UITableHeaderView"), ("tableFooterView", "UITableFooterView")] {
+            if let Some(hv) = el.kids.iter().find(|k| k.get("key") == Some(key)) {
+                let v = view(g, hv, None)?;
+                subs.push(v);
+                table_hf.push((nk, v));
+            }
+        }
+    }
     if let Some(sv) = g.kid(el, "subviews") {
         for s in &sv.kids {
             subs.push(view(g, s, None)?);
         }
+    }
+    for (k, v) in table_hf {
+        g.r(o, k, v);
     }
     if kind == Kind::TableCell {
         // Apple synthesizes the separator: a 1 pt view at the cell bottom
@@ -272,6 +287,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Kind::Activity => activity(g, el, o)?,
         Kind::Progress => progress(g, el, o)?,
         Kind::TextField => text_field(g, el, o)?,
+        Kind::TextView => text_view(g, el, o)?,
         Kind::Table => table(g, el, o)?,
         Kind::Collection => collection(g, el, o)?,
         Kind::TableCell => table_cell(g, el, o, content_obj)?,
@@ -280,6 +296,10 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Kind::WebView => web_view(g, el, o)?,
         Kind::ArScn => ar_scn(g, el, o)?,
         Kind::TabBar => tab_bar(g, el, o)?,
+        Kind::Refresh => {
+            control(g, el, o)?;
+            g.i(o, "UIRefreshControlStyle", 2);
+        }
         _ => gen_refuse!("{}: <{}> isn't a view x86Sim's ibtool compiles yet", g.path, el.tag),
     }
     if let Some(c) = swap {
@@ -729,6 +749,10 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         if let Some(col) = g.color_key(st, "titleColor")? {
             g.r(c, "UITitleColor", col);
         }
+        if let Some(sc) = g.keyed(st, "preferredSymbolConfiguration", "preferredSymbolConfiguration") {
+            let cfg = symbol_configuration(g, sc)?;
+            g.r(c, "UIImageSymbolConfiguration", cfg);
+        }
         states.push((n, c));
     }
     // a button configuration replaces the stateful content
@@ -817,7 +841,10 @@ pub fn background_configuration(g: &mut G, radius: f64, bg: usize, stroke: Optio
     yes(g, "backgroundInsets");
     g.i(c, "edgesAddingLayoutMarginsToBackgroundInsets", 0);
     yes(g, "edgesAddingLayoutMarginsToBackgroundInsets");
-    let stroke = stroke.unwrap_or(bg);
+    let stroke = match stroke {
+        Some(s) => s,
+        None => g.system("clearColor").unwrap_or(bg),
+    };
     g.r(c, "strokeColor", stroke);
     g.flag(c, "hasCustomized-strokeColor", !cell);
     g.i(c, "strokeColorTransformerIdentifier", 0);
@@ -1105,7 +1132,8 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 
 pub fn text_traits<'a>(g: &mut G<'a>, t: &'a El, o: usize) -> R<()> {
     let e = |g: &G<'a>, a: &str, tab: &[(&str, i64)]| g.enum_attr(t, a, tab);
-    if let Some(v) = e(g, "autocapitalizationType", &[("none", 0), ("words", 1), ("sentences", 2), ("allCharacters", 3)])? {
+    // sentences is the default
+    if let Some(v) = e(g, "autocapitalizationType", &[("none", 0), ("words", 1), ("sentences", 2), ("allCharacters", 3)])?.filter(|v| *v != 2) {
         g.i(o, "UIAutocapitalizationType", v);
     }
     if let Some(v) = e(g, "autocorrectionType", &[("default", 0), ("no", 1), ("yes", 2)])? {
@@ -1358,7 +1386,10 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext_key: &str) -> R<()> {
     let mut nibs = vec![];
     let mut exts = vec![];
-    for &cell in cells {
+    // by reuse identifier, as Apple's dictionaries are
+    let mut cells = cells.to_vec();
+    cells.sort_by_key(|c| c.get("reuseIdentifier").unwrap_or(""));
+    for cell in cells {
         let reuse = cell.get("reuseIdentifier").unwrap_or("");
         let mut c = G::new(&g.ctx, &g.path, g.doc);
         let root = c.obj("NSObject");
@@ -1450,7 +1481,30 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     g.a(el, "hidesAccessoryWhenEditing");
     g.a(el, "showsReorderControl");
     g.a(el, "focusStyle");
-    g.nil(o, "UISystemBackgroundView");
+    // a cell without a background color whose selection is none (or that is no subclass) gets the system background
+    let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
+    if !own_bg && (el.get("selectionStyle") == Some("none") || !el.has("customClass")) {
+        let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
+        let plain = g.system("tableCellPlainBackgroundColor")?;
+        let v = g.obj("_UISystemBackgroundView");
+        g.geom(v, "UIBounds", &[0.0, 0.0, w, h.ceil()]);
+        g.geom(v, "UICenter", &[w / 2.0, h.ceil() / 2.0]);
+        g.flag(v, "UIDeepDrawRect", true);
+        g.flag(v, "UIOpaque", true);
+        g.flag(v, "UIAutoresizeSubviews", true);
+        g.set(v, "UIViewSemanticContentAttribute", Val::I8(0));
+        g.nil(v, "UIViewLargeContentStoredProperties");
+        let cfg = background_configuration(g, 0.0, plain, None, (1, 11));
+        g.r(v, "configurationAPI", cfg);
+        g.r(o, "UISystemBackgroundView", v);
+        g.r(o, "UIBackgroundColor", plain);
+        g.flag(o, "UIDidEncodeCompatibilityBackgroundColor", true);
+    } else {
+        if own_bg {
+            g.flag(o, "UITableCellBackgroundColorSet", true);
+        }
+        g.nil(o, "UISystemBackgroundView");
+    }
     g.nil(o, "UIContentConfigurationView");
     g.r(o, "UIContentView", cv);
     for (key, attr) in [("UITextLabel", "textLabel"), ("UIDetailTextLabel", "detailTextLabel"), ("UIImageView", "imageView")] {
@@ -1771,4 +1825,81 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     g.tree.push((o, children));
     g.old_cells.push((cell, o));
     Ok(o)
+}
+
+/// A <preferredSymbolConfiguration>: a text style's (font) or a point size's, with its scale
+fn symbol_configuration<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
+    let c = g.obj("UIImageSymbolConfiguration");
+    let scale = match g.a(el, "scale") {
+        None | Some("default") => -1,
+        Some("unspecified") => 0,
+        Some("small") => 1,
+        Some("medium") => 2,
+        Some("large") => 3,
+        Some(v) => gen_refuse!("{}: symbol scale {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    };
+    g.i(c, "UISymbolScale", scale);
+    match g.a(el, "configurationType") {
+        Some("font") => {
+            let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") else { gen_refuse!("{}: a font symbol configuration without a font", g.path) };
+            match g.a(fd, "style") {
+                Some(st) => {
+                    g.i(c, "UISymbolWeight", 4);
+                    g.s(c, "UITextStyle", st);
+                }
+                None => gen_refuse!("{}: a symbol configuration's point-size font isn't something x86Sim's ibtool compiles yet", g.path),
+            }
+        }
+        Some("pointSize") => {
+            let ps = g.num(el, "pointSize")?.unwrap_or(17.0);
+            g.f64(c, "UIPointSize", ps);
+            g.a(el, "weight");
+        }
+        v => gen_refuse!("{}: symbol configurationType {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    }
+    Ok(c)
+}
+
+fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
+    scroll_keys(g, el, o)?;
+    if let Some(t) = g.a(el, "text") {
+        let s = g.text(t, &format!("{}.text", el.get("id").unwrap_or("")));
+        g.r(o, "UIText", s);
+    }
+    if let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") {
+        let f = g.font(fd)?;
+        g.r(o, "UIFont", f);
+    }
+    if let Some(c) = g.color_key(el, "textColor")? {
+        g.r(o, "UITextColor", c);
+    }
+    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
+    g.i(o, "UITextAlignment", ta);
+    if g.no(el, "editable") {
+        g.flag(o, "UIEditable", false);
+    }
+    if g.no(el, "selectable") {
+        g.flag(o, "UISelectable", false);
+    }
+    if let Some(d) = g.keyed(el, "dataDetectorType", "dataDetectorTypes") {
+        let mut v = 0;
+        for (k, bit) in [("phoneNumber", 1), ("link", 2), ("address", 4), ("calendarEvent", 8), ("shipmentTrackingNumber", 16), ("flightNumber", 32), ("lookupSuggestion", 64)] {
+            if g.yes(d, k) {
+                v |= bit;
+            }
+        }
+        if v != 0 {
+            g.i(o, "UIDataDetectorTypes", v);
+        }
+    }
+    // the link highlight: system blue on the secondary fill
+    let (kc, vc) = (g.string("NSColor"), g.system("systemBlueColor")?);
+    let (ko, vo) = (g.string("NSTextHighlightOutlineColor"), g.system("secondarySystemFillColor")?);
+    let d = g.dict("NSDictionary", &[(kc, vc), (ko, vo)]);
+    g.r(o, "UITextHighlightAttributes", d);
+    if let Some(t) = g.keyed(el, "textInputTraits", "textInputTraits") {
+        text_traits(g, t, o)?;
+    }
+    g.flag(o, "UITextAllowsNumberPadPopover", true);
+    Ok(())
 }

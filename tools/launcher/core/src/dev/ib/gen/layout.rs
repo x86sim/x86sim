@@ -114,6 +114,11 @@ fn scroll_guide(g: &mut G, owner: usize, key: &str) -> usize {
     gd
 }
 
+/// The document id of an object this nib made
+fn owner_id<'b>(g: &'b G, o: usize) -> &'b str {
+    g.ids.iter().find(|(_, &v)| v == o).map(|(k, _)| k.as_str()).unwrap_or("")
+}
+
 /// One <constraint> owned by `owner`; its items are resolved when the nib's objects all exist
 fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     g.take(el);
@@ -153,12 +158,26 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
         g.i(c, "NSSecondAttributeV2", attr_num(sa));
         g.i(c, "NSSecondAttribute", num(ATTRIBUTES, margin_base(sa)).unwrap_or(0));
     }
-    let off = |a: Option<&str>| match a {
-        Some("leadingMargin" | "topMargin") => 8.0,
-        Some("bottomMargin" | "trailingMargin") => -8.0,
+    // the margin's size at design time: a table cell's content view has 16 pt margins, other views 8
+    let margin_of = |id: Option<&str>| {
+        let item = id.and_then(|i| g.els.get(i).copied());
+        let item = match id {
+            None | Some("") => g.els.get(owner_id(g, owner)).copied(),
+            _ => item,
+        };
+        if item.is_some_and(|e| e.tag == "tableViewCellContentView") {
+            16.0
+        } else {
+            8.0
+        }
+    };
+    let (m1, m2) = (margin_of(el.get("firstItem")), margin_of(el.get("secondItem")));
+    let off = |a: Option<&str>, m: f64| match a {
+        Some("leadingMargin" | "topMargin") => m,
+        Some("bottomMargin" | "trailingMargin") => -m,
         _ => 0.0,
     };
-    let (fo, so) = (off(Some(fa)), off(sa));
+    let (fo, so) = (off(Some(fa), m1), off(sa, m2));
     let margin = fo != 0.0 || so != 0.0;
     let legacy = so - fo;
     if g.yes(el, "symbolic") {

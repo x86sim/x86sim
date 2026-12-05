@@ -424,7 +424,7 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
 
 /// Whether an object id lives in a controller's own nib (its navigation item and bar items)
 fn in_controller_nib(vc: &El, id: &str) -> bool {
-    vc.kids.iter().filter(|k| k.get("key") != Some("view")).any(|k| k.iter().iter().any(|e| e.get("id") == Some(id)))
+    vc.kids.iter().filter(|k| !matches!(k.get("key"), Some("view" | "refreshControl"))).any(|k| k.iter().iter().any(|e| e.get("id") == Some(id)))
 }
 
 const MODAL_STYLES: [(&str, i64); 9] = [
@@ -675,9 +675,14 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
     let id = vc.get("id").unwrap_or("");
     let Some(view) = vc.kids.iter().find(|k| k.get("key") == Some("view")) else { return vec![] };
     let mut out = vec![];
-    let in_view = |d: &str| view.iter().iter().any(|e| e.get("id") == Some(d));
+    // what the view nib holds: the view's tree and a table controller's refresh control
+    let mut els = view.iter();
+    if let Some(rc) = vc.kids.iter().find(|k| k.tag == "refreshControl") {
+        els.extend(rc.iter());
+    }
+    let in_view = |d: &str| els.iter().any(|e| e.get("id") == Some(d));
     let vc_outlets = vc.findall("connections/outlet").iter().any(|o| o.get("property") != Some("view") && o.get("destination").is_some_and(|d| in_view(d)));
-    let to_vc = view.iter().iter().any(|e| e.tag != "segue" && e.get("destination") == Some(id));
+    let to_vc = els.iter().any(|e| e.tag != "segue" && e.get("destination") == Some(id));
     if vc_outlets || to_vc {
         out.push(("UpstreamPlaceholder-1".to_string(), Up::Controller));
     }
@@ -725,6 +730,11 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     g.legacy = legacy.iter().map(|e| (*e, 0)).collect();
     let v = view::view(&mut g, view_el, size)?;
     top.push(v);
+    // a table view controller's refresh control lives on its table
+    if let Some(rc) = vc.kids.iter().find(|k| k.tag == "refreshControl" && k.get("key") == Some("refreshControl")) {
+        let r = view::view(&mut g, rc, None)?;
+        g.r(v, "UIRefreshControl", r);
+    }
     // other scene objects: gesture recognizers, extra views
     for o in objs.kids.iter().filter(|o| o.tag != "placeholder" && base_class(&o.tag).is_none()) {
         top.push(view::object(&mut g, o)?);
