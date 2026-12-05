@@ -5,6 +5,8 @@
 	<key>INEnums</key>
 	<array>
 		<dict>
+			<key>INEnumGeneratesHeader</key>
+			<true/>
 			<key>INEnumName</key>
 			<string>PostVisibility</string>
 			<key>INEnumValues</key>
@@ -118,6 +120,8 @@
 			<key>INIntentParameters</key>
 			<array>
 				<dict>
+					<key>INIntentParameterConfigurable</key>
+					<true/>
 					<key>INIntentParameterName</key>
 					<string>account</string>
 					<key>INIntentParameterSupportsDynamicEnumeration</key>
@@ -128,6 +132,8 @@
 					<string>String</string>
 				</dict>
 				<dict>
+					<key>INIntentParameterConfigurable</key>
+					<true/>
 					<key>INIntentParameterName</key>
 					<string>accounts</string>
 					<key>INIntentParameterObjectType</key>

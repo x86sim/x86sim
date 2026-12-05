@@ -39,9 +39,9 @@ pub fn cocoapods_shims() -> Result<PathBuf> {
     tools::ready(Place::Shims("cocoapods"))
 }
 
-/// the Apple tools' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor)
+/// the Apple tools' dir (codesign, strip, appintentsmetadataprocessor, appintentsnltrainingprocessor, intentbuilderc)
 fn tool_lines_dir() -> Result<PathBuf> {
-    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor"] {
+    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor", "intentbuilderc"] {
         shim("apple-tool-lines", n)?;
     }
     Ok(tools::dirs(Place::Shims("apple-tool-lines"))[0].clone())
@@ -259,7 +259,7 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     }
     let mut cmd = Command::new(&real);
     cmd.args(&args);
-    // Apple's tools (codesign's lines, the App Intents processors): first on swbuild's PATH
+    // Apple's tools (codesign's lines, the App Intents processors, intentbuilderc): first on swbuild's PATH
     if env("X86SIM_SWBUILD_TOOL_LINES").unwrap_or("1".into()) == "1" {
         if let Ok(d) = tool_lines_dir() {
             cmd.env("PATH", std::env::join_paths(std::iter::once(d).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?);

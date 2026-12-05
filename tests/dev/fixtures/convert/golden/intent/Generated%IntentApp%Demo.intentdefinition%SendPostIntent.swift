@@ -17,9 +17,7 @@ public class SendPostIntent: INIntent {
 
     @available(iOS 13.0, macOS 10.16, watchOS 6.0, *)
     @NSManaged public var silent: NSNumber?
-
-    @available(iOS 13.0, macOS 11.0, watchOS 6.0, *)
-    @NSManaged public var when: [NSDate]?
+    @NSManaged public var when: [Date]?
 
 }
 
