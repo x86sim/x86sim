@@ -126,8 +126,9 @@ pub struct G<'a> {
     pub proto_ext: Vec<(usize, Vec<(String, String)>)>,
     /// the scene root view's legacy top / bottom layout guides (element, guide object once made)
     pub legacy: Vec<(&'a El, usize)>,
-    /// objects with size-class <variation>s
-    pub variations: Vec<(usize, &'a El)>,
+    /// size-class trait storages, and the shared default trait collection
+    pub storages: Vec<layout::Storage>,
+    pub default_traits: Option<usize>,
 }
 
 impl<'a> G<'a> {
@@ -164,7 +165,8 @@ impl<'a> G<'a> {
             proto_ext: vec![],
             old_cells: vec![],
             alias: HashMap::new(),
-            variations: vec![],
+            storages: vec![],
+            default_traits: None,
         }
     }
 

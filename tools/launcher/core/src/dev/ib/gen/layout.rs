@@ -49,8 +49,9 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
             cons.push(constraint(g, c, o)?);
         }
     }
+    let excluded = constraint_masks(g, el, o, &cons)?;
     if has {
-        let all: Vec<usize> = first.iter().copied().chain(cons.iter().copied()).collect();
+        let all: Vec<usize> = first.iter().copied().chain(cons.iter().copied()).filter(|c| !excluded.contains(c)).collect();
         let a = g.array("NSMutableArray", &all);
         g.r(o, "UIViewAutolayoutConstraints", a);
     }
@@ -178,8 +179,20 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     if let Some(ident) = g.a(el, "identifier") {
         g.s(c, "NSLayoutIdentifier", ident);
     }
-    if el.kids.iter().any(|k| k.tag == "variation") {
-        g.variations.push((c, el));
+    // size-class constants: an attribute trait storage on encodedConstant, the document's constant last
+    let vars: Vec<&El> = el.kids.iter().filter(|k| k.tag == "variation").collect();
+    if !vars.is_empty() {
+        let mut recs = vec![];
+        for v in vars {
+            g.take(v);
+            let tc = trait_collection(g, g.a(v, "key").unwrap_or(""))?;
+            let k = g.num(v, "constant")?.unwrap_or(0.0);
+            recs.push((tc, constant_value(g, k)));
+        }
+        let base = g.num(el, "constant")?.unwrap_or(0.0);
+        let tc = trait_collection(g, "default")?;
+        recs.push((tc, constant_value(g, base)));
+        g.storages.push(Storage::Attr { obj: c, key: "encodedConstant", recs });
     }
     let _ = Val::Nil;
     Ok(c)
@@ -216,12 +229,176 @@ impl<'a> G<'a> {
     }
 }
 
-/// UINibTraitStorageListsKey: size-class variations of values (none yet: refused by check())
-pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
-    if let Some((_, el)) = g.variations.first() {
-        gen_refuse!("{}: size-class <variation> on <{}> isn't something x86Sim's ibtool compiles yet", g.path, el.tag);
+/// A size-class trait storage: an attribute's value per trait collection, or the constraints a view installs per trait
+/// collection
+pub enum Storage {
+    Attr { obj: usize, key: &'static str, recs: Vec<(usize, usize)> },
+    Rel { obj: usize, candidates: Vec<usize>, recs: Vec<(usize, Vec<usize>, Vec<usize>)> },
+}
+
+fn constant_value(g: &mut G, k: f64) -> usize {
+    let v = g.obj("_NSLayoutConstraintConstant");
+    g.nil(v, "UISymbolicConstant");
+    g.f64(v, "UINumericConstant", k);
+    v
+}
+
+/// A variation key ("default", "widthClass=compact", "heightClass=regular-widthClass=regular") as a trait collection;
+/// the default one is shared
+pub fn trait_collection(g: &mut G, key: &str) -> R<usize> {
+    if key == "default" {
+        if let Some(t) = g.default_traits {
+            return Ok(t);
+        }
     }
-    Ok(vec![])
+    let t = g.obj("UITraitCollection");
+    if key != "default" {
+        for part in key.split('-') {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            let n = match v {
+                "compact" => 1,
+                "regular" => 2,
+                _ => gen_refuse!("{}: the size-class variation {key:?} isn't something x86Sim's ibtool compiles yet", g.path),
+            };
+            match k {
+                "widthClass" => g.i(t, "UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass", n),
+                "heightClass" => g.i(t, "UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass", n),
+                _ => gen_refuse!("{}: the size-class variation {key:?} isn't something x86Sim's ibtool compiles yet", g.path),
+            }
+        }
+    } else {
+        g.default_traits = Some(t);
+    }
+    Ok(t)
+}
+
+/// A view's <variation>s that include or exclude its constraints: (constraints excluded by default, the storage)
+pub fn constraint_masks<'a>(g: &mut G<'a>, el: &'a El, o: usize, cons: &[usize]) -> R<Vec<usize>> {
+    let vars: Vec<&El> = el.kids.iter().filter(|k| k.tag == "variation" && k.kids.iter().any(|m| m.tag == "mask")).collect();
+    if vars.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut recs = vec![];
+    let mut excluded = vec![];
+    for v in vars {
+        g.take(v);
+        let key = g.a(v, "key").unwrap_or("").to_string();
+        let tc = trait_collection(g, &key)?;
+        let (mut add, mut rm) = (vec![], vec![]);
+        for m in v.kids.iter() {
+            g.take(m);
+            if m.tag != "mask" || g.a(m, "key") != Some("constraints") {
+                gen_refuse!("{}: <variation> <{}> isn't something x86Sim's ibtool compiles yet", g.path, m.tag);
+            }
+            for r in &m.kids {
+                g.take(r);
+                let id = g.a(r, "reference").unwrap_or("");
+                let Some(&c) = g.ids.get(id) else { gen_refuse!("{}: a variation names {id:?}, which is not in this view", g.path) };
+                match r.tag.as_str() {
+                    "include" => add.push(c),
+                    "exclude" => rm.push(c),
+                    t => gen_refuse!("{}: <{t}> in a variation mask isn't something x86Sim's ibtool compiles yet", g.path),
+                }
+            }
+        }
+        if key == "default" {
+            excluded.extend(rm.iter().copied());
+        }
+        recs.push((tc, add, rm));
+    }
+    g.storages.push(Storage::Rel { obj: o, candidates: cons.to_vec(), recs });
+    Ok(excluded)
+}
+
+/// UINibTraitStorageListsKey: one list per top-level object holding storages
+pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
+    let storages = std::mem::take(&mut g.storages);
+    if storages.is_empty() {
+        return Ok(vec![]);
+    }
+    // each storage's top-level object, through the object tree
+    let mut parent = std::collections::HashMap::new();
+    for (o, kids) in &g.tree {
+        for k in kids {
+            parent.entry(*k).or_insert(*o);
+        }
+    }
+    let top_of = |mut o: usize| {
+        while let Some(&p) = parent.get(&o) {
+            o = p;
+        }
+        o
+    };
+    let mut lists: Vec<(usize, Vec<usize>, Vec<usize>)> = vec![];
+    for st in storages {
+        let (obj, so) = match st {
+            Storage::Attr { obj, key, recs } => {
+                let s = g.obj("_UIAttributeTraitStorage");
+                g.r(s, "UIObject", obj);
+                g.s(s, "UIKeyPath", key);
+                let mut rs = vec![];
+                for (tc, v) in recs {
+                    let r = g.obj("_UIAttributeTraitStorageRecord");
+                    g.r(r, "UITraitCollection", tc);
+                    g.r(r, "UIValue", v);
+                    rs.push(r);
+                }
+                let a = g.array("NSMutableArray", &rs);
+                g.r(s, "UIRecords", a);
+                (obj, s)
+            }
+            Storage::Rel { obj, candidates, recs } => {
+                let s = g.obj("_UIRelationshipTraitStorage");
+                g.r(s, "UIObject", obj);
+                g.s(s, "UIKeyPath", "traitStorageConstraints");
+                let mut rs = vec![];
+                for (tc, add, rm) in recs {
+                    let r = g.obj("_UIRelationshipTraitStorageRecord");
+                    g.r(r, "UITraitCollection", tc);
+                    let a = set(g, "NSSet", &add);
+                    g.r(r, "UIAddedObjects", a);
+                    let m = set(g, "NSSet", &rm);
+                    g.r(r, "UIRemovedObjects", m);
+                    rs.push(r);
+                }
+                let a = g.array("NSMutableArray", &rs);
+                g.r(s, "UIRecords", a);
+                let c = set(g, "NSOrderedSet", &candidates);
+                g.r(s, "UIRelationshipCandidates", c);
+                (obj, s)
+            }
+        };
+        let t = top_of(obj);
+        match lists.iter_mut().find(|l| l.0 == t) {
+            Some(l) => {
+                l.1.push(so);
+                if !l.2.contains(&obj) {
+                    l.2.push(obj);
+                }
+            }
+            None => lists.push((t, vec![so], vec![obj])),
+        }
+    }
+    let mut out = vec![];
+    for (t, sts, desc) in lists {
+        let l = g.obj("_UITraitStorageList");
+        g.r(l, "UITopLevelObject", t);
+        let a = g.array("NSArray", &sts);
+        g.r(l, "UITraitStorages", a);
+        let d = set(g, "NSSet", &desc);
+        g.r(l, "UIDescendants", d);
+        out.push(l);
+    }
+    Ok(out)
+}
+
+/// An NSSet / NSOrderedSet: NS.object.N keys
+fn set(g: &mut G, cls: &'static str, items: &[usize]) -> usize {
+    let s = g.obj(cls);
+    for (i, &o) in items.iter().enumerate() {
+        g.r(s, &format!("NS.object.{i}"), o);
+    }
+    s
 }
 
 /// One <viewControllerLayoutGuide> (pre-safe-area top / bottom guides): a hidden subview of the scene view with one

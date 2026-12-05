@@ -254,7 +254,7 @@ impl<'a> G<'a> {
             let named = match (w, a) {
                 (Some(1.0), Some(1.0)) => Some("whiteColor"),
                 (Some(0.0), Some(0.0)) => Some("clearColor"),
-                (Some(0.0), Some(1.0)) if !gray22 => Some("blackColor"),
+                (Some(0.0), Some(1.0)) => Some("blackColor"),
                 _ => None,
             };
             if let Some(n) = named {
@@ -366,6 +366,13 @@ impl<'a> G<'a> {
             self.a(fd, "family");
             let f = self.obj("UIFont");
             self.s(f, "UIFontName", name);
+            let desc = self.obj("UIFontDescriptor");
+            let (kn, vn) = (self.string("NSFontNameAttribute"), self.string(name));
+            let (ks, vs) = (self.string("NSFontSizeAttribute"), self.number_f(size));
+            let attrs = self.dict("NSDictionary", &[(kn, vn), (ks, vs)]);
+            self.r(desc, "UIFontDescriptorAttributes", attrs);
+            self.i(desc, "UIFontDescriptorOptions", 2147483648);
+            self.r(f, "UIFontDescriptor", desc);
             self.f64(f, "UIFontPointSize", size);
             self.font_tail(f, name, size, 0, false);
             return Ok(f);
@@ -483,8 +490,22 @@ const TEXT_STYLES: [(&str, &str, i64, f64); 11] = [
     ("UICTFontTextStyleTitle3", ".SFUI-Regular", 0, 17.0),
 ];
 
+/// A text style's size at UIKit's default content size (what a label's minimum font size scales)
 pub fn text_style_size(style: &str) -> Option<f64> {
-    TEXT_STYLES.iter().find(|s| s.0 == style).map(|s| s.3)
+    const UIKIT: [(&str, f64); 11] = [
+        ("UICTFontTextStyleBody", 17.0),
+        ("UICTFontTextStyleCallout", 16.0),
+        ("UICTFontTextStyleSubhead", 15.0),
+        ("UICTFontTextStyleFootnote", 13.0),
+        ("UICTFontTextStyleCaption1", 12.0),
+        ("UICTFontTextStyleCaption2", 11.0),
+        ("UICTFontTextStyleHeadline", 17.0),
+        ("UICTFontTextStyleTitle0", 34.0),
+        ("UICTFontTextStyleTitle1", 28.0),
+        ("UICTFontTextStyleTitle2", 22.0),
+        ("UICTFontTextStyleTitle3", 20.0),
+    ];
+    UIKIT.iter().find(|s| s.0 == style).map(|s| s.1)
 }
 
 /// System font weights -> (font name, usage, traits)

@@ -397,7 +397,144 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     Ok(())
 }
 
+/// An attributed label's text: a single run's attributes, which the label takes as its own font, color and alignment
+struct Attributed {
+    string: String,
+    text: usize,
+    font: Option<usize>,
+    color: Option<usize>,
+    align: Option<i64>,
+}
+
+fn attributed<'a>(g: &mut G<'a>, el: &'a El, line_break: i64) -> R<Attributed> {
+    let Some(a) = g.keyed(el, "attributedString", "attributedText") else { gen_refuse!("{}: <label> usesAttributedText without an attributedString", g.path) };
+    let frags = g.kids(a, "fragment");
+    if frags.len() > 1 {
+        gen_refuse!("{}: an attributed string of several runs isn't something x86Sim's ibtool compiles yet", g.path);
+    }
+    let text: String = frags.iter().map(|f| f.get("content").or(f.find("string").and_then(|s| s.text.as_deref())).unwrap_or("").to_string()).collect();
+    let ms = g.obj("NSMutableString");
+    g.set(ms, "NS.bytes", Val::Data(text.as_bytes().to_vec()));
+    let at = g.obj("NSMutableAttributedString");
+    g.r(at, "NSString", ms);
+    let mut out = Attributed { string: text, text: at, font: None, color: None, align: None };
+    if let Some(f) = frags.first() {
+        g.a(f, "content");
+        if let Some(attrs) = g.kid(f, "attributes") {
+            let mut pairs = vec![];
+            for k in &attrs.kids {
+                g.take(k);
+                let key = g.a(k, "key").unwrap_or("");
+                let v = match (k.tag.as_str(), key) {
+                    ("color", "NSColor") => {
+                        let c = if k.get("catalog") == Some("System") {
+                            g.skip(k, &["name", "catalog", "colorSpace"]);
+                            match k.get("name") {
+                                Some("textColor" | "labelColor" | "controlTextColor") => {
+                                    let e: &'static El = Box::leak(Box::new(El { tag: "color".into(), attrs: vec![("red".into(), "0".into()), ("green".into(), "0".into()), ("blue".into(), "0".into()), ("alpha".into(), "1".into()), ("colorSpace".into(), "custom".into()), ("customColorSpace".into(), "sRGB".into())], ..Default::default() }));
+                                    g.color(e)?
+                                }
+                                n => gen_refuse!("{}: the catalog color {n:?} isn't something x86Sim's ibtool compiles yet", g.path),
+                            }
+                        } else {
+                            g.color(k)?
+                        };
+                        out.color = Some(c);
+                        c
+                    }
+                    ("font", "NSFont") => {
+                        let size = g.num(k, "size")?.unwrap_or(17.0);
+                        let f = match g.a(k, "metaFont") {
+                            Some("system") => g.default_font(size)?,
+                            Some(m) => gen_refuse!("{}: the font {m:?} isn't something x86Sim's ibtool compiles yet", g.path),
+                            None => match g.a(k, "name") {
+                                Some(n) => {
+                                    let e: &'static El = Box::leak(Box::new(El { tag: "fontDescription".into(), attrs: vec![("name".into(), n.into()), ("pointSize".into(), crate::dev::py::fmt_g(size, 6))], ..Default::default() }));
+                                    g.font(e)?
+                                }
+                                None => g.default_font(size)?,
+                            },
+                        };
+                        out.font = Some(f);
+                        f
+                    }
+                    ("paragraphStyle", "NSParagraphStyle") => {
+                        let p = g.obj("NSMutableParagraphStyle");
+                        let al = g.enum_attr(k, "alignment", &[("left", 0), ("center", 1), ("right", 2), ("justified", 3), ("natural", 4)])?;
+                        if let Some(al) = al.filter(|a| *a != 0) {
+                            g.i(p, "NSAlignment", al);
+                        }
+                        out.align = al;
+                        // the label's own line break mode is the paragraph's
+                        g.a(k, "lineBreakMode");
+                        g.i(p, "NSLineBreakMode", line_break);
+                        if let Some(m) = g.num(k, "lineHeightMultiple")? {
+                            if m != 0.0 {
+                                g.f64(p, "NSLineHeightMultiple", m);
+                            }
+                        }
+                        for (a, key) in [("lineSpacing", "NSLineSpacing"), ("paragraphSpacing", "NSParagraphSpacing"), ("minimumLineHeight", "NSMinLineHeight"), ("maximumLineHeight", "NSMaxLineHeight")] {
+                            if let Some(v) = g.num(k, a)? {
+                                if v != 0.0 {
+                                    g.f64(p, key, v);
+                                }
+                            }
+                        }
+                        g.skip(k, &["baseWritingDirection", "tighteningFactorForTruncation"]);
+                        g.nil(p, "NSTabStops");
+                        g.set(p, "NSLineBreakStrategy", Val::I32(65535));
+                        p
+                    }
+                    (t, k2) => gen_refuse!("{}: the text attribute <{t} key={k2:?}> isn't something x86Sim's ibtool compiles yet", g.path),
+                };
+                let ks = g.string(key);
+                pairs.push((ks, v));
+            }
+            if !pairs.is_empty() {
+                let d = g.dict("NSDictionary", &pairs);
+                g.r(at, "NSAttributes", d);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn label<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
+    if g.yes(el, "usesAttributedText") {
+        let lb = lookup(&LINE_BREAK, el.get("lineBreakMode").unwrap_or("tailTruncation")).unwrap_or(4);
+        let at = attributed(g, el, lb)?;
+        g.s(o, "UIText", &at.string);
+        let f = match at.font {
+            Some(f) => f,
+            None => g.default_font(17.0)?,
+        };
+        g.r(o, "UIFont", f);
+        if !g.no(el, "adjustsFontSizeToFit") {
+            g.flag(o, "UIAdjustsFontSizeToFit", true);
+        }
+        let c = match at.color {
+            Some(c) => c,
+            None => g.system("labelColor")?,
+        };
+        g.r(o, "UITextColor", c);
+        g.color_key(el, "highlightedColor")?;
+        g.geom(o, "UIShadowOffset", &[0.0, -1.0]);
+        if let Some(n) = g.int(el, "numberOfLines")? {
+            if n != 1 {
+                g.i(o, "UINumberOfLines", n);
+            }
+        }
+        if let Some(m) = g.enum_attr(el, "lineBreakMode", &LINE_BREAK)? {
+            if m != 4 {
+                g.i(o, "UILineBreakMode", m);
+            }
+        }
+        g.a(el, "baselineAdjustment");
+        g.i(o, "UITextAlignment", at.align.unwrap_or(4));
+        g.r(o, "UIAttributedText", at.text);
+        g.flag(o, "UIDisableUpdateTextColorOnTraitCollectionChange", false);
+        return Ok(());
+    }
     let text = match g.keyed(el, "string", "text") {
         Some(t) => t.text.as_deref().unwrap_or(""),
         None => g.a(el, "text").unwrap_or(""),
@@ -406,6 +543,21 @@ fn label<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") {
         let f = g.font(fd)?;
         g.r(o, "UIFont", f);
+        // size-class fonts: an attribute trait storage, the document's font last
+        let vars: Vec<&El> = el.kids.iter().filter(|k| k.tag == "variation").collect();
+        if !vars.is_empty() {
+            let mut recs = vec![];
+            for v in vars {
+                g.take(v);
+                let tc = super::layout::trait_collection(g, g.a(v, "key").unwrap_or(""))?;
+                let Some(vf) = g.keyed(v, "fontDescription", "fontDescription") else { gen_refuse!("{}: a label <variation> without a font isn't something x86Sim's ibtool compiles yet", g.path) };
+                let vfo = g.font(vf)?;
+                recs.push((tc, vfo));
+            }
+            let tc = super::layout::trait_collection(g, "default")?;
+            recs.push((tc, f));
+            g.storages.push(super::layout::Storage::Attr { obj: o, key: "font", recs });
+        }
     }
     if g.yes(el, "adjustsFontForContentSizeCategory") {
         g.flag(o, "UIAdjustsFontForContentSizeCategory", true);
@@ -452,7 +604,8 @@ fn label<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             g.f32(o, "UIMinimumScaleFactor", m / size);
         }
         (None, Some(s)) => {
-            g.f32(o, "UIMinimumFontSize", s * size);
+            // in quarter points
+            g.f32(o, "UIMinimumFontSize", (s * size * 4.0).round() / 4.0);
             g.f32(o, "UIMinimumScaleFactor", s);
         }
         _ => {}
@@ -578,13 +731,105 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         }
         states.push((n, c));
     }
-    if !states.is_empty() {
+    // a button configuration replaces the stateful content
+    let configured = el.kids.iter().any(|k| k.tag == "buttonConfiguration");
+    if !states.is_empty() && !configured {
         let pairs: Vec<(usize, usize)> = states.iter().map(|&(n, c)| (g.number_i(n), c)).collect();
         let d = g.dict("NSMutableDictionary", &pairs);
         g.r(o, "UIButtonStatefulContent", d);
     }
-    g.nil(o, "UIButtonConfiguration");
+    match g.keyed(el, "buttonConfiguration", "configuration") {
+        Some(c) => {
+            let cfg = button_configuration(g, c)?;
+            g.r(o, "UIButtonConfiguration", cfg);
+        }
+        None => g.nil(o, "UIButtonConfiguration"),
+    }
     Ok(())
+}
+
+/// A plain <buttonConfiguration>: a clear 17 pt-radius background, an image, no title
+fn button_configuration<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
+    if g.a(el, "style").unwrap_or("plain") != "plain" {
+        gen_refuse!("{}: a buttonConfiguration style other than plain isn't something x86Sim's ibtool compiles yet", g.path);
+    }
+    let cfg = g.obj("UIButtonConfiguration");
+    g.i(cfg, "UIButtonConfigurationButtonStyle", 0);
+    let clear = g.system("clearColor")?;
+    let bg = background_configuration(g, 17.0, clear, Some(clear), (0, 0));
+    g.r(cfg, "UIButtonConfigurationBackground", bg);
+    for k in ["UIButtonConfigurationCornerStyle", "UIButtonConfigurationButtonSize", "UIButtonConfigurationMacIdiomStyle"] {
+        g.i(cfg, k, 0);
+    }
+    g.nil(cfg, "UIButtonConfigurationBaseBackgroundColor");
+    match g.color_key(el, "baseForegroundColor")? {
+        Some(c) => g.r(cfg, "UIButtonConfigurationBaseForegroundColor", c),
+        None => g.nil(cfg, "UIButtonConfigurationBaseForegroundColor"),
+    }
+    match g.image_attr(el, "image") {
+        Some(i) => g.r(cfg, "UIButtonConfigurationImage", i),
+        None => g.nil(cfg, "UIButtonConfigurationImage"),
+    }
+    g.nil(cfg, "UIButtonConfigurationPreferredSymbolConfigurationForImage");
+    g.nil(cfg, "UIButtonConfigurationSymbolContentTransition");
+    g.flag(cfg, "UIButtonConfigurationShowsActivityIndicator", false);
+    let title = g.a(el, "title").unwrap_or("").to_string();
+    let e = g.string("");
+    for (k, txt) in [("UIButtonConfigurationTitle", title.as_str()), ("UIButtonConfigurationSubtitle", "")] {
+        let t = g.obj("NSAttributedString");
+        let s = if txt.is_empty() { e } else { g.string(txt) };
+        g.r(t, "NSString", s);
+        g.r(cfg, k, t);
+    }
+    g.i(cfg, "UIButtonConfigurationImagePlacement", 2);
+    g.f32(cfg, "UIButtonConfigurationImagePadding", 0.0);
+    g.f32(cfg, "UIButtonConfigurationTitlePadding", 1.0);
+    g.i(cfg, "UIButtonConfigurationTitleAlignment", 0);
+    Ok(cfg)
+}
+
+/// UIBackgroundConfiguration's keys: a table cell's (no stroke given: clear, customized) or a button's (the stroke
+/// given: not customized, 1 pt)
+pub fn background_configuration(g: &mut G, radius: f64, bg: usize, stroke: Option<usize>, styles: (i64, i64)) -> usize {
+    let cell = stroke.is_none();
+    let c = g.obj("UIBackgroundConfiguration");
+    let yes = |g: &mut G, k: &str| g.flag(c, &format!("hasCustomized-{k}"), false);
+    g.nil(c, "customView");
+    yes(g, "customView");
+    g.f64(c, "cornerRadius", radius);
+    yes(g, "cornerRadius");
+    g.i(c, "maskedCorners", 15);
+    yes(g, "maskedCorners");
+    g.r(c, "backgroundColor", bg);
+    yes(g, "backgroundColor");
+    g.i(c, "backgroundColorTransformerIdentifier", 0);
+    yes(g, "backgroundColorTransformerIdentifier");
+    g.nil(c, "visualEffect");
+    yes(g, "visualEffect");
+    g.nil(c, "visualEffectGroupName");
+    yes(g, "visualEffectGroupName");
+    g.i(c, "visualEffectblurClippingMode", 0);
+    g.nil(c, "image");
+    yes(g, "image");
+    g.i(c, "imageContentMode", 0);
+    yes(g, "imageContentMode");
+    g.s(c, "backgroundInsets", "{0, 0, 0, 0}");
+    yes(g, "backgroundInsets");
+    g.i(c, "edgesAddingLayoutMarginsToBackgroundInsets", 0);
+    yes(g, "edgesAddingLayoutMarginsToBackgroundInsets");
+    let stroke = stroke.unwrap_or(bg);
+    g.r(c, "strokeColor", stroke);
+    g.flag(c, "hasCustomized-strokeColor", !cell);
+    g.i(c, "strokeColorTransformerIdentifier", 0);
+    yes(g, "strokeColorTransformerIdentifier");
+    g.f64(c, "strokeWidth", if cell { 0.0 } else { 1.0 });
+    g.flag(c, "hasCustomized-strokeWidth", !cell);
+    g.f64(c, "strokeOutset", 0.0);
+    yes(g, "strokeOutset");
+    g.i(c, "strokeLocation", 0);
+    g.i(c, "defaultStyle", styles.0);
+    g.i(c, "defaultStyle_v2", styles.1);
+    c
 }
 
 fn image_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
