@@ -92,7 +92,7 @@ pub fn namespace(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
 /// - sweetpad's SWIFT_SDK_TOOLSETS overrides name its toolset.json in the derived data unquoted, and Swift Build
 ///   splits that list setting at spaces: Xcode's DerivedData folder is named after the project ("Backyard
 ///   Birds-<hash>"). A value with whitespace is quoted;
-/// - ASSETCATALOG_EXEC, sweetpad's actool, becomes `actool` (x86Sim's: asset symbols as Xcode writes them)
+/// - ASSETCATALOG_EXEC, sweetpad's actool, becomes `actool` (x86Sim's: asset catalogs and symbols as Xcode compiles them)
 fn fix_parameters(file: &Path, actool: Option<&Path>) -> Result<()> {
     let Ok(mut doc) = std::fs::read(file).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     let mut changed = false;

@@ -28,8 +28,10 @@ public enum SingleSizeIcon {
     public static func expandIfNeeded(catalog: URL, appIcon: String?, idioms: [String]) throws -> (URL, AppIconBundle?) {
         let fm = FileManager.default
         var single: [(set: URL, images: [[String: Any]], base: String)] = []
-        for iconSet in try fm.contentsOfDirectory(at: catalog, includingPropertiesForKeys: nil)
-        where iconSet.pathExtension == "appiconset" {
+        // in folders too (Home Assistant's AlternateIcons/POC_pride.appiconset)
+        let sets = (fm.enumerator(at: catalog, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "appiconset" }
+        for iconSet in sets {
             let contentsURL = iconSet.appendingPathComponent("Contents.json")
             guard let contents = try JSONSerialization.jsonObject(with: Data(contentsOf: contentsURL)) as? [String: Any],
                   let images = contents["images"] as? [[String: Any]],
@@ -57,7 +59,8 @@ public enum SingleSizeIcon {
         var primaryBundle: AppIconBundle?
         for item in single {
             let setName = item.set.deletingPathExtension().lastPathComponent
-            let outSet = expanded.appendingPathComponent(item.set.lastPathComponent)
+            let outSet = expanded.appendingPathComponent(
+                String(item.set.standardizedFileURL.path.dropFirst(catalog.standardizedFileURL.path.count + 1)))
             // Entries matching Apple's compiled shape: every variant keyed once
             // per target idiom, source filename preserved (actool puts it in the
             // CSI name field; assetutil surfaces it as RenditionName).
