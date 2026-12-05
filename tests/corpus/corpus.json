@@ -1479,9 +1479,6 @@
    "scheme": "Signal",
    "device": "iphone",
    "tier": 3,
-   "needs": [
-    "cocoapods"
-   ],
    "submodules": true,
    "frameworks": [
     "AVFoundation",
