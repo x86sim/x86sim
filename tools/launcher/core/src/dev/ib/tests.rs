@@ -238,3 +238,30 @@ fn gen_probes() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// --companion-strings-file: Xcode 27.2's ibtool writes StringsFiles.plist into the .storyboardc (this content, for
+/// two regions), and its --link copies each strings file into <out>/<region>.lproj under its own name
+#[test]
+fn companion_strings_files() {
+    let apple = "62706c6973743030d201020304577a682d48616e735266725f10332f55736572732f626f6262792f736372617463682f63732f7a682d48616e732e6c70726f6a2f4f746865722e737472696e67735f10322f55736572732f626f6262792f736372617463682f63732f7a682d48616e732e6c70726f6a2f4d61696e2e737472696e6773080d15184e0000000000000101000000000000000500000000000000000000000000000083";
+    let apple: Vec<u8> = (0..apple.len()).step_by(2).map(|i| u8::from_str_radix(&apple[i..i + 2], 16).unwrap()).collect();
+    let d = std::env::temp_dir().join(format!("x86sim-ibcs-{}", std::process::id()));
+    let sbc = d.join("out/Main.storyboardc");
+    std::fs::create_dir_all(&sbc).unwrap();
+    std::fs::write(sbc.join("Info.plist"), b"x").unwrap();
+    let argv: Vec<String> = ["--companion-strings-file", "zh-Hans:/Users/bobby/scratch/cs/zh-Hans.lproj/Other.strings", "--companion-strings-file", "fr:/Users/bobby/scratch/cs/zh-Hans.lproj/Main.strings", "Main.storyboard"].map(String::from).to_vec();
+    super::companion_strings(&argv, "Base.lproj/Main.storyboard", d.join("out").to_str().unwrap()).unwrap();
+    let ours = plist::Value::from_file(sbc.join("StringsFiles.plist")).unwrap();
+    assert_eq!(ours, plist::Value::from_reader(std::io::Cursor::new(apple)).unwrap());
+    // the link, with strings files that exist here
+    let strings = d.join("zh-Hans.lproj/Other.strings");
+    std::fs::create_dir_all(strings.parent().unwrap()).unwrap();
+    std::fs::write(&strings, "\"a\" = \"b\";\n").unwrap();
+    let argv: Vec<String> = ["--companion-strings-file".into(), format!("zh-Hans:{}", strings.display()), "Main.storyboard".into()].to_vec();
+    super::companion_strings(&argv, "Main.storyboard", d.join("out").to_str().unwrap()).unwrap();
+    super::link_storyboards(d.join("link").to_str().unwrap(), &[sbc.display().to_string()]).unwrap();
+    assert_eq!(std::fs::read(d.join("link/zh-Hans.lproj/Other.strings")).unwrap(), b"\"a\" = \"b\";\n");
+    assert!(d.join("link/Main.storyboardc/Info.plist").is_file());
+    assert!(!d.join("link/Main.storyboardc/StringsFiles.plist").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}

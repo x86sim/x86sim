@@ -384,7 +384,27 @@ fn absolute(p: &str) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p))
 }
 
-/// Xcode's LinkStoryboards: each .storyboardc copied into `out`, keeping its .lproj parent
+/// A localized storyboard's strings files (`--companion-strings-file REGION:PATH`, Swift Build's
+/// IBSC_REGIONS_AND_STRINGS_FILES), as ibtool records them in the .storyboardc for the link: StringsFiles.plist, a
+/// binary {region: path}. Apple's key order is CFDictionary's hash order; the file is the link's input only (no app
+/// gets it), so its content is Apple's and its key order sorted
+fn companion_strings(argv: &[String], storyboard: &str, dir: &str) -> std::io::Result<()> {
+    let pairs: Vec<(String, super::pyplist::V)> = argv
+        .windows(2)
+        .filter(|w| w[0] == "--companion-strings-file")
+        .filter_map(|w| w[1].split_once(':').map(|(r, p)| (r.to_string(), super::pyplist::V::Str(p.to_string()))))
+        .collect();
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let stem = Path::new(storyboard).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    std::fs::write(Path::new(dir).join(format!("{stem}.storyboardc")).join(STRINGS_FILES), super::pyplist::binary(&super::pyplist::V::Dict(pairs)))
+}
+
+const STRINGS_FILES: &str = "StringsFiles.plist";
+
+/// Xcode's LinkStoryboards: each .storyboardc copied into `out`, keeping its .lproj parent; the strings files its
+/// StringsFiles.plist names copied into `out`/<region>.lproj (the list itself stays behind)
 pub fn link_storyboards(out: &str, sources: &[String]) -> std::io::Result<()> {
     for src in sources {
         let parent = absolute(src).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -392,6 +412,14 @@ pub fn link_storyboards(out: &str, sources: &[String]) -> std::io::Result<()> {
         let base = if src.ends_with('/') { "" } else { src.rsplit('/').next().unwrap_or("") };
         std::fs::create_dir_all(&dest_dir)?;
         copy_tree(Path::new(src), &dest_dir.join(base))?;
+        let list = Path::new(src).join(STRINGS_FILES);
+        if let Ok(plist::Value::Dictionary(d)) = plist::Value::from_file(&list) {
+            for (region, path) in d.iter().filter_map(|(r, p)| Some((r, Path::new(p.as_string()?)))) {
+                let to = Path::new(out).join(format!("{region}.lproj"));
+                std::fs::create_dir_all(&to)?;
+                copy_file(path, &to.join(path.file_name().unwrap_or_default()))?;
+            }
+        }
     }
     Ok(())
 }
@@ -403,13 +431,17 @@ fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
         let to = dest.join(e.file_name());
         if std::fs::metadata(e.path())?.is_dir() {
             copy_tree(&e.path(), &to)?;
-        } else {
-            std::fs::copy(e.path(), &to)?;
-            let mtime = std::fs::metadata(e.path())?.modified()?;
-            std::fs::File::options().write(true).open(&to)?.set_modified(mtime)?;
+        } else if e.file_name() != STRINGS_FILES {
+            copy_file(&e.path(), &to)?;
         }
     }
     Ok(())
+}
+
+fn copy_file(src: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(src, to)?;
+    let mtime = std::fs::metadata(src)?.modified()?;
+    std::fs::File::options().write(true).open(to)?.set_modified(mtime)
 }
 
 /// SwiftPM compiles a target's IB files into its resource bundle, whose module is `<package>_<target>`; the classes
@@ -436,7 +468,7 @@ fn deployment_target(text: &str) -> Option<(u64, u64)> {
     Some((parts[0].parse().ok()?, parts.get(1).map_or(Some(0), |p| p.parse().ok())?))
 }
 
-const VALUE_FLAGS: [&str; 6] = ["--module", "--output-partial-info-plist", "--minimum-deployment-target", "--output-format", "--compilation-directory", "--target-device"];
+const VALUE_FLAGS: [&str; 7] = ["--module", "--output-partial-info-plist", "--minimum-deployment-target", "--output-format", "--compilation-directory", "--target-device", "--companion-strings-file"];
 const BARE_FLAGS: [&str; 6] = ["--errors", "--warnings", "--notices", "--auto-activate-custom-fonts", "--compile", "--link"];
 
 /// What sweetpad's ibtool makes of a refused compile, when Swift Build is installed (not in strict mode)
@@ -524,7 +556,6 @@ pub fn main(argv: &[String]) -> i32 {
             i += 1;
         } else {
             eprintln!("error: ibtool: unknown argument {}", repr_str(a));
-            // an option this compiler does not implement (--companion-strings-file: a localized storyboard's strings)
             return fallback(argv, "an option it does not handle").unwrap_or(2);
         }
     }
@@ -539,7 +570,8 @@ pub fn main(argv: &[String]) -> i32 {
                     return 2;
                 }
             };
-            match compile_storyboard(&ctx, positional[0], dir).and_then(|sbc| partial_plists(argv).map(|_| sbc)) {
+            let strings = |sbc: String| companion_strings(argv, positional[0], dir).map(|_| sbc).map_err(|e| Fail::Crash(oserror(&e, dir)));
+            match compile_storyboard(&ctx, positional[0], dir).and_then(strings).and_then(|sbc| partial_plists(argv).map(|_| sbc)) {
                 Ok(sbc) => {
                     eprintln!("/* {sbc} */");
                     0
