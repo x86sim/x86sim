@@ -391,11 +391,13 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
             }
         }
         "tabBarController" => {
-            let ch = g.array("NSMutableArray", &kids);
-            g.r(o, "UIChildViewControllers", ch);
+            if !kids.is_empty() {
+                let ch = g.array("NSMutableArray", &kids);
+                g.r(o, "UIChildViewControllers", ch);
+            }
             let vcs = g.array("NSMutableArray", &kids);
             g.r(o, "UIViewControllers", vcs);
-            let cvcs = g.array("NSArray", &kids);
+            let cvcs = g.array("NSMutableArray", &kids);
             g.r(o, "UICustomizableViewControllers", cvcs);
             if let Some(bar) = vc.kids.iter().find(|k| k.tag == "tabBar" && k.get("key") == Some("tabBar")) {
                 // like a navigation bar: zero wide, 54 pt tall at the frame's y
@@ -403,6 +405,12 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
                 let b = view::view(g, bar, Some((0.0, 54.0)))?;
                 g.b.set(b, "UICenter", super::super::geom(&[0.0, y + 27.0]));
                 g.r(b, "UIDelegate", o);
+                // the bar's items: the children's tab bar items
+                let items: Vec<usize> = kids.iter().filter_map(|&k| g.b.objs[k].values.iter().find(|(kk, _)| kk == "UITabBarItem").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None })).collect();
+                let arr = g.b.objs[b].values.iter().find(|(k, _)| k == "UIItems").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None });
+                if let Some(arr) = arr {
+                    items.iter().for_each(|&i| g.b.push(arr, i));
+                }
                 g.r(o, "UITabBar", b);
             }
         }
@@ -453,6 +461,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
         }
     }
     tree.extend(templates.iter().copied());
+    // a contained controller's legacy top / bottom layout guides: a stand-in guide in the object list
+    if !top && vc.find("layoutGuides").is_some() {
+        tree.push(guide_stand_in(g));
+    }
     g.tree.push((o, tree));
     Ok(o)
 }
@@ -566,9 +578,7 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         g.r(o, "UIBackgroundColor", c);
     }
     g.flag(o, "UIDeepDrawRect", true);
-    if !g.no(el, "opaque") {
-        g.flag(o, "UIOpaque", true);
-    }
+    g.a(el, "opaque");
     g.flag(o, "UIAutoresizeSubviews", true);
     if let Some(m) = g.keyed(el, "autoresizingMask", "autoresizingMask") {
         g.skip(m, &["widthSizable", "flexibleMaxY"]);
@@ -580,7 +590,7 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
     }
     g.s(o, "UIViewContentHuggingPriority", "{250, 250}");
     g.geom(o, "UIViewLayoutMargins", &[0.0; 4]);
-    g.flag(o, "UIViewLayoutMarginsAreDirectional", false);
+    g.flag(o, "UIViewLayoutMarginsAreDirectional", true);
     if g.no(el, "insetsLayoutMarginsFromSafeArea") {
         g.i(o, "UIViewInsetsLayoutMarginsFromSafeArea", 0);
     }
@@ -591,7 +601,7 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         Some("black") => g.i(o, "UIBarStyle", 1),
         Some(v) => gen_refuse!("{}: navigationBar barStyle {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     }
-    g.flag(o, "UIIsLocked", false);
+    g.flag(o, "UIIsLocked", true);
     if let Some(c) = g.color_key(el, "barTintColor")? {
         g.r(o, "UIBarTintColor", c);
     }
@@ -783,6 +793,13 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     let _ = objs;
     if let Some(lg) = vc.find("layoutGuides") {
         g.take(lg);
+        // a contained controller's legacy guides: a stand-in in the object list
+        if board.parent.contains_key(vc_id) {
+            let ph = guide_stand_in(&mut g);
+            if let Some(t) = g.tree.iter_mut().find(|(o, _)| *o == v) {
+                t.1.push(ph);
+            }
+        }
     }
     g.resolve_items()?;
     // the controller's outlets to its view's objects, then the view's own connections
@@ -812,4 +829,15 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     let traits = super::layout::trait_storage(&mut g)?;
     g.root(&top, objects, conns, access, traits, kv)?;
     Ok((g.finish_keep()?, g))
+}
+
+/// The layout guide stand-in Apple lists among a scene's objects for its legacy layout guides
+fn guide_stand_in(g: &mut G) -> usize {
+    let ph = g.obj("UILayoutGuide");
+    g.nil(ph, "UILayoutGuideOwningView");
+    g.s(ph, "UILayoutGuideIdentifier", "");
+    g.set(ph, "UILayoutGuideOwningViewIsLocked", NO);
+    g.set(ph, "UILayoutGuideShouldBeArchived", NO);
+    g.set(ph, "UILayoutGuideAllowsNegativeDimensions", NO);
+    ph
 }

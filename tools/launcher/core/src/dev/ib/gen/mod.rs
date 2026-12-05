@@ -117,6 +117,8 @@ pub struct G<'a> {
     pub child_sb: Vec<usize>,
     /// bar button items (swapped ones included)
     pub bar_items: Vec<usize>,
+    /// tab bar appearances' object-list copies: (bar, copy)
+    pub appearance_copies: Vec<(usize, usize)>,
     /// the IB object tree as (object, children), for UINibObjectsKey
     pub tree: Vec<(usize, Vec<usize>)>,
     pub colors: HashMap<String, usize>,
@@ -171,6 +173,7 @@ impl<'a> G<'a> {
             rehomed: vec![],
             child_sb: vec![],
             bar_items: vec![],
+            appearance_copies: vec![],
             tree: vec![],
             colors: HashMap::new(),
             fonts: HashMap::new(),

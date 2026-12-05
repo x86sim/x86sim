@@ -169,3 +169,72 @@ fn refusals() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// An archive as a multiset of object signatures: each object's class and values, references as the class they point
+/// at (an array's items as the multiset of theirs), floats to 1e-3, so object order, key order and identity aside
+fn signatures(raw: &[u8]) -> BTreeMap<String, i64> {
+    let a = Archive::parse(raw).unwrap();
+    let mut out = BTreeMap::new();
+    let class = |o: usize| a.class_of(o);
+    let leaf = |o: usize| -> Option<String> {
+        let vals = &a.values[a.objects[o].values.clone()];
+        match (class(o).as_str(), vals) {
+            ("NSString" | "NSMutableString" | "NSLocalizableString", [v, ..]) => Some(format!("{:?}", v.val)),
+            ("NSNumber", [v]) => Some(format!("{:?}", v.val)),
+            _ => None,
+        }
+    };
+    let val = |v: &Val| match v {
+        Val::F32(f) => format!("f{:.3}", f),
+        Val::F64(f) => format!("f{:.3}", f),
+        Val::Ref(r) => leaf(*r).unwrap_or_else(|| format!("->{}", class(*r))),
+        // embedded nibs (prototype cells) compare by their own signatures
+        Val::Data(d) if d.starts_with(b"NIBArchive") => format!("{:?}", signatures(d)),
+        v => format!("{v:?}"),
+    };
+    for o in 0..a.objects.len() {
+        let vals = &a.values[a.objects[o].values.clone()];
+        let mut items: Vec<String> = vals.iter().filter(|v| a.keys[v.key] == "UINibEncoderEmptyKey").map(|v| val(&v.val)).collect();
+        items.sort();
+        let mut kv: Vec<String> = vals.iter().filter(|v| a.keys[v.key] != "UINibEncoderEmptyKey").map(|v| format!("{}={}", a.keys[v.key], val(&v.val))).collect();
+        kv.sort();
+        *out.entry(format!("{} {:?} {:?}", class(o), kv, items)).or_insert(0) += 1;
+    }
+    out
+}
+
+/// The general compiler on probe documents (tests/dev/fixtures/ibtool/gen/src; golden: Apple's ibtool 27.2 with
+/// Swift Build's arguments, --module Probe): Apple's objects and values, order and identity aside. What is known not
+/// to match is listed in `known`: segments' positions and subview order, ColorSync's float32 rounding of converted colors
+/// (to 1e-3 it matches), trait storage lists' duplicates and set order.
+#[test]
+fn gen_probes() {
+    let base = fixtures().join("gen");
+    let (src, golden) = (base.join("src"), base.join("golden"));
+    let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("Base.lproj")).unwrap();
+    let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
+    let mut pairs: Vec<(String, Vec<u8>, Vec<u8>)> = vec![];
+    for x in ["Controls", "Cell"] {
+        let ours = compile_xib(&c, src.join(format!("{x}.xib")).to_str().unwrap()).unwrap_or_else(|e| panic!("{x}: {e:?}"));
+        pairs.push((x.into(), ours, std::fs::read(golden.join(format!("{x}.nib"))).unwrap()));
+    }
+    let sbc = compile_storyboard(&c, src.join("Base.lproj/Scenes.storyboard").to_str().unwrap(), tmp.join("Base.lproj").to_str().unwrap()).unwrap();
+    let want = tree(&golden.join("Base.lproj/Scenes.storyboardc"));
+    let got = tree(Path::new(&sbc));
+    assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>());
+    for (k, v) in &want {
+        if k.ends_with(".nib") {
+            pairs.push((k.clone(), got[k].clone(), v.clone()));
+        }
+    }
+    let known = ["UISegment ", "NSSet ", "NSOrderedSet ", "UITraitCollection ", "_NSLayoutConstraintConstant ", "UIColor "];
+    for (name, ours, apple) in pairs {
+        let (o, a) = (signatures(&ours), signatures(&apple));
+
+        let diff: Vec<String> = a.keys().chain(o.keys()).filter(|k| a.get(*k) != o.get(*k)).filter(|k| !known.iter().any(|p| k.starts_with(p)) && !k.contains("TraitStorage")).cloned().collect();
+        assert!(diff.is_empty(), "{name}: {} differences, e.g.\n{}", diff.len(), diff.iter().take(6).cloned().collect::<Vec<_>>().join("\n"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -12,19 +12,23 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
     for lg in el.kids.iter().filter(|k| k.tag == "viewLayoutGuide") {
         g.take(lg);
         let key = g.a(lg, "key").unwrap_or("");
-        let gd = match key {
-            "safeArea" => safe_area(g, o),
-            "contentLayoutGuide" | "frameLayoutGuide" => scroll_guide(g, o, key),
-            "layoutMarginsGuide" => margins_guide(g, o),
-            _ => gen_refuse!("{}: <viewLayoutGuide key={key:?}> isn't something x86Sim's ibtool compiles yet", g.path),
-        };
-        if let Some(id) = lg.get("id") {
-            g.ids.insert(id.into(), gd);
-        }
-        // a view archives its guides that constraints use (a scroll view's own guides belong to it)
+        // a view archives the guides constraints use (a scroll view's own guides belong to it)
         let used = lg.get("id").is_some_and(|id| g.doc.iter().iter().any(|c| c.tag == "constraint" && (c.get("firstItem") == Some(id) || c.get("secondItem") == Some(id))));
-        if (used || g.keep_guides) && key != "contentLayoutGuide" && key != "frameLayoutGuide" {
-            guides.push(gd);
+        if used || g.keep_guides {
+            let gd = match key {
+                "safeArea" => safe_area(g, o),
+                "contentLayoutGuide" | "frameLayoutGuide" => scroll_guide(g, o, key),
+                "layoutMarginsGuide" => margins_guide(g, o),
+                _ => gen_refuse!("{}: <viewLayoutGuide key={key:?}> isn't something x86Sim's ibtool compiles yet", g.path),
+            };
+            if let Some(id) = lg.get("id") {
+                g.ids.insert(id.into(), gd);
+            }
+            if key != "contentLayoutGuide" && key != "frameLayoutGuide" {
+                guides.push(gd);
+            }
+        } else if !matches!(key, "safeArea" | "contentLayoutGuide" | "frameLayoutGuide" | "layoutMarginsGuide") {
+            gen_refuse!("{}: <viewLayoutGuide key={key:?}> isn't something x86Sim's ibtool compiles yet", g.path);
         }
         // the object list holds a stand-in for the safe area guide, not the guide itself
         let ph = g.obj("UILayoutGuide");
@@ -60,6 +64,9 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
             cons.push(constraint(g, c, o)?);
         }
         for (v, k) in std::mem::take(&mut g.rehomed) {
+            if let Some(t) = g.tree.iter_mut().find(|(o, _)| *o == v) {
+                t.1.insert(0, k);
+            }
             let existing = g.b.objs[v].values.iter().find(|(kk, _)| kk == "UIViewAutolayoutConstraints").map(|(_, x)| x.clone());
             match existing {
                 Some(Val::Ref(arr)) => g.b.push(arr, k),

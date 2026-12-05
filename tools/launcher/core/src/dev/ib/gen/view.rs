@@ -285,6 +285,15 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         children.push(c);
     }
     children.extend(subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)));
+    // an old-form cell's synthesized content view is no document object: its children stand in its place
+    if old_cell {
+        if let Some(c) = content_obj {
+            let inner = g.tree.iter().find(|(o, _)| *o == c).map(|(_, k)| k.clone()).unwrap_or_default();
+            if let Some(i) = children.iter().position(|&x| x == c) {
+                children.splice(i..=i, inner);
+            }
+        }
+    }
     g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));
     g.nil(o, "UIViewLargeContentStoredProperties");
     match kind {
@@ -332,6 +341,9 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     }
     if el.find("userDefinedRuntimeAttributes").is_some() {
         g.kv.push((o, el));
+    }
+    for (_, c) in g.appearance_copies.iter().filter(|(v, _)| *v == o) {
+        children.push(*c);
     }
     g.tree.push((o, children));
     Ok(o)
@@ -762,6 +774,11 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     let mut states = vec![];
     for st in g.kids(el, "state") {
+        // a button configuration replaces the stateful content: Interface Builder's placeholder title only
+        if configured {
+            g.skip(st, &["key", "title", "image", "catalog"]);
+            continue;
+        }
         let key = g.a(st, "key").unwrap_or("normal");
         let n = match key {
             "normal" => 0,
@@ -1685,8 +1702,6 @@ fn collection_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usiz
                 g.r(o, "UIViewAutolayoutConstraints", a);
             }
         }
-        g.nil(o, "UISystemBackgroundView");
-        g.nil(o, "UIContentConfigurationView");
     }
     if let Some(r) = g.a(el, "reuseIdentifier") {
         g.s(o, "UIReuseIdentifier", r);
@@ -1845,6 +1860,16 @@ fn tab_bar<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
                 g.r(a, k, ia);
             }
             g.r(o, nk, a);
+            // the object list holds a copy of each appearance
+            let copy = g.obj("UITabBarAppearance");
+            g.i(copy, "Idiom", 1);
+            g.i(copy, "Background.Style", 1);
+            for (i, k) in ["Stacked", "Inline", "CompactInline"].into_iter().enumerate() {
+                let ia = g.obj("UITabBarItemAppearance");
+                g.i(ia, "DefaultStyle", i as i64);
+                g.r(copy, k, ia);
+            }
+            g.appearance_copies.push((o, copy));
         }
     }
     Ok(())

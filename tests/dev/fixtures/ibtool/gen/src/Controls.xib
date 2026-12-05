@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="23504" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23506"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="ControlsOwner" customModule="Probe" customModuleProvider="target">
+            <connections>
+                <outlet property="titleLabel" destination="lb1-aa-001" id="out-aa-001"/>
+                <outletCollection property="buttons" destination="bt1-aa-001" collectionClass="NSMutableArray" id="col-aa-001"/>
+                <outletCollection property="buttons" destination="bt2-aa-001" collectionClass="NSMutableArray" id="col-aa-002"/>
+                <outlet property="view" destination="top-aa-001" id="out-aa-002"/>
+            </connections>
+        </placeholder>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <view contentMode="scaleToFill" id="top-aa-001">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="600"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+                <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="8" translatesAutoresizingMaskIntoConstraints="NO" id="stk-aa-001">
+                    <rect key="frame" x="16" y="59" width="361" height="400"/>
+                    <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" minimumScaleFactor="0.5" translatesAutoresizingMaskIntoConstraints="NO" id="lb1-aa-001">
+                            <rect key="frame" x="0.0" y="0.0" width="361" height="20.333333333333332"/>
+                            <fontDescription key="fontDescription" style="UICTFontTextStyleHeadline"/>
+                            <color key="textColor" systemColor="secondaryLabelColor"/>
+                            <nil key="highlightedColor"/>
+                            <variation key="heightClass=regular-widthClass=regular">
+                                <fontDescription key="fontDescription" type="system" weight="semibold" pointSize="24"/>
+                            </variation>
+                        </label>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" usesAttributedText="YES" lineBreakMode="tailTruncation" numberOfLines="0" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="lb2-aa-001">
+                            <rect key="frame" x="0.0" y="28.333333333333336" width="361" height="18"/>
+                            <attributedString key="attributedText">
+                                <fragment content="Attributed text">
+                                    <attributes>
+                                        <font key="NSFont" metaFont="system" size="15"/>
+                                        <paragraphStyle key="NSParagraphStyle" alignment="left" lineBreakMode="wordWrapping" baseWritingDirection="natural" lineHeightMultiple="1.2" tighteningFactorForTruncation="0.0"/>
+                                    </attributes>
+                                </fragment>
+                            </attributedString>
+                            <nil key="highlightedColor"/>
+                        </label>
+                        <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="bt1-aa-001">
+                            <rect key="frame" x="0.0" y="54.333333333333336" width="361" height="34.333333333333329"/>
+                            <state key="normal" title="Button"/>
+                            <buttonConfiguration key="configuration" style="plain" image="star" catalog="system"/>
+                            <connections>
+                                <action selector="tapped:" destination="-1" eventType="touchUpInside" id="act-aa-001"/>
+                            </connections>
+                        </button>
+                        <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="bt2-aa-001">
+                            <rect key="frame" x="0.0" y="96.666666666666671" width="361" height="30"/>
+                            <inset key="contentEdgeInsets" minX="16" minY="8" maxX="16" maxY="8"/>
+                            <state key="normal" title="Custom" image="bell">
+                                <color key="titleColor" systemColor="systemIndigoColor"/>
+                                <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" scale="default">
+                                    <fontDescription key="fontDescription" style="UICTFontTextStyleFootnote"/>
+                                </preferredSymbolConfiguration>
+                            </state>
+                        </button>
+                        <segmentedControl opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="top" segmentControlStyle="plain" selectedSegmentIndex="1" translatesAutoresizingMaskIntoConstraints="NO" id="seg-aa-001">
+                            <rect key="frame" x="0.0" y="134.66666666666666" width="361" height="32"/>
+                            <segments>
+                                <segment title="One"/>
+                                <segment title="Two"/>
+                                <segment title="Three"/>
+                            </segments>
+                            <color key="selectedSegmentTintColor" systemColor="systemRedColor"/>
+                        </segmentedControl>
+                        <switch opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" contentHorizontalAlignment="center" contentVerticalAlignment="center" on="YES" translatesAutoresizingMaskIntoConstraints="NO" id="swi-aa-001">
+                            <rect key="frame" x="0.0" y="173.66666666666666" width="363" height="31"/>
+                            <color key="onTintColor" systemColor="systemGray2Color"/>
+                        </switch>
+                        <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" style="medium" translatesAutoresizingMaskIntoConstraints="NO" id="act-aa-002">
+                            <rect key="frame" x="0.0" y="212.66666666666666" width="361" height="20"/>
+                        </activityIndicatorView>
+                        <textField opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" placeholder="Password" minimumFontSize="17" translatesAutoresizingMaskIntoConstraints="NO" id="tf1-aa-001">
+                            <rect key="frame" x="0.0" y="240.66666666666666" width="361" height="18.666666666666657"/>
+                            <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                            <textInputTraits key="textInputTraits" secureTextEntry="YES"/>
+                        </textField>
+                        <textView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" editable="NO" text="Text view" textAlignment="natural" translatesAutoresizingMaskIntoConstraints="NO" id="tv1-aa-001">
+                            <rect key="frame" x="0.0" y="267.33333333333331" width="361" height="132.66666666666669"/>
+                            <color key="backgroundColor" red="0.2" green="0.4" blue="0.6" alpha="1" colorSpace="custom" customColorSpace="displayP3"/>
+                            <fontDescription key="fontDescription" style="UICTFontTextStyleBody"/>
+                            <textInputTraits key="textInputTraits" autocapitalizationType="sentences"/>
+                            <dataDetectorType key="dataDetectorTypes" link="YES"/>
+                        </textView>
+                    </subviews>
+                </stackView>
+                <visualEffectView opaque="NO" contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="vev-aa-001">
+                    <rect key="frame" x="0.0" y="500" width="393" height="100"/>
+                    <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" insetsLayoutMarginsFromSafeArea="NO" id="vec-aa-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="100"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </view>
+                    <blurEffect style="regular"/>
+                </visualEffectView>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="saf-aa-001"/>
+            <color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+            <constraints>
+                <constraint firstItem="stk-aa-001" firstAttribute="leading" secondItem="saf-aa-001" secondAttribute="leading" constant="16" id="c01-aa-001"/>
+                <constraint firstItem="saf-aa-001" firstAttribute="trailing" secondItem="stk-aa-001" secondAttribute="trailing" constant="16" id="c02-aa-001"/>
+                <constraint firstItem="stk-aa-001" firstAttribute="top" secondItem="saf-aa-001" secondAttribute="top" id="c03-aa-001">
+                    <variation key="heightClass=regular-widthClass=regular" constant="40"/>
+                </constraint>
+                <constraint firstAttribute="bottom" secondItem="vev-aa-001" secondAttribute="bottom" id="c04-aa-001"/>
+                <constraint firstItem="vev-aa-001" firstAttribute="leading" secondItem="top-aa-001" secondAttribute="leading" id="c05-aa-001"/>
+                <constraint firstAttribute="trailing" secondItem="vev-aa-001" secondAttribute="trailing" id="c06-aa-001"/>
+                <constraint firstItem="vev-aa-001" firstAttribute="height" constant="100" id="c07-aa-001"/>
+                <constraint firstItem="stk-aa-001" firstAttribute="height" constant="400" id="c08-aa-001"/>
+            </constraints>
+            <variation key="default">
+                <mask key="constraints">
+                    <exclude reference="c08-aa-001"/>
+                </mask>
+            </variation>
+            <variation key="heightClass=compact">
+                <mask key="constraints">
+                    <include reference="c08-aa-001"/>
+                </mask>
+            </variation>
+            <point key="canvasLocation" x="0" y="0"/>
+        </view>
+    </objects>
+    <resources>
+        <systemColor name="secondaryLabelColor">
+            <color red="0.23529411759999999" green="0.23529411759999999" blue="0.26274509800000001" alpha="0.59999999999999998" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

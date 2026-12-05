@@ -101,7 +101,8 @@ Notes per toolchain:
   build, no hot reload. A storyboard beyond Flutter's template may use something the Linux `ibtool` does not compile
   yet; extensions that need packages of their own do not build yet.
 - **Linux versions of Xcode's tools.** `ibtool` (nibs and storyboards byte for byte as Apple's ibtool makes
-  them; an iOS file it refuses goes to sweetpad's ibtool), `momc` and `xcstringstool` are x86Sim's
+  them where it knows the document's shapes, else the objects and values Apple's ibtool archives for them, iOS and
+  tvOS; a file it refuses goes to sweetpad's ibtool), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
