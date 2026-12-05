@@ -2,7 +2,7 @@
 //! - a macOS executable a phase runs (a build tool it downloaded: Firefox's nimbus-fml): Swift Build runs in a user
 //!   namespace of x86Sim's (xcodebuild/helpers.rs) with a binfmt_misc of its own (`x86sim tool binfmt`), where Linux
 //!   hands x86_64 and universal Mach-O executables to `x86sim tool macho`;
-//! - `swift run` (`x86sim tool swift`, first on the phases' PATH): on a Mac SwiftPM builds the package's tool for macOS
+//! - `swift run` (`x86sim tool swift@macos`, first on the phases' PATH): on a Mac SwiftPM builds the package's tool for macOS
 //!   and runs it; build tools such as SwiftGen use AppKit and CoreText, so they do not build for Linux. Here the Linux
 //!   toolchain builds the tool for macOS (x86_64, with the Darwin SDK's MacOSX SDK) and it runs under Darling. Every
 //!   other `swift` command is the real swift's (the next one on PATH).
@@ -67,7 +67,10 @@ fn parse(argv: Vec<OsString>) -> Run {
 
 /// `x86sim tool swift ARGS`
 pub fn swift(argv: Vec<OsString>) -> Result<i32> {
-    let swift = super::shims::on_path_real("swift").context("no swift on PATH (x86sim dev setup swift)")?;
+    let swift = super::shims::real_swift().context("no swift on PATH (x86sim dev setup swift)")?;
+    if argv.first().is_some_and(|a| a == "package") {
+        return package(&swift, &argv);
+    }
     if argv.first().is_none_or(|a| a != "run") {
         return super::shims::exec(&swift, &argv);
     }
@@ -97,6 +100,131 @@ pub fn swift(argv: Vec<OsString>) -> Result<i32> {
     }
     let exe = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join(&product);
     run(&exe, &r.args)
+}
+
+/// `swift package ...` (a command plugin: Pocket Casts' `swift package plugin generate-code-for-resources`). A plugin's
+/// tools may be binary artifacts with macOS variants only (SwiftGen's swiftgen.artifactbundle), which SwiftPM on Linux
+/// does not take for the host: the package's resolved artifacts get the Linux triple on those variants
+/// (linux_variants), so the plugin runs the macOS executable, which the namespace's binfmt_misc hands to Darling. A
+/// phase sets SDKROOT to the macOS SDK for SwiftPM (`xcrun --sdk macosx --show-sdk-path`): the host here is Linux, and
+/// swift would build the manifest and plugins against it, so it goes
+fn package(swift: &Path, argv: &[OsString]) -> Result<i32> {
+    // the package dir and scratch path, as the global options name them
+    let value = |name: &str| {
+        let eq = format!("{name}=");
+        argv.iter().enumerate().find_map(|(i, a)| {
+            let s = a.to_string_lossy();
+            if s == name { argv.get(i + 1).map(PathBuf::from) } else { s.strip_prefix(&eq).map(PathBuf::from) }
+        })
+    };
+    let pkg = value("--package-path").unwrap_or_else(|| ".".into());
+    let scratch = value("--scratch-path").unwrap_or_else(|| pkg.join(".build"));
+    let sdkroot = std::env::var_os("SDKROOT").is_some_and(|s| Path::new(&s).file_name().is_some_and(|n| n.to_string_lossy().starts_with("MacOSX")));
+    let cmd = |args: &[OsString]| {
+        let mut c = Command::new(swift);
+        c.args(args);
+        if sdkroot {
+            c.env_remove("SDKROOT");
+        }
+        c
+    };
+    let plugin = subcommand(&argv[1..]).is_some_and(|w| w == "plugin" || !BUILTIN.contains(&w.as_str()));
+    if plugin {
+        let mut resolve: Vec<OsString> = vec!["package".into(), "--package-path".into(), pkg.into_os_string(), "--scratch-path".into(), scratch.clone().into_os_string()];
+        resolve.push("resolve".into());
+        let st = cmd(&resolve).status().context("running swift package resolve")?;
+        if !st.success() {
+            return Ok(st.code().unwrap_or(1));
+        }
+        linux_variants(&scratch.join("artifacts"))?;
+    }
+    use std::os::unix::process::CommandExt;
+    let e = cmd(argv).exec();
+    bail!("{}: {e}", swift.display())
+}
+
+/// The first word of `swift package`'s arguments that is no option or option value: its subcommand
+fn subcommand(args: &[OsString]) -> Option<String> {
+    let mut it = args.iter().map(|a| a.to_string_lossy());
+    while let Some(a) = it.next() {
+        if !a.starts_with('-') {
+            return Some(a.into_owned());
+        }
+        if VALUED.contains(&&*a) || a == "--allow-writing-to-directory" {
+            it.next();
+        }
+    }
+    None
+}
+
+/// `swift package` subcommands of SwiftPM's own (any other word names a command plugin's verb)
+const BUILTIN: &[&str] = &[
+    "add-dependency", "add-product", "add-target", "add-target-dependency", "add-setting", "archive-source", "clean", "completion-tool",
+    "compute-checksum", "config", "describe", "diagnose-api-breaking-changes", "dump-package", "dump-symbol-graph", "edit", "experimental-api-diff",
+    "init", "install", "learn", "migrate", "purge-cache", "reset", "resolve", "show-dependencies", "show-executables", "show-traits", "tools-version",
+    "uninstall", "unedit", "update",
+];
+
+/// Each executable artifact in an artifacts dir whose variants are all macOS gets the Linux host's triple on its
+/// x86_64 macOS variant (info.json rewritten; the zip SwiftPM checks is not touched)
+fn linux_variants(dir: &Path) -> Result<()> {
+    let host = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    for info in walk_info(dir, 4) {
+        let Ok(text) = std::fs::read_to_string(&info) else { continue };
+        // swiftgen's has a trailing comma, which SwiftPM's JSON reader takes
+        let Ok(mut j) = serde_json::from_str::<serde_json::Value>(&trailing_commas(&text)) else { continue };
+        let mut changed = false;
+        for art in j["artifacts"].as_object_mut().into_iter().flat_map(|a| a.values_mut()) {
+            if art["type"] != "executable" {
+                continue;
+            }
+            let Some(vs) = art["variants"].as_array_mut() else { continue };
+            let triples = |v: &serde_json::Value| v["supportedTriples"].as_array().cloned().unwrap_or_default();
+            if !vs.iter().all(|v| triples(v).iter().all(|t| t.as_str().is_some_and(|t| t.contains("-apple-macos")))) {
+                continue;
+            }
+            if let Some(v) = vs.iter_mut().find(|v| triples(v).iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("x86_64-apple-macos")))) {
+                v["supportedTriples"].as_array_mut().unwrap().push(host.clone().into());
+                changed = true;
+            }
+        }
+        if changed {
+            std::fs::write(&info, serde_json::to_string_pretty(&j)?)?;
+        }
+    }
+    Ok(())
+}
+
+fn walk_info(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut v = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.file_name().is_some_and(|n| n == "info.json") && p.parent().is_some_and(|d| d.extension().is_some_and(|x| x == "artifactbundle")) {
+            v.push(p);
+        } else if depth > 0 && e.file_type().is_ok_and(|t| t.is_dir()) {
+            v.extend(walk_info(&p, depth - 1));
+        }
+    }
+    v
+}
+
+/// JSON with the commas before a closing bracket or brace dropped (outside strings)
+fn trailing_commas(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let (mut in_str, mut esc) = (false, false);
+    let cs: Vec<char> = s.chars().collect();
+    for (i, &c) in cs.iter().enumerate() {
+        if in_str {
+            in_str = !(c == '"' && !esc);
+            esc = c == '\\' && !esc;
+        } else if c == '"' {
+            in_str = true;
+        } else if c == ',' && cs[i + 1..].iter().find(|c| !c.is_whitespace()).is_some_and(|n| *n == ']' || *n == '}') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The package's one executable product (`swift run` with no product names it)
@@ -143,12 +271,13 @@ fn registrations(interp: &Path) -> [String; 2] {
     [format!(r":macho-x86_64:M::\xcf\xfa\xed\xfe\x07\x00\x00\x01::{i}:F"), format!(r":macho-fat:M::\xca\xfe\xba\xbe\x00\x00\x00\x00:\xff\xff\xff\xff\xff\xff\xff\xf8:{i}:F")]
 }
 
-/// `x86sim tool binfmt CMD ARGS`, as root of a user namespace with CAP_SYS_ADMIN and CAP_SETFCAP (bwrap --uid 0,
-/// xcodebuild/helpers.rs): a binfmt_misc of the namespace's own, with macOS executables handed to `x86sim tool macho`,
+/// `x86sim tool binfmt INTERP CMD ARGS`, as root of a user namespace with CAP_SYS_ADMIN and CAP_SETFCAP (bwrap --uid 0,
+/// xcodebuild/helpers.rs): a binfmt_misc of the namespace's own, with macOS executables handed to INTERP (`macho`),
 /// then CMD as the user again (a namespace below, which uses its parent's binfmt_misc; CocoaPods will not run as root)
 pub fn binfmt(argv: Vec<OsString>) -> Result<i32> {
     use std::os::unix::process::CommandExt;
-    let Some((cmd, args)) = argv.split_first() else { bail!("usage: x86sim tool binfmt CMD [ARGS]") };
+    let [interp, cmd, args @ ..] = &argv[..] else { bail!("usage: x86sim tool binfmt INTERP CMD [ARGS]") };
+    let interp = Path::new(interp);
     // only the namespace's root can register (the register file is its), so bwrap maps the user to root
     let outer = |f: &str| std::fs::read_to_string(f).ok().and_then(|m| m.split_whitespace().nth(1).map(str::to_string)).with_context(|| format!("reading {f}"));
     let (uid, gid) = (outer("/proc/self/uid_map")?, outer("/proc/self/gid_map")?);
@@ -156,8 +285,7 @@ pub fn binfmt(argv: Vec<OsString>) -> Result<i32> {
     if unsafe { libc::mount(c"binfmt_misc".as_ptr(), dir.as_ptr(), c"binfmt_misc".as_ptr(), 0, std::ptr::null()) } != 0 {
         bail!("mounting binfmt_misc: {}", std::io::Error::last_os_error());
     }
-    let interp = super::tools::shim_path("macho", "macho").context("the macho wrapper")?;
-    for r in registrations(&interp) {
+    for r in registrations(interp) {
         std::fs::write("/proc/sys/fs/binfmt_misc/register", r).context("registering macOS executables")?;
     }
     // the maps are written by the child itself (it is root here: mapping its own uid 0 needs CAP_SETFCAP), after
@@ -190,7 +318,27 @@ pub fn binfmt(argv: Vec<OsString>) -> Result<i32> {
 /// `x86sim tool macho EXE ARGS` (binfmt_misc's interpreter for macOS executables)
 pub fn macho(argv: Vec<OsString>) -> Result<i32> {
     let Some((exe, args)) = argv.split_first() else { bail!("usage: x86sim tool macho EXE [ARGS]") };
+    // a program may run it with an environment of its own (SwiftGen's command plugin: no HOME, no PATH), where a Mac
+    // runs it all the same: the scratch dir and Darling need both. Set while this process has one thread
+    if std::env::var_os("HOME").is_none() {
+        if let Some(home) = passwd_home() {
+            unsafe { std::env::set_var("HOME", home) };
+        }
+    }
+    if std::env::var_os("PATH").is_none() {
+        unsafe { std::env::set_var("PATH", "/usr/local/bin:/usr/bin:/bin") };
+    }
     run(Path::new(exe), args)
+}
+
+/// This user's home dir in the password database
+fn passwd_home() -> Option<OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let pw = unsafe { libc::getpwuid(libc::getuid()) };
+    if pw.is_null() || unsafe { (*pw).pw_dir }.is_null() {
+        return None;
+    }
+    Some(std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr((*pw).pw_dir) }.to_bytes()).to_os_string())
 }
 
 /// Runs the macOS program EXE with ARGS under Darling, in this process's working directory: its exit status
@@ -236,12 +384,32 @@ pub fn run(exe: &Path, args: &[OsString]) -> Result<i32> {
 /// Where GNU grep is in the namespace's /usr/bin, x86Sim's `grep` taking its place
 const GNU_GREP: &str = "/usr/bin/x86sim-gnu-grep";
 
-/// What the namespace's /usr/bin (a tmp overlay) gets bound in: (file, its path there). None when one is missing
-pub fn usr_bin() -> Option<Vec<(PathBuf, PathBuf)>> {
+/// The wrappers of Swift Build's namespace, written in DIR (one build's own: the namespace binds them in place)
+pub fn wrappers(dir: &Path) -> Result<()> {
+    for t in ["swift@macos", "macho", "grep@mac", "what"] {
+        super::tools::write_wrapper(dir, t)?;
+    }
+    Ok(())
+}
+
+/// The namespace's tmp overlays and what each gets bound in, (file, its path there), from the wrappers in DIR: the
+/// Mac's commands in /usr/bin (usr_bin), `swift` in Swift Build's universal platform. None when one is missing
+pub fn overlays(dir: &Path) -> Option<Vec<(PathBuf, Vec<(PathBuf, PathBuf)>)>> {
+    let mut v = vec![("/usr/bin".into(), usr_bin(dir)?)];
+    // the path as it resolves (`current` is a link): a bind under a link would go where the link points anyway
+    if let Ok(up) = std::fs::canonicalize(super::setup::swiftbuild::universal_platform()) {
+        v.push((up.clone(), vec![(dir.join("swift"), up.join("swift"))]));
+    }
+    Some(v)
+}
+
+/// What the namespace's /usr/bin (a tmp overlay) gets bound in, with the wrappers in DIR: (file, its path there). None
+/// when one is missing
+fn usr_bin(dir: &Path) -> Option<Vec<(PathBuf, PathBuf)>> {
     let mut b = vec![];
     let bin = Path::new("/usr/bin");
     if !bin.join("what").exists() {
-        b.push((super::tools::shim_path("what", "what")?, bin.join("what")));
+        b.push((dir.join("what"), bin.join("what")));
     }
     // Arch keeps it in /usr/bin/core_perl
     if !bin.join("shasum").exists() {
@@ -250,7 +418,7 @@ pub fn usr_bin() -> Option<Vec<(PathBuf, PathBuf)>> {
         }
     }
     b.push((std::fs::canonicalize(bin.join("grep")).ok()?, GNU_GREP.into()));
-    b.push((super::tools::shim_path("macgrep", "grep")?, bin.join("grep")));
+    b.push((dir.join("grep"), bin.join("grep")));
     Some(b)
 }
 
@@ -398,6 +566,32 @@ mod tests {
         assert_eq!((r.opts, r.product, r.args), (os(&["-v"]), Some("tool".into()), os(&["-x"])));
         let r = parse(os(&["--skip-build"]));
         assert_eq!((r.opts, r.product, r.args), (os(&["--skip-build"]), None, vec![]));
+    }
+
+    #[test]
+    fn macos_only_executables_get_the_linux_triple() {
+        let t = std::env::temp_dir().join(format!("x86sim-macos-art-{}", std::process::id()));
+        let b = t.join("swiftgenplugin/swiftgen/swiftgen.artifactbundle");
+        std::fs::create_dir_all(&b).unwrap();
+        // SwiftGen's own, trailing comma and all
+        std::fs::write(b.join("info.json"), r#"{"schemaVersion": "1.0", "artifacts": {"swiftgen": {"type": "executable", "version": "6.6.2",
+            "variants": [{"path": "swiftgen/bin/swiftgen", "supportedTriples": ["x86_64-apple-macosx", "arm64-apple-macosx"]},]}}}"#).unwrap();
+        let l = t.join("lint/SwiftLintBinary.artifactbundle");
+        std::fs::create_dir_all(&l).unwrap();
+        let lint = r#"{"artifacts": {"swiftlint": {"type": "executable", "variants": [{"path": "m", "supportedTriples": ["x86_64-apple-macosx"]}, {"path": "l", "supportedTriples": ["x86_64-unknown-linux-gnu"]}]}}}"#;
+        std::fs::write(l.join("info.json"), lint).unwrap();
+        linux_variants(&t).unwrap();
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(b.join("info.json")).unwrap()).unwrap();
+        let host = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        assert_eq!(j["artifacts"]["swiftgen"]["variants"][0]["supportedTriples"], serde_json::json!(["x86_64-apple-macosx", "arm64-apple-macosx", host]));
+        // one with a Linux variant of its own is left as it is
+        assert_eq!(std::fs::read_to_string(l.join("info.json")).unwrap(), lint);
+        let words = |v: &[&str]| subcommand(&os(v));
+        // Pocket Casts' Makefile
+        assert_eq!(words(&["plugin", "--allow-writing-to-directory", "..", "generate-code-for-resources"]), Some("plugin".into()));
+        assert_eq!(words(&["--package-path", "/p", "--allow-writing-to-directory", "..", "resolve"]), Some("resolve".into()));
+        assert_eq!(trailing_commas(r#"{"a": ["x,]", 1, ], "b": {"c": 2 ,}}"#), r#"{"a": ["x,]", 1 ], "b": {"c": 2 }}"#);
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     #[test]

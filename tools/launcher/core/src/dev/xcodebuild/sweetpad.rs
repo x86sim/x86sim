@@ -38,8 +38,6 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     let mut env = vec![("SWEETPAD_DARWIN_SDK".to_string(), b.clone()), ("DARWIN_SDK_BUNDLE".into(), b), ("SWEETPAD_NONINTERACTIVE".into(), "1".into())];
     // ld (clang links that name no linker: Darwin ones to ld64.lld), then what Podfile scripts ask of a Mac
     let extra = [helpers::ld_dir()?, helpers::cocoapods_shims()?];
-    // `swift run` in script phases as on a Mac (dev/macos.rs)
-    crate::dev::tools::write_wrapper(&crate::dev::setup::swiftbuild::universal_platform(), "swift")?;
     let path = std::env::var("PATH").unwrap_or_default();
     let rest = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty() && !extra.contains(p));
     env.push(("PATH".into(), std::env::join_paths(extra.iter().cloned().chain(rest))?.to_string_lossy().into_owned()));
@@ -290,7 +288,10 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         x.temp_events.push(events.clone());
     }
     let (r, w) = std::io::pipe()?;
-    let mut cmd = match helpers::namespace() {
+    // the namespace's wrappers: this build's own, removed with the events
+    let ns_dir = tmpdir(&env).join(format!("xcodebuild-{}-namespace", std::process::id()));
+    x.temp_events.push(ns_dir.clone());
+    let mut cmd = match helpers::namespace(&ns_dir) {
         Some((bwrap, ns)) => {
             let mut c = Command::new(bwrap);
             c.args(ns).arg(&sp);
