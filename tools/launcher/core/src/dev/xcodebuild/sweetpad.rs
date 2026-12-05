@@ -149,20 +149,21 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     if a.sdk().ends_with("simulator") && !out.iter().any(|s| s.starts_with("ARCHS=") || s.starts_with("ARCHS[")) {
         out.push("ARCHS=arm64".into());
     }
-    // SwiftUI's macros from the SDK bundle's OpenAppleMacrosServer (@State on a backticked property), ahead of
-    // sweetpad's: the first plugin named wins
-    let oam = sdk_bundle()?.join("OpenAppleMacrosServer");
-    if crate::dev::xcrun::command_v(&oam.to_string_lossy()).is_some() && !out.iter().any(|s| s.starts_with("OTHER_SWIFT_FLAGS=")) {
-        out.push(format!("OTHER_SWIFT_FLAGS=-load-plugin-executable {}#SwiftUIMacros $(inherited)", oam.display()));
-    }
     // code Swift Build compiles for this Linux host (macros, build tool plugins): on a Mac it is built for macOS, where
     // the swift-syntax modules bring Foundation along, and packages lean on that (StatefulMacro's
     // `replacingOccurrences` with no `import Foundation`). The same here: Foundation imported implicitly into host
-    // targets only. They have no SDK name to condition on (Debug-linux-x86_64); x86Sim runs on x86_64 Linux and builds
-    // simulator code for arm64, so the host's architecture selects them
-    let host = std::env::consts::ARCH;
-    if host == "x86_64" && !out.iter().any(|s| s.starts_with(&format!("OTHER_SWIFT_FLAGS[arch={host}]"))) {
-        out.push(format!("OTHER_SWIFT_FLAGS[arch={host}]=$(inherited) -Xfrontend -import-module -Xfrontend Foundation"));
+    // targets only, picked by PLATFORM_NAME (linux) through a setting only the host platform defines (sweetpad drops
+    // conditional `KEY[arch=...]` overrides)
+    // SwiftUI's macros from the SDK bundle's OpenAppleMacrosServer (@State on a backticked property), ahead of
+    // sweetpad's: the first plugin named wins
+    if !out.iter().any(|s| key(s) == "OTHER_SWIFT_FLAGS") {
+        let oam = sdk_bundle()?.join("OpenAppleMacrosServer");
+        let plugin = match crate::dev::xcrun::command_v(&oam.to_string_lossy()) {
+            Some(_) => format!("-load-plugin-executable {}#SwiftUIMacros ", oam.display()),
+            None => String::new(),
+        };
+        out.push(format!("OTHER_SWIFT_FLAGS={plugin}$(inherited) $(X86SIM_HOST_SWIFT_FLAGS_$(PLATFORM_NAME))"));
+        out.push("X86SIM_HOST_SWIFT_FLAGS_linux=-Xfrontend -import-module -Xfrontend Foundation".into());
     }
     // Xcode's previews engine (XOJIT): a Debug app's code in <Name>.debug.dylib loaded by a stub executable, as Xcode
     // 27 builds it (sweetpad asks for the older dynamic-replacement previews); off for optimized builds and archives
@@ -423,7 +424,12 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
         if !maps.is_empty() {
             say(&format!("passing the module maps of package Clang modules to their transitive importers: {}", mods.iter().cloned().collect::<Vec<_>>().join(", ")));
             extra.retain(|e| *e != have);
-            more.push(format!("{} {}", if have.is_empty() { "OTHER_SWIFT_FLAGS=$(inherited)" } else { &have }, maps.join(" ")));
+            // (on top of the command line's own OTHER_SWIFT_FLAGS: the later override replaces it)
+            let base = match have.is_empty() {
+                true => passthrough(x)?.into_iter().find(|e| e.starts_with("OTHER_SWIFT_FLAGS=")).unwrap_or_else(|| "OTHER_SWIFT_FLAGS=$(inherited)".into()),
+                false => have,
+            };
+            more.push(format!("{base} {}", maps.join(" ")));
         }
         if more.is_empty() {
             return Ok((false, r.data));

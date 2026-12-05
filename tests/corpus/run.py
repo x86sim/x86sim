@@ -19,6 +19,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -75,9 +76,12 @@ def fetch(app, work):
     d = os.path.join(work, "src", "%s-%s" % (name, app["commit"][:12]))
     if os.path.isfile(os.path.join(d, ".corpus-ok")):
         # every run from the commit's files: a build's own scripts edit sources (Wikipedia's localization tool
-        # assumes a case-insensitive disk and adds a second sr-ec.lproj on Linux); build/ (derived data) stays
+        # assumes a case-insensitive disk and adds a second sr-ec.lproj on Linux). Derived data lives in Xcode's
+        # DerivedData, outside the checkout; an older build/x86sim one inside it goes (a script phase that formats
+        # $SRCROOT, Bilibili's, would read its package checkouts)
         sh(["git", "reset", "-q", "--hard"], d)
-        sh(["git", "clean", "-fdq", "-e", "build/", "-e", ".corpus-ok"], d)
+        sh(["git", "clean", "-fdq", "-e", ".corpus-ok"], d)
+        shutil.rmtree(os.path.join(d, "build", "x86sim"), ignore_errors=True)
         if app.get("submodules"):
             sh(["git", "submodule", "foreach", "-q", "--recursive", "git reset -q --hard && git clean -fdq"], d)
         return d
