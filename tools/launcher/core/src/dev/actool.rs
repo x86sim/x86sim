@@ -1,5 +1,6 @@
 //! actool for Swift Build (its ASSETCATALOG_EXEC, set by swbuild-events): the GenerateAssetSymbols step's files as
-//! Xcode 27.2's actool writes them, every other call passed on to sweetpad's actool. A call with
+//! Xcode 27.2's actool writes them, every other call (compiling catalogs, --print-asset-tag-combinations, --version)
+//! passed on to x86Sim's actool (tools/dev/actool, built by `x86sim dev setup sdk`). A call with
 //! --generate-swift-asset-symbols / --generate-objc-asset-symbols / --generate-asset-symbol-index and a
 //! --bundle-identifier only writes those files (Apple's actool compiles nothing then):
 //! - GeneratedAssetSymbols.swift: ColorResource / ImageResource members, in DeveloperToolsSupport's types from
@@ -742,7 +743,7 @@ fn index_file(assets: &[Asset]) -> String {
 /// actool's options that take no value (the rest take one; a word that is no option's is an input)
 const FLAGS: &[&str] = &["--notices", "--warnings", "--errors", "--compress-pngs", "--include-all-app-icons", "--skip-app-store-deployment", "--include-sticker-content"];
 
-/// The symbol files of a GenerateAssetSymbols call; None for any other call (sweetpad's actool runs it)
+/// The symbol files of a GenerateAssetSymbols call; None for any other call (tools/dev/actool runs it)
 fn generate(args: &[String]) -> Result<Option<String>> {
     let (mut inputs, mut opts): (Vec<&str>, Vec<(&str, &str)>) = (vec![], vec![]);
     let mut i = 0;
@@ -810,9 +811,10 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
         return Ok(0);
     }
     use std::os::unix::process::CommandExt;
-    let sweetpad = super::setup::swiftbuild::sweetpad().context("actool: Swift Build is not installed (x86sim dev setup swiftbuild)")?;
-    let e = std::process::Command::new(&sweetpad).arg0("actool").args(argv).exec();
-    anyhow::bail!("{}: {e}", sweetpad.display())
+    let actool = super::setup::sdk::actool_bin();
+    anyhow::ensure!(actool.is_file(), "actool: {} is not built (x86sim dev setup sdk)", actool.display());
+    let e = std::process::Command::new(&actool).args(argv).exec();
+    anyhow::bail!("{}: {e}", actool.display())
 }
 
 #[cfg(test)]

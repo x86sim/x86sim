@@ -1,0 +1,9 @@
+AppIcon20x20@2x.png
+AppIcon20x20@2x~ipad.png
+AppIcon20x20@3x.png
+AppIcon20x20~ipad.png
+AppIcon60x60@2x.png
+AppIcon60x60@3x.png
+AppIcon76x76@2x~ipad.png
+AppIcon76x76~ipad.png
+AppIcon83.5x83.5@2x~ipad.png
