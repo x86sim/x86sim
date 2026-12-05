@@ -280,7 +280,14 @@ fn main(argv: Vec<String>) -> Result<i32> {
                     (ok, data, _) = console::logged_build(&mut x, &["build", "start"], None, false)?;
                 }
                 if let Some(p) = data["productPath"].as_str().filter(|_| ok) {
-                    out(&format!("product: {p}"));
+                    // sweetpad takes a project's empty SYMROOT literally (/Debug-iphonesimulator/App.app); Swift Build
+                    // builds into the derived data's products, as Xcode does
+                    let p = Path::new(p);
+                    let found = match (p.exists(), &products, p.parent().and_then(Path::file_name), p.file_name()) {
+                        (false, Some(dir), Some(conf), Some(name)) => Some(dir.join(conf).join(name)).filter(|q| q.exists()),
+                        _ => None,
+                    };
+                    out(&format!("product: {}", found.as_deref().unwrap_or(p).display()));
                 }
                 if ok || x.a.quiet() {
                     out(if ok { "** BUILD SUCCEEDED **" } else { "** BUILD FAILED **" });
