@@ -154,7 +154,7 @@ def run_app(app, a, work, phone, log):
             return dict(res, status="timeout", detail=str(e))
         res["run_s"] = round(time.monotonic() - t0)
         if err:
-            stage = "build-failed" if re.search(r"build|swift|compile|xcodebuild|error:", text, re.I) and "install" not in text.lower()[-400:] else "run-failed"
+            stage = "run-failed" if "BUILD SUCCEEDED" in text or "== install" in text else "build-failed"
             return dict(res, status=stage, detail=text.strip()[-2500:])
         r = json.loads(text)
         t = r.get("result", {})

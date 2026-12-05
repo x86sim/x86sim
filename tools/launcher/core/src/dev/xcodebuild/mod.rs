@@ -265,7 +265,19 @@ fn main(argv: Vec<String>) -> Result<i32> {
                 }
             }
             "build" | "analyze" | "install" | "docbuild" => {
-                let (ok, data, _) = console::logged_build(&mut x, &["build", "start"], None, false)?;
+                let products = x.a.opt("-derivedDataPath").map(|d| Path::new(d).join("Build/Products"));
+                if let Some(p) = &products {
+                    framework_case_aliases(p);
+                }
+                let (mut ok, mut data, _) = console::logged_build(&mut x, &["build", "start"], None, false)?;
+                // a framework the build made (a package's binary target, a target's product) that sources include in
+                // another case: build again with its alias
+                if !ok && products.as_deref().is_some_and(|p| framework_case_aliases(p) > 0) {
+                    if !x.a.quiet() {
+                        out("note: frameworks included by another case found; building again (Linux file names are case-sensitive)");
+                    }
+                    (ok, data, _) = console::logged_build(&mut x, &["build", "start"], None, false)?;
+                }
                 if let Some(p) = data["productPath"].as_str().filter(|_| ok) {
                     out(&format!("product: {p}"));
                 }
@@ -288,6 +300,28 @@ fn main(argv: Vec<String>) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Xcode's file system ignores case: `#include <openssl/evp.h>` finds OpenSSL.framework's headers through -F
+/// (krzyzanowskim's OpenSSL-Package, Moonlight). For each framework with a capital letter in BUILT_PRODUCTS_DIR
+/// (PRODUCTS/<configuration>-<sdk>/), a lowercase link to it, made once; the number made. Embed phases copy the
+/// frameworks by their own names, so the links stay in the build folder.
+pub fn framework_case_aliases(products: &Path) -> usize {
+    let mut n = 0;
+    for dir in std::fs::read_dir(products).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let lower = name.to_lowercase();
+            if !name.ends_with(".framework") || lower == name || f.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            let alias = dir.join(&lower);
+            if std::fs::symlink_metadata(&alias).is_err() && std::os::unix::fs::symlink(&name, &alias).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 /// xcodebuild's "Build settings from command line:" (Xcode 27.2): each KEY=VALUE argument and -sdk's SDKROOT (an SDK

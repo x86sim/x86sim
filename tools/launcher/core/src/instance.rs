@@ -773,6 +773,13 @@ impl Monitor {
             let uptime_s = boot_time.map(|b| (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - b).max(0.0));
             let home = match launchd {
                 Some(l) if self.home_seen.get(&inst.id) == Some(&l) => true,
+                // another process saw this boot reach home (its marker names the boot's launchd): a home frame may
+                // be long gone from the ring (an app on screen, the ring trimmed), which kept a healthy phone
+                // "starting" for every new MCP server or CLI call
+                Some(l) if std::fs::read_to_string(home_marker(&inst.dir)).is_ok_and(|t| t.trim() == l.to_string()) => {
+                    self.home_seen.insert(inst.id.clone(), l);
+                    true
+                }
                 Some(l) => {
                     // a two-screen phone opened past the screen swap draws on its inner screen only (the outer one
                     // goes dark), so a launcher started then would never see a home frame on the outer ring
@@ -781,10 +788,9 @@ impl Monitor {
                     let ok = crate::ring::Ring::new(&inst.ring).home_frame(after, tvos) || inst.inner.as_ref().is_some_and(|d| crate::ring::Ring::new(&d.ring).home_frame(after, tvos));
                     if ok {
                         self.home_seen.insert(inst.id.clone(), l);
-                        let m = home_marker(&inst.dir);
-                        if !m.exists() {
-                            let _ = std::fs::write(m, "");
-                        }
+                        // which boot reached home: its launchd's pid (the file's existence: the device has booted
+                        // to home once, `fresh`)
+                        let _ = std::fs::write(home_marker(&inst.dir), l.to_string());
                     }
                     ok
                 }
