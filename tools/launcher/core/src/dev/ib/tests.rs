@@ -138,7 +138,8 @@ fn command_line() {
     assert_eq!(deployment_target(""), None);
 }
 
-/// Refusals keep their exact `error:` text (Swift Build shows it; the refused set must not move)
+/// Refusals keep their exact `error:` text (Swift Build shows it); documents outside the byte-identical compiler's
+/// shapes go to the general compiler (gen/), which refuses only what it does not know
 #[test]
 fn refusals() {
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-refuse-{}", std::process::id()));
@@ -148,19 +149,22 @@ fn refusals() {
     };
     let ph = "<placeholder placeholderIdentifier=\"IBFilesOwner\" id=\"-1\"/><placeholder placeholderIdentifier=\"IBFirstResponder\" id=\"-2\"/>";
     for (doc, want) in [
-        (xib(ph, "AppleTV.CocoaTouch"), "T.xib: targetRuntime 'AppleTV.CocoaTouch' is not iOS.CocoaTouch"),
-        (xib(ph, "iOS.CocoaTouch"), "T.xib: no top-level object"),
-        (xib("<placeholder placeholderIdentifier=\"IBToolBar\" id=\"-3\"/>", "iOS.CocoaTouch"), "unsupported placeholder 'IBToolBar' (t.xib object #0)"),
-        (xib(&format!("{ph}<button id=\"b\"/>"), "iOS.CocoaTouch"), "unsupported element <button> (t.xib object #2)"),
-        ("<document targetRuntime=\"iOS.CocoaTouch\"/>".into(), "T.xib: no <objects> element"),
-        ("<document".into(), "unclosed token: line 1, column 0"),
+        (xib(ph, "AppleTV.CocoaTouch"), Some("T.xib: targetRuntime \"AppleTV.CocoaTouch\" is not iOS or tvOS")),
+        (xib(&format!("{ph}<button id=\"b\" frobnicate=\"YES\"/>"), "iOS.CocoaTouch"), Some("T.xib: <button> frobnicate=\"YES\" isn't something x86Sim's ibtool compiles yet")),
+        (xib(&format!("{ph}<pickerView id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pickerView> isn't an object x86Sim's ibtool compiles yet")),
+        ("<document targetRuntime=\"iOS.CocoaTouch\"/>".into(), Some("T.xib: no <objects>")),
+        ("<document".into(), Some("unclosed token: line 1, column 0")),
+        // the general compiler's: placeholders only, a bare button
+        (xib(ph, "iOS.CocoaTouch"), None),
+        (xib(&format!("{ph}<button id=\"b\"/>"), "iOS.CocoaTouch"), None),
     ] {
         let p = tmp.join("t.xib");
         std::fs::write(&p, &doc).unwrap();
         let path = p.to_str().unwrap();
-        match compile_xib(&Ctx::default(), path) {
-            Err(Fail::Refuse(m)) => assert_eq!(m.replace(path, "T.xib"), want),
-            r => panic!("{want}: {r:?}"),
+        match (compile_xib(&Ctx::default(), path), want) {
+            (Err(Fail::Refuse(m)), Some(want)) => assert_eq!(m.replace(path, "T.xib"), want),
+            (Ok(_), None) => {}
+            (r, want) => panic!("{want:?}: {r:?}"),
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
