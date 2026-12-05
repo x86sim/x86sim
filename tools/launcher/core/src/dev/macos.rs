@@ -8,7 +8,8 @@
 //!   other `swift` command is the real swift's (the next one on PATH).
 //! - commands a phase finds in /usr/bin by the Mac's names and meanings (a phase that runs `env -i` sees no PATH of
 //!   x86Sim's): /usr/bin/what, /usr/bin/shasum, and grep reading `\d` / `\D` as BSD grep does (Firefox's
-//!   nimbus-fml.sh: `grep -E -o "\d+\.\d+\.\d+"`), in a tmp overlay on the namespace's /usr/bin (usr_bin).
+//!   nimbus-fml.sh: `grep -E -o "\d+\.\d+\.\d+"`), in a tmp overlay on the namespace's /usr/bin (usr_bin); and
+//!   /usr/libexec/PlistBuddy (Signal's update_plist_info.sh), in one on /usr/libexec (or /usr: Arch has none).
 //!
 //! A program runs in a Darling prefix of its own (one run at a time, the container stopped afterwards). Its arguments,
 //! environment, working directory and exit status pass through as they are: the prefix links each top-level Linux dir
@@ -386,16 +387,19 @@ const GNU_GREP: &str = "/usr/bin/x86sim-gnu-grep";
 
 /// The wrappers of Swift Build's namespace, written in DIR (one build's own: the namespace binds them in place)
 pub fn wrappers(dir: &Path) -> Result<()> {
-    for t in ["swift@macos", "macho", "grep@mac", "what"] {
+    for t in ["swift@macos", "macho", "grep@mac", "what", "PlistBuddy"] {
         super::tools::write_wrapper(dir, t)?;
     }
     Ok(())
 }
 
 /// The namespace's tmp overlays and what each gets bound in, (file, its path there), from the wrappers in DIR: the
-/// Mac's commands in /usr/bin (usr_bin), `swift` in Swift Build's universal platform. None when one is missing
+/// Mac's /usr/libexec/PlistBuddy (in /usr where there is no /usr/libexec: only a tmp overlay's own top dir takes new
+/// entries) and commands in /usr/bin (usr_bin), `swift` in Swift Build's universal platform. None when one is missing
 pub fn overlays(dir: &Path) -> Option<Vec<(PathBuf, Vec<(PathBuf, PathBuf)>)>> {
-    let mut v = vec![("/usr/bin".into(), usr_bin(dir)?)];
+    let libexec = Path::new("/usr/libexec");
+    let over = if libexec.is_dir() { libexec } else { Path::new("/usr") };
+    let mut v = vec![(over.into(), vec![(dir.join("PlistBuddy"), libexec.join("PlistBuddy"))]), ("/usr/bin".into(), usr_bin(dir)?)];
     // the path as it resolves (`current` is a link): a bind under a link would go where the link points anyway
     if let Ok(up) = std::fs::canonicalize(super::setup::swiftbuild::universal_platform()) {
         v.push((up.clone(), vec![(dir.join("swift"), up.join("swift"))]));

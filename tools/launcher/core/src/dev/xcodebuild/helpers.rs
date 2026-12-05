@@ -54,9 +54,9 @@ fn tool_lines_dir() -> Result<PathBuf> {
 const PER_RUN: [&str; 4] = ["X86SIM_SWBUILD_EVENTS", "X86SIM_SWBUILD_REAL", "X86SIM_XCODEBUILD_NOTES", "XCODEBUILD_SWBUILD_EVENTS"];
 
 /// The command that runs sweetpad (sweetpad::run) in a user and mount namespace (bwrap) where
-/// - /usr/bin is a tmp overlay with the Mac's commands (macos::usr_bin): Swift Build has its client (sweetpad) run
-///   `/usr/bin/what -q coremlc` for coremlc's version, and Linux has no `what`; script phases find shasum and a grep
-///   that reads `\d` as BSD grep does;
+/// - /usr/bin and /usr/libexec are tmp overlays with the Mac's commands (macos::overlays): Swift Build has its client (sweetpad) run
+///   `/usr/bin/what -q coremlc` for coremlc's version, and Linux has no `what`; script phases find shasum, a grep
+///   that reads `\d` as BSD grep does and /usr/libexec/PlistBuddy;
 /// - macOS executables run, under Darling (macos.rs): the namespace's own binfmt_misc (`x86sim tool binfmt`, root there
 ///   with CAP_SYS_ADMIN, runs sweetpad as the user in a namespace below) hands them to `x86sim tool macho`.
 /// - Swift Build's universal platform (the first dir on script phases' PATH) is a tmp overlay with x86Sim's `swift`.
@@ -80,7 +80,7 @@ pub fn namespace(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
     }
     a.extend(["--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SETFCAP", "--die-with-parent", "--"].map(String::from));
     a.extend([tools::exe().display().to_string(), "tool".into(), "binfmt".into(), dir.join("macho").display().to_string()]);
-    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what && test -e /proc/sys/fs/binfmt_misc/macho-x86_64 && echo 7 | grep -q '^\\d$'"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what && test -x /usr/libexec/PlistBuddy && test -e /proc/sys/fs/binfmt_misc/macho-x86_64 && echo 7 | grep -q '^\\d$'"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
         eprintln!("x86sim: bwrap cannot give Swift Build its namespace here (unprivileged user namespaces with overlayfs and binfmt_misc are needed); Core ML models and macOS programs in script phases will not build");
         return None;

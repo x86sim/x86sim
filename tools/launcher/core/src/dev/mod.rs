@@ -43,6 +43,7 @@ pub mod momc;
 pub mod nosdk;
 pub mod pbxproj;
 pub mod pins;
+pub mod plistbuddy;
 pub mod project;
 pub mod py;
 pub mod pyplist;

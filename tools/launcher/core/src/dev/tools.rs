@@ -44,6 +44,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "intentbuilderc", places: &[Place::Shims("apple-tool-lines")], run: super::intentbuilder::run },
     Tool { name: "plutil", places: &[Place::Shims("cocoapods")], run: super::shims::plutil },
     Tool { name: "ditto", places: &[Place::Shims("cocoapods")], run: super::shims::ditto },
+    Tool { name: "PlistBuddy", places: &[Place::Shims("cocoapods")], run: super::plistbuddy::run },
     Tool { name: "command", places: &[Place::Shims("cocoapods")], run: super::shims::command },
     Tool { name: "codesign@cocoapods", places: &[Place::Shims("cocoapods")], run: super::shims::codesign },
     Tool { name: "codesign@flutter", places: &[Place::Shims("flutter"), Place::Dir(super::nosdk::shims_dir)], run: super::shims::codesign_flutter },
@@ -81,7 +82,7 @@ pub const TOOLS: &[Tool] = &[
     // Swift Build's namespace (macos.rs), their wrappers in a dir of that build's only, bound into the namespace:
     // `swift` in script phases (first on their PATH: Swift Build's universal platform), where `swift run` builds the
     // tool for macOS and runs it under Darling; binfmt_misc's interpreter for macOS executables (macho); its
-    // /usr/bin/grep, with `\d` as BSD grep reads it
+    // /usr/bin/grep, with `\d` as BSD grep reads it (PlistBuddy, above, is its /usr/libexec/PlistBuddy too)
     Tool { name: "swift@macos", places: &[], run: super::macos::swift },
     Tool { name: "binfmt", places: &[], run: super::macos::binfmt },
     Tool { name: "macho", places: &[], run: super::macos::macho },

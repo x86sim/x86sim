@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleVersion</key>
+	<string>1.2</string>
+	<key>Arr</key>
+	<array>
+		<string>a</string>
+		<integer>5</integer>
+		<dict>
+			<key>k</key>
+			<true/>
+		</dict>
+		<array/>
+	</array>
+	<key>D</key>
+	<dict/>
+	<key>R</key>
+	<real>1.5</real>
+	<key>R0</key>
+	<real>0.1</real>
+	<key>Big</key>
+	<real>1e300</real>
+	<key>Dt</key>
+	<date>2020-01-02T03:04:05Z</date>
+	<key>Data</key>
+	<data>AAECAwRoZWxsbwo=</data>
+	<key>Long</key>
+	<data>MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkw</data>
+	<key>B</key>
+	<false/>
+	<key>I</key>
+	<integer>-42</integer>
+	<key>a:b</key>
+	<string>colon</string>
+	<key>my key</key>
+	<string>spaced</string>
+	<key>Esc</key>
+	<string>&lt;&amp;&gt;"'</string>
+	<key>Nest</key>
+	<dict>
+		<key>In</key>
+		<array>
+			<dict>
+				<key>Deep</key>
+				<data>aGVsbG8gd29ybGQgaGVsbG8gd29ybGQgaGVsbG8gd29ybGQgaGVsbG8gd29ybGQgaGVsbG8gd29ybGQ=</data>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>
