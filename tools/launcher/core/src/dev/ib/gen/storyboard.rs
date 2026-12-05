@@ -25,7 +25,7 @@ const DEVICES: [(&str, (f64, f64)); 22] = [
     ("ipad10_2", (810.0, 1080.0)),
     ("ipad10_5", (834.0, 1112.0)),
     ("ipad10_9rounded", (820.0, 1180.0)),
-    ("ipad11_0rounded", (834.0, 1194.0)),
+    ("ipad11_0rounded", (834.0, 1210.0)),
     ("ipad12_9", (1024.0, 1366.0)),
     ("ipad12_9rounded", (1024.0, 1366.0)),
     ("appleTV", (1920.0, 1080.0)),
@@ -124,7 +124,6 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     let name = name.strip_suffix(".storyboard").unwrap_or(name);
     let sbc = std::path::Path::new(dir).join(format!("{name}.storyboardc"));
     let mut nibs: Vec<(String, Vec<u8>)> = vec![];
-    let mut identifiers: Vec<String> = vec![];
     let mut checked: Vec<G> = vec![];
     for sc in &scenes {
         let Some(objs) = sc.find("objects") else { continue };
@@ -137,8 +136,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
             let ident = board.ident(vc);
             let (bytes, g) = controller_nib(ctx, &board, vc, path)?;
             checked.push(g);
-            nibs.push((ident.clone(), bytes));
-            identifiers.push(ident);
+            nibs.push((ident, bytes));
         }
         // every controller with a view gets a view nib; a navigation or tab controller's bar is in its own nib
         if let Some(vn) = view_nib_name(vc) {
@@ -179,11 +177,40 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     }
     let entry = doc.get("initialViewController").filter(|e| !e.is_empty()).and_then(|e| board.vcs.get(e)).map(|vc| board.ident(vc));
     let alias = doc.get("initialViewController").and_then(|e| board.vcs.get(e)).is_some_and(|vc| vc.has("storyboardIdentifier"));
-    let order = keyorder::key_order(&identifiers);
+    let order = keyorder::key_order(&info_order(&board, &scenes));
     let info = crate::dev::ib::storyboard::info_plist(&order, entry.clone().map(Some), alias).or_else(|_| Ok::<_, Fail>(info_plist_any(&order, entry.as_deref())))?;
     let p = sbc.join("Info.plist");
     std::fs::write(&p, info).map_err(|e| Fail::Crash(super::super::oserror(&e, &p.to_string_lossy())))?;
     Ok(sbc.to_string_lossy().into_owned())
+}
+
+/// The order Apple's ibtool adds the identifiers to the Info.plist's map in (its key order follows from it): a walk
+/// from the entry controller along segues, controllers before their destinations, then the rest in document order
+fn info_order(board: &Board, scenes: &[&El]) -> Vec<String> {
+    fn visit<'a>(board: &Board<'a>, id: &'a str, seen: &mut Vec<&'a str>, out: &mut Vec<String>) {
+        let Some(vc) = board.vcs.get(id).filter(|_| !seen.contains(&id)) else { return };
+        seen.push(id);
+        if board.top(id) == id {
+            out.push(board.ident(vc));
+        }
+        for s in vc.iter().into_iter().filter(|e| e.tag == "segue") {
+            if let Some(d) = s.get("destination") {
+                visit(board, d, seen, out);
+            }
+        }
+    }
+    let (mut seen, mut out) = (vec![], vec![]);
+    if let Some(e) = board.doc.get("initialViewController") {
+        visit(board, e, &mut seen, &mut out);
+    }
+    for sc in scenes {
+        for o in sc.find("objects").map(|o| o.kids.as_slice()).unwrap_or_default() {
+            if let Some(id) = o.get("id").filter(|_| base_class(&o.tag).is_some()) {
+                visit(board, id, &mut seen, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// An Info.plist too large for the byte-identical writer (more than 15 controllers)
@@ -213,12 +240,14 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
     top.extend(std::mem::take(&mut g.extra_top));
     top.push(c);
     g.resolve_items()?;
-    let mut conns = vec![];
+    let (mut conns, mut late) = (vec![], vec![]);
     for cn in std::mem::take(&mut g.conns) {
-        conns.push(g.connection(&cn)?);
+        let c = g.connection(&cn)?;
+        if matches!(cn, Conn::Template(_)) { late.push(c) } else { conns.push(c) }
     }
     let so = g.outlet("sceneViewController", fo, c);
     conns.push(so);
+    conns.extend(late);
     let objects = g.object_list(&top);
     let access = view::accessibility(&mut g)?;
     let kv = view::runtime_attributes(&mut g)?;
@@ -233,8 +262,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     let base = base_class(&vc.tag).unwrap();
     g.a(vc, "customClass");
     let cls = super::super::swift_class(&g.ctx, vc);
-    // top-level controllers are class swappers (an AVKit player controller without a subclass is not)
-    let swap = (top && base != "AVPlayerViewController") || cls.as_deref().is_some_and(|c| c != base);
+    // a top-level controller is a class swapper when it has a storyboard identifier or is the entry (and any
+    // controller with a class of its own is)
+    let entry = top && (vc.get("storyboardIdentifier").is_some_and(|s| !s.is_empty()) || g.doc.get("initialViewController") == vc.get("id"));
+    let swap = entry || cls.as_deref().is_some_and(|c| c != base);
     let o = g.obj(if swap { "UIClassSwapper" } else { base });
     let id = vc.get("id").unwrap_or("");
     g.ids.insert(id.into(), o);
@@ -420,9 +451,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if !templates.is_empty() {
         let a = g.array("NSArray", &templates);
         g.r(o, "UIStoryboardSegueTemplates", a);
-        for &t in &templates {
+        // (Apple connects them last template first)
+        for &t in templates.iter().rev() {
             let c = g.outlet("viewController", t, o);
-            g.conns.push(Conn::Made(c));
+            g.conns.push(Conn::Template(c));
         }
     }
     for (d, up, _) in std::mem::take(&mut g.pending_ext) {
@@ -454,12 +486,14 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if vc.find("userDefinedRuntimeAttributes").is_some() {
         g.kv.push((o, vc));
     }
-    let mut tree = kids.clone();
+    // in document order: the controller's own items and bars, then its children, then its segues
+    let mut tree = vec![];
     for k in ["UINavigationItem", "UITabBarItem", "UINavigationBar", "UITabBar"] {
         if let Some((_, Val::Ref(r))) = g.b.objs[o].values.iter().find(|(kk, _)| kk == k) {
             tree.push(*r);
         }
     }
+    tree.extend(kids.iter().copied());
     tree.extend(templates.iter().copied());
     // a contained controller's legacy top / bottom layout guides: a stand-in guide in the object list
     if !top && vc.find("layoutGuides").is_some() {
@@ -579,6 +613,10 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
     }
     g.flag(o, "UIDeepDrawRect", true);
     g.a(el, "opaque");
+    // an untranslucent bar is opaque
+    if g.no(el, "translucent") {
+        g.flag(o, "UIOpaque", true);
+    }
     g.flag(o, "UIAutoresizeSubviews", true);
     if let Some(m) = g.keyed(el, "autoresizingMask", "autoresizingMask") {
         g.skip(m, &["widthSizable", "flexibleMaxY"]);
@@ -589,8 +627,10 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         g.r(o, "UITintColor", c);
     }
     g.s(o, "UIViewContentHuggingPriority", "{250, 250}");
-    g.geom(o, "UIViewLayoutMargins", &[0.0; 4]);
-    g.flag(o, "UIViewLayoutMarginsAreDirectional", true);
+    if !g.tv() {
+        g.geom(o, "UIViewLayoutMargins", &[0.0; 4]);
+        g.flag(o, "UIViewLayoutMarginsAreDirectional", true);
+    }
     if g.no(el, "insetsLayoutMarginsFromSafeArea") {
         g.i(o, "UIViewInsetsLayoutMarginsFromSafeArea", 0);
     }

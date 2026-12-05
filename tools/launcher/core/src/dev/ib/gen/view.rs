@@ -273,7 +273,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         g.take(gr);
     }
     if let Some(c) = g.color_key(el, "tintColor")? {
-        g.r(o, "UITintColor", c);
+        g.r(o, if kind == Kind::Segmented { "UISegmentedControlTintColor" } else { "UITintColor" }, c);
     }
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
@@ -345,6 +345,10 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     for (_, c) in g.appearance_copies.iter().filter(|(v, _)| *v == o) {
         children.push(*c);
     }
+    // a collection view's layout is an object of the nib too
+    if kind == Kind::Collection {
+        children.extend(g.b.objs[o].values.iter().find(|(k, _)| k == "UICollectionLayout").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None }));
+    }
     g.tree.push((o, children));
     Ok(o)
 }
@@ -400,7 +404,8 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     if let Some(a) = g.num(el, "alpha")? {
         g.f32(o, "UIAlpha", a);
     }
-    if g.no(el, "translatesAutoresizingMaskIntoConstraints") {
+    // a fixed frame (Interface Builder's autoresizing layout) translates its mask whatever the attribute says
+    if g.no(el, "translatesAutoresizingMaskIntoConstraints") && el.get("fixedFrame") != Some("YES") {
         g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
     }
     let pri = |g: &G<'a>, h: &str, v: &str, d: f64| -> R<Option<String>> {
@@ -411,10 +416,10 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
         }
         Ok(Some(format!("{{{}, {}}}", crate::dev::py::fmt_g(hv, 6), crate::dev::py::fmt_g(vv, 6))))
     };
-    // Interface Builder's defaults per class: bars and segmented controls always archive theirs
+    // Interface Builder's defaults per class: bars, sliders and segmented controls always archive theirs
     let (dh, always) = match kind {
         Kind::Switch | Kind::Activity | Kind::Progress => (750.0, false),
-        Kind::Segmented | Kind::TabBar | Kind::NavBar => (250.0, true),
+        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar => (250.0, true),
         _ => (250.0, false),
     };
     match pri(g, "horizontalHuggingPriority", "verticalHuggingPriority", dh)? {
@@ -1068,9 +1073,7 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     let mut segs = vec![];
     if let Some(ss) = g.kid(el, "segments") {
-        let all = g.kids(ss, "segment");
-        let n = all.len();
-        for (i, s) in all.into_iter().enumerate() {
+        for (i, s) in g.kids(ss, "segment").into_iter().enumerate() {
             let so = g.obj("UISegment");
             if let Some(t) = g.a(s, "title") {
                 let st = g.text(t, &format!("{}.segmentTitles[{i}]", el.get("id").unwrap_or("")));
@@ -1080,9 +1083,11 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
                 g.r(so, "UISegmentInfo", im);
             }
             g.i(so, "UISegmentStyle", 5);
-            let pos = if n == 1 { 0 } else if i == 0 { 1 } else if i + 1 == n { 3 } else { 2 };
-            if pos != 0 && pos != 1 {
-                g.i(so, "UISegmentPosition", pos);
+            // Apple's positions, whatever the count: the first none, the second 3, the rest 1
+            match i {
+                0 => {}
+                1 => g.i(so, "UISegmentPosition", 3),
+                _ => g.i(so, "UISegmentPosition", 1),
             }
             g.geom(so, "UIBounds", &[0.0, 0.0, 0.0, h]);
             g.geom(so, "UICenter", &[0.0, h / 2.0]);
@@ -1098,22 +1103,29 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if let Some(c) = g.color_key(el, "selectedSegmentTintColor")? {
         g.r(o, "UISegmentedControlSelectedSegmentTintColor", c);
     }
-    // the segments are the control's subviews too, last first
-    let rev: Vec<usize> = segs.iter().rev().copied().collect();
-    let sv = g.array("NSMutableArray", &rev);
+    // the segments are the control's subviews too, in order but the selected one last (on top)
+    let mut sub = segs.clone();
+    if let Some(s) = usize::try_from(sel).ok().filter(|&s| s < sub.len()) {
+        let x = sub.remove(s);
+        sub.push(x);
+    }
+    let sv = g.array("NSMutableArray", &sub);
     g.r(o, "UISubviews", sv);
     Ok(())
 }
 
 fn activity<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
-    // (modern style, legacy style); the modern ones tint with the secondary label color by default
-    let (modern, legacy) = match g.a(el, "style") {
-        None | Some("medium") => (100, 1),
-        Some("large") => (101, 0),
-        Some("white") => (1, 1),
-        Some("whiteLarge") => (0, 0),
-        Some("gray") => (2, 2),
-        Some(v) => gen_refuse!("{}: <activityIndicatorView> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    // (modern style, legacy style); the modern ones tint with the secondary label color by default. No style is
+    // whiteLarge (the attribute's default); tvOS has its own two sizes (probed with Apple's ibtool 27.2)
+    let (modern, legacy) = match (g.tv(), g.a(el, "style")) {
+        (true, None | Some("whiteLarge" | "large")) => (20, 20),
+        (true, Some("white" | "medium")) => (19, 19),
+        (false, Some("medium")) => (100, 1),
+        (false, Some("large")) => (101, 0),
+        (false, Some("white")) => (1, 1),
+        (false, None | Some("whiteLarge")) => (0, 0),
+        (false, Some("gray")) => (2, 2),
+        (_, Some(v)) => gen_refuse!("{}: <activityIndicatorView> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     };
     g.i(o, "UIActivityIndicatorViewStyle-Modern", modern);
     g.i(o, "UIActivityIndicatorViewStyle", legacy);
@@ -1677,9 +1689,15 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     Ok(())
 }
 
+/// An old-form cell's content view is pinned to the cell's edges by Auto Layout when the cell has constraints; without
+/// any it is a plain view that keeps the cell's size by its (empty) autoresizing mask
+fn pinned(cell: &El) -> bool {
+    cell.find("constraints").is_some_and(|c| !c.kids.is_empty())
+}
+
 fn collection_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>, kind: Kind) -> R<()> {
-    if let Some(i) = g.old_cells.iter().position(|(c, _)| std::ptr::eq(*c, el)) {
-        let (_, cv) = g.old_cells.remove(i);
+    let old = g.old_cells.iter().position(|(c, _)| std::ptr::eq(*c, el)).map(|i| g.old_cells.remove(i).1);
+    if let Some(cv) = old.filter(|_| pinned(el)) {
         let ident = g.string("UIIBSystemGenerated");
         let mut cons = vec![];
         for a in [5, 6, 3, 4] {
@@ -1879,6 +1897,7 @@ fn tab_bar<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     g.take(cv);
     g.skip(cv, &["key", "opaque", "clipsSubviews", "multipleTouchEnabled", "contentMode", "insetsLayoutMarginsFromSafeArea"]);
+    // (pinned or not, the content view's mask is Interface Builder's, not the element's)
     if let Some(m) = g.keyed(cv, "autoresizingMask", "autoresizingMask") {
         g.skip(m, &RESIZE.map(|r| r.0));
     }
@@ -1906,8 +1925,10 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     g.flag(o, "UIDeepDrawRect", true);
     g.flag(o, "UIOpaque", true);
     g.flag(o, "UIAutoresizeSubviews", true);
-    g.i(o, "UIAutoresizingMask", 36);
-    g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
+    if pinned(cell) {
+        g.i(o, "UIAutoresizingMask", 36);
+        g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
+    }
     // the cell's own constraints and guides belong to the content view, which stands in for the cell in them
     if let Some(id) = cell.get("id") {
         g.alias.insert(id.into(), o);
