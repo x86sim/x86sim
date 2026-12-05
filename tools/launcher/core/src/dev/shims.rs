@@ -660,6 +660,14 @@ fn metal_tool(tool: &str, args: Vec<OsString>) -> Result<i32> {
     if !has_toolchain {
         bail!("Metal shaders need Apple's Metal toolchain: {} fetch (downloads it from Apple, no Apple ID)", root.join("build/metal-toolchain.py").display());
     }
+    // inside Swift Build's user namespace (xcodebuild/helpers.rs) setuid is gone: Darling runs rootless there, in a
+    // prefix of its own (a root-made prefix is not one a rootless container can use), as dev/macos.rs runs macOS tools
+    if super::macos::in_user_namespace() {
+        std::env::set_var("DARLING_ROOTLESS", "1");
+        if std::env::var_os("X86SIM_METAL_DPREFIX").is_none() {
+            std::env::set_var("X86SIM_METAL_DPREFIX", crate::aot::scratch().join("metal-prefix-rootless"));
+        }
+    }
     exec(&script, &[vec![OsString::from(tool)], args].concat())
 }
 
