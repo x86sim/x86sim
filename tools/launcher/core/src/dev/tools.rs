@@ -93,6 +93,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "libtool", places: &[], run: super::build::shells::libtool },
     Tool { name: "ibtool", places: &[Place::SdkPlatforms], run: super::ib::run },
     Tool { name: "momc", places: &[Place::SdkPlatforms], run: super::momc::run },
+    Tool { name: "metal", places: &[Place::SdkPlatforms], run: super::shims::metal },
+    Tool { name: "metallib", places: &[Place::SdkPlatforms], run: super::shims::metallib },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
 ];
 

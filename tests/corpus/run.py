@@ -189,8 +189,11 @@ def report(apps, work):
         if r["status"] == "ok":
             ok_fw.update(fw)
         why = (r.get("detail") or "").strip().splitlines()
+        # an app that fails the same way with Xcode, or on a Swift toolchain gap: said so instead of its last line
+        if r["status"] != "ok" and (app.get("apple") or app.get("toolchain")):
+            why = ["apple: " + app["apple"]] if app.get("apple") else ["toolchain: " + app["toolchain"]]
         rows.append("| %s | %s | %d | %s | %s | %s |" % (app["id"], app["device"], app["tier"], r["status"], r.get("run_s", ""),
-                                                      (why[-1][:110] if why and r["status"] != "ok" else "").replace("|", "/")))
+                                                      (why[-1][:160] if why and r["status"] != "ok" else "").replace("|", "/")))
     n_ok = sum(1 for x in rows if "| ok |" in x)
     out = ["# x86Sim corpus (%s)" % time.strftime("%Y-%m-%d %H:%M"), "",
            "%d of %d apps pass (built on Linux, installed, still running after the wait)." % (n_ok, len(rows)), "",

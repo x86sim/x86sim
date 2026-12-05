@@ -74,8 +74,21 @@ run() {
 	done
 	local env="DYLD_FORCE_FLAT_NAMESPACE=1 DYLD_INSERT_LIBRARIES=$(q "$V$TC/libmetalshim.dylib")"
 	[ -n "$sdkroot" ] && env="$env SDKROOT=$(q "$V$(realpath "$sdkroot")")"
-	DPREFIX=${X86SIM_METAL_DPREFIX:-$X86SIM_SCRATCH/metal-prefix} "$X86SIM_DARLING" shell /bin/sh -c \
-		"cd $(q "$V$(pwd -P)") && $env exec $(q "$V$TC/bin/$tool")$args"
+	local dp=${X86SIM_METAL_DPREFIX:-$X86SIM_SCRATCH/metal-prefix}
+	local out rc
+	# a prefix an older Darling made is refused before anything runs ("... is not an initialized Darling prefix"): set
+	# it aside, make a new one, run again
+	for try in 1 2; do
+		rc=0
+		out=$(DPREFIX=$dp "$X86SIM_DARLING" shell /bin/sh -c "cd $(q "$V$(pwd -P)") && $env exec $(q "$V$TC/bin/$tool")$args" 2>&1) || rc=$?
+		if [ "$try" = 1 ] && [ "$rc" != 0 ] && printf %s "$out" | grep -q 'is not an initialized Darling prefix'; then
+			echo "linux-metal: $dp was made by an older Darling: moved to $dp.stale-$$, making a new one" >&2
+			mv "$dp" "$dp.stale-$$"
+			continue
+		fi
+		[ -n "$out" ] && printf '%s\n' "$out" >&2
+		return $rc
+	done
 }
 
 me=$(basename "$0")

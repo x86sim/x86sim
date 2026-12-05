@@ -416,6 +416,7 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
         }
         "simctl" => Do::Err(format!("xcrun (linux): simctl {}: use x86sim (install, launch)", rest.join(" ")), 72),
         "momc" | "xcstringstool" => Do::Exec(dev.join(tool), rest.to_vec()),
+        "metal" | "metallib" => Do::Exec(dev.join(tool), rest.to_vec()),
         t => Do::Err(format!("xcrun (linux): no {t}"), 72),
     }
 }

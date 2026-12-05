@@ -519,6 +519,30 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
     Err(e).with_context(|| real.display().to_string())
 }
 
+/// `metal` / `metallib` for Swift Build's Metal compile and link tasks (it runs them by name from the platform's
+/// Developer/usr/bin): Apple's own Metal toolchain under Darling, build/linux-metal.sh (sdks/metal-toolchain-<build>,
+/// fetched from Apple by build/metal-toolchain.py; same output as a Mac's)
+pub fn metal(args: Vec<OsString>) -> Result<i32> {
+    metal_tool("metal", args)
+}
+
+pub fn metallib(args: Vec<OsString>) -> Result<i32> {
+    metal_tool("metallib", args)
+}
+
+fn metal_tool(tool: &str, args: Vec<OsString>) -> Result<i32> {
+    let root = crate::aot::repo_root();
+    let script = root.join("build/linux-metal.sh");
+    if !script.is_file() {
+        bail!("{} is missing: this x86Sim has no Metal shader compiler", script.display());
+    }
+    let has_toolchain = std::fs::read_dir(root.join("sdks")).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("metal-toolchain-"));
+    if !has_toolchain {
+        bail!("Metal shaders need Apple's Metal toolchain: {} fetch (downloads it from Apple, no Apple ID)", root.join("build/metal-toolchain.py").display());
+    }
+    exec(&script, &[vec![OsString::from(tool)], args].concat())
+}
+
 pub fn lipo(args: Vec<OsString>) -> Result<i32> {
     exec("llvm-lipo", &args)
 }

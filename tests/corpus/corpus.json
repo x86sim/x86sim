@@ -178,7 +178,8 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "apple": "build fails with Xcode 27.2 too: '_FormatSpecifiable' is ambiguous for type lookup (TrackerUI, watchOS 27 SDK)"
   },
   {
    "id": "spacequest",
@@ -261,7 +262,10 @@
     "SpriteKit",
     "UIKit"
    ],
-   "extensions": []
+   "extensions": [],
+   "prep": [
+    "scene-manifest:Demo/GlideDemo_tvOS/Info.plist"
+   ]
   },
   {
    "id": "artetris",
@@ -327,7 +331,8 @@
     "Vision",
     "VisionKit"
    ],
-   "extensions": []
+   "extensions": [],
+   "toolchain": "Swift (swift.org 6.4.2 and 6.4.3) fails RichTextKit's #Preview blocks whose local struct uses @State ($x not found); Xcode 27.2's compiler builds them"
   },
   {
    "id": "metal-spatial-mesh",
