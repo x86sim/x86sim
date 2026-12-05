@@ -1340,7 +1340,11 @@
     "com.apple.usernotifications.content-extension",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "prep": [
+    "run:sed -i 's#Resources/SwiftGen/#Resources/Swiftgen/#' swiftgen.yml swiftgen.yml.file-list.out"
+   ],
+   "note": "SwiftGen writes Sources/Shared/Resources/SwiftGen/, the folder it tracks is Swiftgen/ (one folder on a Mac's case-insensitive disk only)"
   },
   {
    "id": "xdrip",
