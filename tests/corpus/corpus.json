@@ -1388,7 +1388,11 @@
    "extensions": [
     "com.apple.usernotifications.content-extension",
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "prep": [
+    "run:ln -sfn xDrip xdrip"
+   ],
+   "note": "its xcconfig names xdrip/xdripDebug.entitlements for the folder xDrip/ (works on a Mac's case-insensitive disk only)"
   },
   {
    "id": "provenance",
