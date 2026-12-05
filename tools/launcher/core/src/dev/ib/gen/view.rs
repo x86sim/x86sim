@@ -207,7 +207,11 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     if kind == Kind::Table {
         for (key, nk) in [("tableHeaderView", "UITableHeaderView"), ("tableFooterView", "UITableFooterView")] {
             if let Some(hv) = el.kids.iter().find(|k| k.get("key") == Some(key)) {
+                // at the table's origin; the table places it
                 let v = view(g, hv, None)?;
+                if let Some([_, _, w, h]) = g.frame_of(hv) {
+                    g.b.set(v, "UICenter", super::super::geom(&[w / 2.0, h / 2.0]));
+                }
                 subs.push(v);
                 table_hf.push((nk, v));
             }
@@ -576,7 +580,8 @@ fn label<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         Some(t) => t.text.as_deref().unwrap_or(""),
         None => g.a(el, "text").unwrap_or(""),
     };
-    g.s(o, "UIText", text);
+    let t = g.text(text, &format!("{}.text", el.get("id").unwrap_or("")));
+    g.r(o, "UIText", t);
     if let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") {
         let f = g.font(fd)?;
         g.r(o, "UIFont", f);
@@ -653,8 +658,9 @@ fn label<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(0);
     g.i(o, "UITextAlignment", ta);
     match g.a(el, "baselineAdjustment") {
-        None | Some("alignBaselines") => {}
-        Some("alignCenters") => g.i(o, "UIBaselineAdjustment", 1),
+        Some("alignBaselines") => {}
+        // older documents leave it out: centers
+        None | Some("alignCenters") => g.i(o, "UIBaselineAdjustment", 1),
         Some("none") => g.i(o, "UIBaselineAdjustment", 2),
         Some(v) => gen_refuse!("{}: <label> baselineAdjustment={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     }
@@ -741,11 +747,19 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if !g.no(el, "adjustsImageWhenDisabled") {
         g.flag(o, "UIAdjustsImageWhenDisabled", true);
     }
-    let f = match g.keyed(el, "fontDescription", "fontDescription") {
-        Some(fd) => g.font(fd)?,
-        None => g.default_font(if bt == 1 { 15.0 } else { 18.0 })?,
-    };
-    g.r(o, "UIFont", f);
+    let configured = el.kids.iter().any(|k| k.tag == "buttonConfiguration");
+    match g.keyed(el, "fontDescription", "fontDescription") {
+        Some(fd) => {
+            let f = g.font(fd)?;
+            g.r(o, "UIFont", f);
+        }
+        // a configured button has no font of its own
+        None if configured => {}
+        None => {
+            let f = g.default_font(if bt == 1 { 15.0 } else { 18.0 })?;
+            g.r(o, "UIFont", f);
+        }
+    }
     let mut states = vec![];
     for st in g.kids(el, "state") {
         let key = g.a(st, "key").unwrap_or("normal");
@@ -758,7 +772,8 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         };
         let c = g.obj("UIButtonContent");
         if let Some(t) = g.a(st, "title") {
-            g.s(c, "UITitle", t);
+            let s = g.text(t, &format!("{}.{key}Title", el.get("id").unwrap_or("")));
+            g.r(c, "UITitle", s);
         }
         if let Some(i) = g.image_attr(st, "image") {
             g.r(c, "UIImage", i);
@@ -773,7 +788,6 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         states.push((n, c));
     }
     // a button configuration replaces the stateful content
-    let configured = el.kids.iter().any(|k| k.tag == "buttonConfiguration");
     if !states.is_empty() && !configured {
         let pairs: Vec<(usize, usize)> = states.iter().map(|&(n, c)| (g.number_i(n), c)).collect();
         let d = g.dict("NSMutableDictionary", &pairs);
@@ -1027,7 +1041,8 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         }
     }
     g.flag(o, "UIPointerInteractionEnabled", true);
-    let h = g.frame_of(el).map_or(0.0, |f| f[3] - 1.0);
+    // segments are Interface Builder's 32 pt tall whatever the control's frame
+    let h = 32.0;
     g.a(el, "segmentControlStyle");
     let sel = g.int(el, "selectedSegmentIndex")?.unwrap_or(-1);
     g.i(o, "UISelectedSegmentIndex", sel);
@@ -1041,8 +1056,8 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         for (i, s) in all.into_iter().enumerate() {
             let so = g.obj("UISegment");
             if let Some(t) = g.a(s, "title") {
-                let t = t.to_string();
-                g.s(so, "UISegmentInfo", &t);
+                let st = g.text(t, &format!("{}.segmentTitles[{i}]", el.get("id").unwrap_or("")));
+                g.r(so, "UISegmentInfo", st);
             }
             if let Some(im) = g.image_attr(s, "image") {
                 g.r(so, "UISegmentInfo", im);
@@ -1091,8 +1106,16 @@ fn activity<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.yes(el, "animating") {
         g.flag(o, "UIAnimating", true);
     }
+    // an explicit color is the tint too, kept across trait changes
     match g.color_key(el, "color")? {
-        Some(c) => g.r(o, "UIColor", c),
+        Some(c) => {
+            g.r(o, "UIColor", c);
+            if !el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("tintColor")) {
+                g.r(o, "UITintColor", c);
+            }
+            g.flag(o, "UIDisableUpdateColorOnTraitCollectionChange", true);
+            return Ok(());
+        }
         None => g.nil(o, "UIColor"),
     }
     if modern >= 100 && !el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("tintColor")) {
@@ -1115,7 +1138,8 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         g.s(o, "UIText", t);
     }
     if let Some(t) = g.a(el, "placeholder") {
-        g.s(o, "UIPlaceholder", t);
+        let s = g.text(t, &format!("{}.placeholder", el.get("id").unwrap_or("")));
+        g.r(o, "UIPlaceholder", s);
     }
     if let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") {
         let f = g.font(fd)?;
@@ -1864,7 +1888,9 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
         g.alias.insert(id.into(), o);
     }
     let (mut cons, mut guides) = super::layout::view_constraints(g, cv, o, &[])?;
+    g.keep_guides = true;
     let (c2, g2) = super::layout::view_constraints(g, cell, o, &[])?;
+    g.keep_guides = false;
     cons.extend(c2);
     guides.extend(g2);
     g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));
@@ -1912,18 +1938,42 @@ fn symbol_configuration<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
 
 fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     scroll_keys(g, el, o)?;
+    let font = match g.keyed(el, "fontDescription", "fontDescription") {
+        Some(fd) => Some(g.font(fd)?),
+        None => None,
+    };
+    let color = g.color_key(el, "textColor")?;
+    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
+    // the text as an attributed string with the view's font, color and alignment
     if let Some(t) = g.a(el, "text") {
         let s = g.text(t, &format!("{}.text", el.get("id").unwrap_or("")));
         g.r(o, "UIText", s);
+        let at = g.obj("NSAttributedString");
+        g.r(at, "NSString", s);
+        let mut pairs = vec![];
+        if let Some(c) = color {
+            let k = g.string("NSColor");
+            pairs.push((k, c));
+        }
+        if let Some(f) = font {
+            let k = g.string("NSFont");
+            pairs.push((k, f));
+        }
+        let p = g.obj("NSMutableParagraphStyle");
+        g.i(p, "NSAlignment", ta);
+        g.nil(p, "NSTabStops");
+        let k = g.string("NSParagraphStyle");
+        pairs.push((k, p));
+        let d = g.dict("NSDictionary", &pairs);
+        g.r(at, "NSAttributes", d);
+        g.r(o, "UIAttributedText", at);
     }
-    if let Some(fd) = g.keyed(el, "fontDescription", "fontDescription") {
-        let f = g.font(fd)?;
+    if let Some(f) = font {
         g.r(o, "UIFont", f);
     }
-    if let Some(c) = g.color_key(el, "textColor")? {
+    if let Some(c) = color {
         g.r(o, "UITextColor", c);
     }
-    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
     g.i(o, "UITextAlignment", ta);
     if g.no(el, "editable") {
         g.flag(o, "UIEditable", false);

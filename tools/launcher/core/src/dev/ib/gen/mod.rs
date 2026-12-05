@@ -110,6 +110,13 @@ pub struct G<'a> {
     pub made_kv: Vec<usize>,
     /// a storyboard controller nib's extra top-level objects
     pub extra_top: Vec<usize>,
+    /// an old-form cell's constraints: keep its guides, re-home single-view constraints
+    pub keep_guides: bool,
+    pub rehomed: Vec<(usize, usize)>,
+    /// storyboard placeholders of contained controllers (each controller has its own)
+    pub child_sb: Vec<usize>,
+    /// bar button items (swapped ones included)
+    pub bar_items: Vec<usize>,
     /// the IB object tree as (object, children), for UINibObjectsKey
     pub tree: Vec<(usize, Vec<usize>)>,
     pub colors: HashMap<String, usize>,
@@ -160,6 +167,10 @@ impl<'a> G<'a> {
             frames: vec![],
             made_kv: vec![],
             extra_top: vec![],
+            keep_guides: false,
+            rehomed: vec![],
+            child_sb: vec![],
+            bar_items: vec![],
             tree: vec![],
             colors: HashMap::new(),
             fonts: HashMap::new(),
@@ -598,6 +609,9 @@ pub fn compile_xib(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
             }
             g.connections(el, p);
             p
+        } else if el.tag == "view" && !el.kids.iter().any(|k| k.tag == "freeformSimulatedSizeMetrics") {
+            // a plain top-level view without a free-form size takes the device's
+            view::view(&mut g, el, storyboard::device_size(doc))?
         } else {
             view::object(&mut g, el)?
         };
@@ -646,7 +660,7 @@ impl<'a> G<'a> {
                 "action" => self.conns.push(Conn::Action { src, el: k }),
                 "outletCollection" => self.conns.push(Conn::Collection { src, el: k }),
                 // a relationship belongs to its controller; other segues a control triggers
-                "segue" if k.get("kind") != Some("relationship") && self.ids.contains_key(k.get("id").unwrap_or("")) => self.conns.push(Conn::Segue { src, el: k }),
+                "segue" if k.get("kind") != Some("relationship") => self.conns.push(Conn::Segue { src, el: k }),
                 _ => continue,
             }
             self.take(k);
@@ -697,7 +711,7 @@ impl<'a> G<'a> {
             Conn::Made(o) => o,
             Conn::Segue { src, el } => {
                 let id = el.get("id").unwrap_or("");
-                let dst = self.ids[id];
+                let Some(&dst) = self.ids.get(id) else { gen_refuse!("{}: a segue outside a storyboard isn't something x86Sim's ibtool compiles yet", self.path) };
                 self.skip(el, &["destination", "kind", "identifier", "id", "customClass", "modalPresentationStyle", "animates"]);
                 // an embed segue: its template learns the container view
                 if el.get("kind") == Some("embed") {
@@ -707,7 +721,8 @@ impl<'a> G<'a> {
                 self.s(o, "UILabel", "perform:");
                 self.r(o, "UISource", src);
                 self.r(o, "UIDestination", dst);
-                if self.b.cls(src) != "UITableViewCell" && self.b.cls(src) != "UICollectionViewCell" {
+                // controls trigger on touch up inside; cells and bar items have no event mask
+                if !matches!(self.b.cls(src), "UITableViewCell" | "UICollectionViewCell" | "UIBarButtonItem") && !self.bar_items.contains(&src) {
                     self.i(o, "UIEventMask", 64);
                 }
                 o

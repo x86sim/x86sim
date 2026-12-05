@@ -23,7 +23,7 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
         }
         // a view archives its guides that constraints use (a scroll view's own guides belong to it)
         let used = lg.get("id").is_some_and(|id| g.doc.iter().iter().any(|c| c.tag == "constraint" && (c.get("firstItem") == Some(id) || c.get("secondItem") == Some(id))));
-        if used && key != "contentLayoutGuide" && key != "frameLayoutGuide" {
+        if (used || g.keep_guides) && key != "contentLayoutGuide" && key != "frameLayoutGuide" {
             guides.push(gd);
         }
         // the object list holds a stand-in for the safe area guide, not the guide itself
@@ -42,11 +42,32 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
     let mut cons = vec![];
     let has = el.kids.iter().any(|k| k.tag == "constraints") || !first.is_empty();
     if let Some(cs) = g.kid(el, "constraints") {
-        for c in &cs.kids {
-            if c.tag != "constraint" {
-                gen_refuse!("{}: <{}> in <constraints> isn't something x86Sim's ibtool compiles yet", g.path, c.tag);
+        // Apple's order where the byte-identical compiler knows it, else the document's
+        let els: Vec<&El> = cs.kids.iter().collect();
+        if let Some(c) = els.iter().find(|c| c.tag != "constraint") {
+            gen_refuse!("{}: <{}> in <constraints> isn't something x86Sim's ibtool compiles yet", g.path, c.tag);
+        }
+        let ordered = crate::dev::ib::xib::constraint_order(el, els.clone(), &g.path).unwrap_or(els);
+        for c in ordered {
+            // (an old-form cell's) constraint on one subview alone belongs to that subview
+            let solo = g.keep_guides && c.get("firstItem").is_some_and(|f| c.get("secondItem").is_none_or(|s| s == f) && g.ids.contains_key(f));
+            if solo {
+                let v = g.ids[c.get("firstItem").unwrap()];
+                let k = constraint(g, c, v)?;
+                g.rehomed.push((v, k));
+                continue;
             }
             cons.push(constraint(g, c, o)?);
+        }
+        for (v, k) in std::mem::take(&mut g.rehomed) {
+            let existing = g.b.objs[v].values.iter().find(|(kk, _)| kk == "UIViewAutolayoutConstraints").map(|(_, x)| x.clone());
+            match existing {
+                Some(Val::Ref(arr)) => g.b.push(arr, k),
+                _ => {
+                    let a = g.array("NSMutableArray", &[k]);
+                    g.r(v, "UIViewAutolayoutConstraints", a);
+                }
+            }
         }
     }
     let excluded = constraint_masks(g, el, o, &cons)?;
@@ -349,7 +370,23 @@ pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
         o
     };
     let mut lists: Vec<(usize, Vec<usize>, Vec<usize>)> = vec![];
+    let item_of = |g: &G, c: usize, k: &str| g.b.objs[c].values.iter().find(|(kk, _)| kk == k).and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None });
     for st in storages {
+        // the objects a storage touches: its owner, and a constraint's items
+        let mut touched = vec![];
+        match &st {
+            Storage::Attr { obj, key, .. } => {
+                touched.push(*obj);
+                if *key == "encodedConstant" {
+                    touched.extend(["NSFirstItem", "NSSecondItem"].iter().filter_map(|k| item_of(g, *obj, k)));
+                }
+            }
+            Storage::Rel { candidates, .. } => {
+                for &c in candidates {
+                    touched.extend(["NSFirstItem", "NSSecondItem"].iter().filter_map(|k| item_of(g, c, k)));
+                }
+            }
+        }
         let (obj, so) = match st {
             Storage::Attr { obj, key, recs } => {
                 let s = g.obj("_UIAttributeTraitStorage");
@@ -388,14 +425,18 @@ pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
             }
         };
         let t = top_of(obj);
-        match lists.iter_mut().find(|l| l.0 == t) {
-            Some(l) => {
-                l.1.push(so);
-                if !l.2.contains(&obj) {
-                    l.2.push(obj);
-                }
+        let i = match lists.iter().position(|l| l.0 == t) {
+            Some(i) => i,
+            None => {
+                lists.push((t, vec![], vec![]));
+                lists.len() - 1
             }
-            None => lists.push((t, vec![so], vec![obj])),
+        };
+        lists[i].1.push(so);
+        for x in touched {
+            if x != t && !lists[i].2.contains(&x) {
+                lists[i].2.push(x);
+            }
         }
     }
     let mut out = vec![];

@@ -78,6 +78,13 @@ impl<'a> Board<'a> {
     }
 }
 
+/// The document's simulated device's screen size
+pub fn device_size(doc: &El) -> Option<(f64, f64)> {
+    let d = doc.find("device")?;
+    let (w, h) = DEVICES.iter().find(|(n, _)| Some(*n) == d.get("id")).map(|(_, s)| *s)?;
+    Some(if d.get("orientation") == Some("landscape") { (h, w) } else { (w, h) })
+}
+
 /// The view nib's name for a controller with a view
 fn view_nib_name(vc: &El) -> Option<String> {
     let v = vc.kids.iter().find(|k| k.get("key") == Some("view"))?;
@@ -90,11 +97,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     }
     let scenes = doc.findall("scenes/scene");
     // without a device, Interface Builder's old any-size canvas: 600 x 600
-    let size = if doc.find("device").is_none() { Some((600.0, 600.0)) } else { None };
-    let size = size.or_else(|| doc.find("device").and_then(|d| {
-        let (w, h) = DEVICES.iter().find(|(n, _)| Some(*n) == d.get("id")).map(|(_, s)| *s)?;
-        Some(if d.get("orientation") == Some("landscape") { (h, w) } else { (w, h) })
-    }));
+    let size = if doc.find("device").is_none() { Some((600.0, 600.0)) } else { device_size(doc) };
     let mut board = Board { doc, vcs: HashMap::new(), parent: HashMap::new(), size, extras: HashMap::new() };
     for sc in &scenes {
         let objs: Vec<&El> = sc.find("objects").map(|o| o.kids.iter().collect()).unwrap_or_default();
@@ -205,7 +208,8 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
     let fr = g.proxy("IBFirstResponder");
     let sb = g.proxy("UIStoryboardPlaceholder");
     let c = controller(&mut g, board, vc, None, true, sb)?;
-    let mut top = vec![fo, fr, sb];
+    let mut top: Vec<usize> = std::mem::take(&mut g.child_sb);
+    top.extend([fo, fr, sb]);
     top.extend(std::mem::take(&mut g.extra_top));
     top.push(c);
     g.resolve_items()?;
@@ -357,11 +361,11 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
             }
         }
     }
-    // segues the view's controls and cells trigger: their templates live here too, the view nib reaches them upstream
-    if let Some(v) = vc.kids.iter().find(|k| k.get("key") == Some("view")) {
-        for s in v.iter().into_iter().filter(|e| e.tag == "segue") {
-            templates.push(segue_template(g, board, s)?);
-        }
+    // segues the view's controls and cells or the bar items trigger: their templates live here too (the view nib
+    // reaches them upstream)
+    let own: Vec<*const El> = vc.kids.iter().filter(|k| k.tag == "connections").flat_map(|c| c.kids.iter()).map(|e| e as *const El).collect();
+    for s in vc.iter().into_iter().filter(|e| e.tag == "segue" && !own.contains(&(*e as *const El))) {
+        templates.push(segue_template(g, board, s)?);
     }
     // children, in relationship order
     let mut kids = vec![];
@@ -369,7 +373,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
         if !matches!(*rel, "rootViewController" | "viewControllers") {
             gen_refuse!("{}: the {rel} relationship isn't something x86Sim's ibtool compiles yet", g.path);
         }
-        let c = controller(g, board, d, Some(o), false, sb)?;
+        // each contained controller has its own storyboard placeholder
+        let csb = g.proxy("UIStoryboardPlaceholder");
+        g.child_sb.push(csb);
+        let c = controller(g, board, d, Some(o), false, csb)?;
         kids.push(c);
     }
     match vc.tag.as_str() {
@@ -769,6 +776,9 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     if let Some(rc) = vc.kids.iter().find(|k| k.tag == "refreshControl" && k.get("key") == Some("refreshControl")) {
         let r = view::view(&mut g, rc, None)?;
         g.r(v, "UIRefreshControl", r);
+        if let Some(t) = g.tree.iter_mut().find(|(o, _)| *o == v) {
+            t.1.push(r);
+        }
     }
     let _ = objs;
     if let Some(lg) = vc.find("layoutGuides") {

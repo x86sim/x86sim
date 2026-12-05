@@ -13,11 +13,15 @@ pub fn bar_item<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     if let Some(id) = el.get("id") {
         g.ids.insert(id.into(), o);
     }
+    if !tab {
+        g.bar_items.push(o);
+    }
     if !g.no(el, "enabled") {
         g.flag(o, "UIEnabled", true);
     }
     if let Some(t) = g.a(el, "title") {
-        g.s(o, "UITitle", t);
+        let s = g.text(t, &format!("{}.title", el.get("id").unwrap_or("")));
+        g.r(o, "UITitle", s);
     }
     if let Some(i) = g.image_attr(el, "image") {
         g.r(o, "UIImage", i);
