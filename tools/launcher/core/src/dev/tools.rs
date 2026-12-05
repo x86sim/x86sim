@@ -78,6 +78,14 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun", places: &[Place::Bin, Place::Shims("flutter"), Place::Shims("rust")], run: super::xcrun::run },
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
+    // `swift` in Swift Build's script phases (first on their PATH, before the toolchain's, where Xcode's toolchain has
+    // its swift): `swift run` builds the tool for macOS and runs it under Darling (macos.rs)
+    Tool { name: "swift", places: &[Place::Dir(super::setup::swiftbuild::universal_platform)], run: super::macos::swift },
+    // macOS executables in Swift Build's namespace: its binfmt_misc (binfmt) hands them to macho, which runs Darling
+    Tool { name: "binfmt", places: &[], run: super::macos::binfmt },
+    Tool { name: "macho", places: &[Place::Shims("macho")], run: super::macos::macho },
+    // the namespace's /usr/bin/grep: `\d` as BSD grep reads it (macos.rs)
+    Tool { name: "grep@mac", places: &[Place::Shims("macgrep")], run: super::macos::grep },
     Tool { name: "swbuild-events", places: &[Place::Shims("swiftbuild")], run: xb::helpers::swbuild_events_main },
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
     Tool { name: "ld@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::ld_main },

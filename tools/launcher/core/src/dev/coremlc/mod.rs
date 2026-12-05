@@ -199,11 +199,6 @@ fn runtime() -> Result<PathBuf> {
     hits.into_iter().next().context("compiling a Core ML model needs an iOS simulator runtime: x86sim runtime fetch")
 }
 
-/// Whether this process runs in a user namespace other than the initial one (its uid map is not the identity)
-fn in_user_namespace() -> bool {
-    std::fs::read_to_string("/proc/self/uid_map").is_ok_and(|m| m.split_whitespace().collect::<Vec<_>>() != ["0", "0", "4294967295"])
-}
-
 /// Darling's view of a Linux path
 fn sysroot(p: &Path) -> String {
     format!("/Volumes/SystemRoot{}", p.display())
@@ -220,7 +215,7 @@ fn guest_compile(input: &Path, outdir: &Path, o: &Opts) -> Result<Compiled> {
     let scratch = crate::aot::scratch();
     // inside a user namespace (swbuild's, for /usr/bin/what) Darling's setuid launcher cannot work: Darling makes a
     // namespace of its own there (DARLING_ROOTLESS), in a prefix of its own
-    let rootless = in_user_namespace();
+    let rootless = super::macos::in_user_namespace();
     let prefix = scratch.join(if rootless { "coremlc-prefix-rootless" } else { "coremlc-prefix" });
     std::fs::create_dir_all(&scratch)?;
     // one compiler at a time in the prefix: two `darling shell`s starting one container race
@@ -282,8 +277,7 @@ fn guest_compile(input: &Path, outdir: &Path, o: &Opts) -> Result<Compiled> {
     };
     let out = (read(&out_p), read(&err_p));
     // the container stays up after its last process: stop it (by its prefix: `darling shutdown`)
-    let darling = crate::config::get("X86SIM_DARLING").map(PathBuf::from).unwrap_or_else(|| root.join("darling-prefix/bin/darling"));
-    let mut stop = std::process::Command::new(darling);
+    let mut stop = std::process::Command::new(super::macos::darling());
     if rootless {
         stop.env("DARLING_ROOTLESS", "1");
     }

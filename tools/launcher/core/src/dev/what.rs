@@ -1,7 +1,7 @@
 //! `what [-qs] [file ...]`: the SCCS identification strings ("@(#)...") in files, as macOS's /usr/bin/what prints
 //! them. Swift Build reads a tool's version with `/usr/bin/what -q TOOL` (coremlc: CommandLineToolSpec's
 //! parseWhatStyleVersionInfo), and Linux has no `what`: the xcodebuild stand-in gives swbuild this one at
-//! /usr/bin/what (swbuild-events, only for projects with Core ML models). An x86Sim tool wrapper (`exec x86sim tool
+//! /usr/bin/what (the namespace it runs Swift Build in, xcodebuild/helpers.rs). An x86Sim tool wrapper (`exec x86sim tool
 //! NAME`) answers with the string of the Apple tool it stands in for.
 use anyhow::Result;
 use std::ffi::OsString;

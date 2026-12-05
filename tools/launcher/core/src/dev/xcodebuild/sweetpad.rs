@@ -38,6 +38,8 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     let mut env = vec![("SWEETPAD_DARWIN_SDK".to_string(), b.clone()), ("DARWIN_SDK_BUNDLE".into(), b), ("SWEETPAD_NONINTERACTIVE".into(), "1".into())];
     // ld (clang links that name no linker: Darwin ones to ld64.lld), then what Podfile scripts ask of a Mac
     let extra = [helpers::ld_dir()?, helpers::cocoapods_shims()?];
+    // `swift run` in script phases as on a Mac (dev/macos.rs)
+    crate::dev::tools::write_wrapper(&crate::dev::setup::swiftbuild::universal_platform(), "swift")?;
     let path = std::env::var("PATH").unwrap_or_default();
     let rest = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty() && !extra.contains(p));
     env.push(("PATH".into(), std::env::join_paths(extra.iter().cloned().chain(rest))?.to_string_lossy().into_owned()));
@@ -224,30 +226,6 @@ pub struct Run {
     pub diags: String,
 }
 
-/// Whether the project's directory has Core ML models (.mlmodel / .mlpackage): their build needs /usr/bin/what
-/// (helpers::what_namespace)
-fn has_coreml_models(a: &Args) -> bool {
-    let root = match a.container() {
-        Ok(Some((_, p))) => Path::new(&p).parent().map(Path::to_path_buf),
-        _ => std::env::current_dir().ok(),
-    };
-    fn walk(d: &Path, depth: usize) -> bool {
-        let Ok(rd) = std::fs::read_dir(d) else { return false };
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.ends_with(".mlmodel") || n.ends_with(".mlpackage") {
-                return true;
-            }
-            let skip = n.starts_with('.') || ["build", "DerivedData", "node_modules"].contains(&n.as_str()) || n.ends_with(".xcassets") || n.ends_with(".app");
-            if depth > 0 && !skip && e.file_type().is_ok_and(|t| t.is_dir()) && walk(&e.path(), depth - 1) {
-                return true;
-            }
-        }
-        false
-    }
-    root.is_some_and(|r| walk(&r, 8))
-}
-
 /// `sweetpad -o ndjson CMD`: Swift Build's lines shown as they come (or held for the log), diagnostics kept
 pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<Run> {
     let a = x.a.clone();
@@ -300,7 +278,7 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         x.temp_events.push(events.clone());
     }
     let (r, w) = std::io::pipe()?;
-    let mut cmd = match has_coreml_models(&a).then(helpers::what_namespace).flatten() {
+    let mut cmd = match helpers::namespace() {
         Some((bwrap, ns)) => {
             let mut c = Command::new(bwrap);
             c.args(ns).arg(&sp);
