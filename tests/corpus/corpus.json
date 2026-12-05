@@ -1345,7 +1345,8 @@
    "prep": [
     "run:sed -i 's#Resources/SwiftGen/#Resources/Swiftgen/#' swiftgen.yml swiftgen.yml.file-list.out"
    ],
-   "note": "SwiftGen writes Sources/Shared/Resources/SwiftGen/, the folder it tracks is Swiftgen/ (one folder on a Mac's case-insensitive disk only)"
+   "note": "SwiftGen writes Sources/Shared/Resources/SwiftGen/, the folder it tracks is Swiftgen/ (one folder on a Mac's case-insensitive disk only)",
+   "toolchain": "swift.org swiftc: #Preview with a local struct using @State ($brightness in WatchGradientSlider.swift), as wordpress; SwiftLint phase also needs CI=true"
   },
   {
    "id": "xdrip",
