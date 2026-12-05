@@ -218,6 +218,14 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         env.push(("X86SIM_SWBUILD_REAL".into(), real));
     }
     env.push(("SWEETPAD_SWBUILD".into(), wrapper.display().to_string()));
+    // sweetpad's LLVM through x86Sim's (shims::llvm_swiftbuild: Debug app extensions' entry aliases); a user's own
+    // SWEETPAD_LLVM stays the one it runs
+    if let Some(llvm) = crate::dev::tools::shim_path("swiftbuild", "llvm") {
+        if let Some(own) = std::env::var("SWEETPAD_LLVM").ok().filter(|v| !v.is_empty() && Path::new(v) != llvm) {
+            env.push(("X86SIM_SWEETPAD_LLVM".into(), own));
+        }
+        env.push(("SWEETPAD_LLVM".into(), llvm.display().to_string()));
+    }
     env.push(("X86SIM_SWBUILD_EVENTS".into(), events.display().to_string()));
     // Xcode 27.2 builds with continueBuildingAfterErrors off, as sweetpad does: the first failed task cancels what has
     // not started yet. Xcode's "Continue building after errors" (-IDEBuildingContinueBuildingAfterErrors=YES) turns it on

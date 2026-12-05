@@ -461,6 +461,64 @@ pub fn ld(args: Vec<OsString>) -> Result<i32> {
     exec(bundle().join("toolset/bin/ld64.lld"), &args)
 }
 
+/// sweetpad's LLVM ($SWEETPAD_LLVM, set by the xcodebuild stand-in): what its sdk-ld64.lld and sdk-dsymutil run. A
+/// link (it has -platform_version, or -dylib / -execute / -bundle / -r) goes to ld64.lld with one change: Xcode 27
+/// links a Debug app extension's code as <Name>.debug.dylib with `-alias <entry> ___debug_main_executable_dylib_entry_point`,
+/// the entry (_NSExtensionMain, _WKExtensionMain, ...) being a system dylib's symbol: Apple's ld64 aliases it, lld
+/// refuses ("aliasing to symbols of kind 3"). Each such alias becomes a one-branch trampoline object of that name,
+/// which the stub executable calls the same way. Anything else is dsymutil, unchanged.
+pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
+    let real = match std::env::var_os("X86SIM_SWEETPAD_LLVM").filter(|v| !v.is_empty()) {
+        Some(r) => PathBuf::from(r),
+        None => {
+            let sp = super::setup::swiftbuild::sweetpad().context("Swift Build is not installed: x86sim dev setup swiftbuild")?;
+            std::fs::canonicalize(&sp).unwrap_or(sp).parent().unwrap_or(Path::new(".")).join("libexec/sweetpad/llvm")
+        }
+    };
+    let mut a = strings(args);
+    if !a.iter().any(|x| matches!(x.as_str(), "-platform_version" | "-dylib" | "-execute" | "-bundle" | "-r")) {
+        let e = Command::new(&real).arg0("dsymutil").args(&a).exec();
+        return Err(e).with_context(|| real.display().to_string());
+    }
+    let val = |k: &str, n: usize| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1 + n)).cloned();
+    let arch = val("-arch", 0).unwrap_or_else(|| "arm64".into());
+    let triple = match (val("-platform_version", 0), val("-platform_version", 1)) {
+        (Some(p), Some(min)) => {
+            let (os, sim) = p.strip_suffix("-simulator").map_or((p.as_str(), ""), |o| (o, "-simulator"));
+            let os = if os == "visionos" { "xros" } else { os };
+            format!("{arch}-apple-{os}{min}{sim}")
+        }
+        _ => format!("{arch}-apple-ios17.0-simulator"),
+    };
+    let mut i = 0;
+    let mut n = 0;
+    while i + 2 < a.len() {
+        if a[i] == "-alias" && a[i + 2] == "___debug_main_executable_dylib_entry_point" && a[i + 1] != "_main" {
+            let (entry, name) = (a[i + 1].clone(), a[i + 2].clone());
+            let jump = if arch.starts_with("x86_64") { "jmp" } else { "b" };
+            // the same for every link of this target and entry: kept, made once (a rename: no half-written file)
+            let dir = super::dev_home().join("cache/ld-entry");
+            std::fs::create_dir_all(&dir)?;
+            let obj = dir.join(format!("{triple}-{entry}.o"));
+            if !obj.is_file() {
+                let tmp = dir.join(format!(".{}-{n}", std::process::id()));
+                std::fs::write(tmp.with_extension("s"), format!(".text\n.globl {name}\n.p2align 2\n{name}:\n  {jump} {entry}\n"))?;
+                let st = Command::new(toolchain().join("clang")).args(["-target", &triple, "-c"]).arg(tmp.with_extension("s")).arg("-o").arg(tmp.with_extension("o")).status().context("clang")?;
+                let _ = std::fs::remove_file(tmp.with_extension("s"));
+                anyhow::ensure!(st.success(), "assembling the {entry} trampoline failed");
+                std::fs::rename(tmp.with_extension("o"), &obj)?;
+            }
+            log(&format!("ld64.lld: -alias {entry} {name} -> {}", obj.display()));
+            a.splice(i..i + 3, [obj.display().to_string()]);
+            n += 1;
+        } else {
+            i += 1;
+        }
+    }
+    let e = Command::new(&real).arg0("ld64.lld").args(&a).exec();
+    Err(e).with_context(|| real.display().to_string())
+}
+
 pub fn lipo(args: Vec<OsString>) -> Result<i32> {
     exec("llvm-lipo", &args)
 }
