@@ -82,6 +82,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
     Tool { name: "ld@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::ld_main },
     Tool { name: "codesign@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::codesign_lines },
+    Tool { name: "strip@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::strip_lines },
     Tool { name: "appintentsmetadataprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::metadata_main },
     Tool { name: "appintentsnltrainingprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::nltraining_main },
     // embedAndSignAppleFrameworkForXcode of KMP's Xcode script phase (build/kmp.rs; run from Gradle)

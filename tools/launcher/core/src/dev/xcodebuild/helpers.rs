@@ -41,7 +41,7 @@ pub fn cocoapods_shims() -> Result<PathBuf> {
 
 /// the Apple tools' dir (codesign, appintentsmetadataprocessor, appintentsnltrainingprocessor)
 fn tool_lines_dir() -> Result<PathBuf> {
-    for n in ["codesign@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor"] {
+    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor"] {
         shim("apple-tool-lines", n)?;
     }
     Ok(tools::dirs(Place::Shims("apple-tool-lines"))[0].clone())
@@ -451,6 +451,90 @@ fn real_tool(name: &str, here: &Path) -> Option<PathBuf> {
         .find(|p| crate::dev::xcrun::command_v(&p.to_string_lossy()).is_some() && std::fs::canonicalize(p).ok() != me)
 }
 
+/// LC_ATOM_INFO, which llvm-strip cannot read (prebuilt frameworks from recent Xcode carry it)
+const LC_ATOM_INFO: u32 = 0x36;
+
+/// IMAGE (thin or fat Mach-O) without its LC_ATOM_INFO load commands; None when it has none
+fn without_atom_info(image: &[u8]) -> Option<Vec<u8>> {
+    let mut out = image.to_vec();
+    let slices: Vec<(usize, usize)> = match crate::macho::Fat::parse(image) {
+        Some(f) => f.archs().map(|a| (a.offset as usize, a.size as usize)).filter(|(o, n)| o + n <= image.len()).collect(),
+        None => vec![(0, image.len())],
+    };
+    let mut changed = false;
+    for (off, size) in slices {
+        let m = &mut out[off..off + size];
+        let r = |o: usize| crate::macho::le32(m, o).unwrap_or(0);
+        if m.len() < 32 || r(0) != MH_MAGIC_64 {
+            continue;
+        }
+        let (mut ncmds, mut sizeofcmds) = (r(16), r(20) as usize);
+        let (mut at, end) = (32usize, 32 + sizeofcmds);
+        while at + 8 <= end.min(m.len()) {
+            let r = |o: usize| crate::macho::le32(m, o).unwrap_or(0);
+            let (cmd, cmdsize) = (r(at), r(at + 4) as usize);
+            if cmdsize == 0 || at + cmdsize > end {
+                break;
+            }
+            if cmd == LC_ATOM_INFO {
+                // the later load commands move up; the freed tail is zeroed
+                m.copy_within(at + cmdsize..32 + sizeofcmds, at);
+                sizeofcmds -= cmdsize;
+                m[32 + sizeofcmds..32 + sizeofcmds + cmdsize].fill(0);
+                ncmds -= 1;
+                m[16..20].copy_from_slice(&ncmds.to_le_bytes());
+                m[20..24].copy_from_slice(&(sizeofcmds as u32).to_le_bytes());
+                changed = true;
+                continue;
+            }
+            at += cmdsize;
+        }
+    }
+    changed.then_some(out)
+}
+
+/// `x86sim tool strip@lines` (Swift Build's strip, first on its PATH): `-no_atom_info` drops LC_ATOM_INFO as Apple's
+/// strip does, here before sweetpad's strip (the next one on PATH; llvm-strip refuses that load command) runs on a
+/// copy without it
+pub fn strip_lines(argv: Vec<OsString>) -> Result<i32> {
+    let mut args = strings(argv);
+    let here = tools::dirs(Place::Shims("apple-tool-lines"))[0].clone();
+    let Some(exe) = real_tool("strip", &here) else {
+        eprintln!("strip: no strip on PATH after {}", here.display());
+        return Ok(127);
+    };
+    let mut tmp = None;
+    if args.iter().any(|a| a == "-no_atom_info") {
+        // the image: the last argument that is no option and not -o's value
+        let mut prev = "";
+        let mut input = None;
+        for (i, a) in args.iter().enumerate() {
+            if prev != "-o" && !a.starts_with('-') {
+                input = Some(i);
+            }
+            prev = a;
+        }
+        if let Some(i) = input {
+            if let Some(stripped) = std::fs::read(&args[i]).ok().and_then(|b| without_atom_info(&b)) {
+                let t = std::env::temp_dir().join(format!("x86sim-strip-{}", std::process::id()));
+                std::fs::write(&t, stripped)?;
+                // (the output takes the copy's mode)
+                std::fs::set_permissions(&t, std::fs::metadata(&args[i])?.permissions())?;
+                if !args.iter().any(|a| a == "-o") {
+                    args.extend(["-o".into(), args[i].clone()]);
+                }
+                args[i] = t.display().to_string();
+                tmp = Some(t);
+            }
+        }
+    }
+    let rc = Command::new(&exe).args(&args).status()?.code().unwrap_or(1);
+    if let Some(t) = tmp {
+        let _ = std::fs::remove_file(t);
+    }
+    Ok(rc)
+}
+
 fn log_line(tool: &str, msg: &str) {
     let now = crate::services::now();
     // SAFETY: plain syscall
@@ -844,5 +928,32 @@ mod package_product_tests {
         assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
         assert_ne!(out[1]["signature"], "pk");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod atom_info_tests {
+    #[test]
+    fn atom_info_load_command_removed() {
+        // a thin MH_MAGIC_64 image: LC_UUID (24), LC_ATOM_INFO (16), LC_SOURCE_VERSION (16)
+        let mut m = vec![0u8; 32];
+        m[0..4].copy_from_slice(&super::MH_MAGIC_64.to_le_bytes());
+        let cmds: [(u32, u32); 3] = [(0x1b, 24), (super::LC_ATOM_INFO, 16), (0x2a, 16)];
+        m[16..20].copy_from_slice(&3u32.to_le_bytes());
+        m[20..24].copy_from_slice(&56u32.to_le_bytes());
+        for (c, n) in cmds {
+            let mut lc = vec![0xabu8; n as usize];
+            lc[0..4].copy_from_slice(&c.to_le_bytes());
+            lc[4..8].copy_from_slice(&n.to_le_bytes());
+            m.extend(lc);
+        }
+        m.extend([0u8; 16]);
+        let out = super::without_atom_info(&m).unwrap();
+        let le = |o: usize| u32::from_le_bytes(out[o..o + 4].try_into().unwrap());
+        assert_eq!((le(16), le(20)), (2, 40));
+        assert_eq!((le(32), le(56)), (0x1b, 0x2a));
+        assert!(out[72..88].iter().all(|&b| b == 0));
+        assert_eq!(out.len(), m.len());
+        assert!(super::without_atom_info(&out).is_none());
     }
 }
