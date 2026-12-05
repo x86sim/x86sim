@@ -23,6 +23,7 @@ pub mod buildlog;
 mod console;
 mod destinations;
 pub mod helpers;
+pub mod manifest;
 mod package;
 pub mod sweetpad;
 pub mod xctestrun;

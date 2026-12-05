@@ -79,6 +79,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
     Tool { name: "swbuild-events", places: &[Place::Shims("swiftbuild")], run: xb::helpers::swbuild_events_main },
+    Tool { name: "manifest-swiftc", places: &[Place::Shims("swiftbuild")], run: xb::manifest::main },
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
     Tool { name: "ld@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::ld_main },
     Tool { name: "codesign@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::codesign_lines },

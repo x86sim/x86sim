@@ -795,13 +795,6 @@ pub fn generate(path: &Path, say: Say) -> Result<()> {
     let mut c = super::gen::xcodegen()?;
     c.args(["generate", "--spec", &specfile, "--project", &path, "--project-root", &path]);
     anyhow::ensure!(crate::dev::stream(c, say)? == 0, "XcodeGen could not write the project");
-    // file types Tuist gives that XcodeGen does not know: Icon Composer icons go to actool as in Xcode
-    let pbx = join(&path, &format!("{name}.xcodeproj/project.pbxproj"));
-    let text = std::fs::read_to_string(&pbx)?;
-    let fixed = text.replace("lastKnownFileType = wrapper.icon;", "lastKnownFileType = folder.iconcomposer.icon;");
-    if fixed != text {
-        std::fs::write(&pbx, fixed)?;
-    }
     let wname = workspace.as_ref().map(|w| s(&w["name"])).filter(|n| !n.is_empty()).unwrap_or(name);
     let ws = join(&path, &format!("{wname}.xcworkspace"));
     std::fs::create_dir_all(&ws)?;

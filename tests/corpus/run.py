@@ -84,6 +84,9 @@ def fetch(app, work):
         shutil.rmtree(os.path.join(d, "build", "x86sim"), ignore_errors=True)
         if app.get("submodules"):
             sh(["git", "submodule", "foreach", "-q", "--recursive", "git reset -q --hard && git clean -fdq"], d)
+        if app.get("lfs"):
+            sh(["git", "lfs", "install", "--local"], d)
+            sh(["git", "lfs", "pull", "--include", app["lfs"]], d)
         return d
     os.makedirs(d, exist_ok=True)
     if not os.path.isdir(os.path.join(d, ".git")):
@@ -93,6 +96,11 @@ def fetch(app, work):
     sh(["git", "checkout", "-q", "--force", "FETCH_HEAD"], d)
     if app.get("submodules"):
         sh(["git", "submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], d)
+    if app.get("lfs"):
+        # the Git LFS files the build uses ("lfs": their paths; Element X copies its development media into the app):
+        # a clone without them has pointer files
+        sh(["git", "lfs", "install", "--local"], d)
+        sh(["git", "lfs", "pull", "--include", app["lfs"]], d)
     open(os.path.join(d, ".corpus-ok"), "w").close()
     return d
 

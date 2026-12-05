@@ -966,6 +966,7 @@
    "scheme": "ElementX",
    "device": "iphone",
    "tier": 3,
+   "lfs": "Components/DevelopmentAssets",
    "needs": [
     "xcodegen"
    ],

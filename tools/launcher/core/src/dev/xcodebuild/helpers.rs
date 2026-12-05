@@ -5,7 +5,7 @@
 //! it hands to sweetpad itself, so a build works right after an update.
 //!
 //! The environment between the stand-in and these children is their private protocol:
-//! X86SIM_SWBUILD_{REAL,EVENTS,CONTINUE_AFTER_ERRORS,TOOL_LINES,XCODE_PROVISIONING}, X86SIM_PROVISIONING_{REAL,LOG,AS_IS}.
+//! X86SIM_SWIFT_EXEC_MANIFEST, X86SIM_SWBUILD_{REAL,EVENTS,CONTINUE_AFTER_ERRORS,TOOL_LINES,XCODE_PROVISIONING}, X86SIM_PROVISIONING_{REAL,LOG,AS_IS}.
 use crate::dev::tools::strings;
 use crate::dev::tools::{self, Place};
 use crate::dev::var as env;
@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn shim(dir: &'static str, name: &str) -> Result<PathBuf> {
+pub fn shim(dir: &'static str, name: &str) -> Result<PathBuf> {
     let d = &tools::dirs(Place::Shims(dir))[0];
     tools::write_wrapper(d, name)?;
     Ok(d.join(tools::file_name(name)))
@@ -120,6 +120,8 @@ fn fix_parameters(file: &Path, actool: Option<&Path>) -> Result<()> {
 ///   project's packageProductDependencies, which Xcode completes from the phase (Signal's SignalServiceKit links
 ///   CocoaLumberjack there only). Without the dependency the product is not built first and its imparted settings
 ///   (header search paths, module map) never reach the target.
+/// - an Icon Composer icon typed wrapper.icon (XcodeGen's and Tuist's type for .icon) is one, folder.iconcomposer.icon:
+///   Xcode gives it to actool (Element X's AppIcon.icon), Swift Build takes the PIF's type as it is
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -162,14 +164,29 @@ fn fix_pif(pif: &Path) -> Result<()> {
         }
         changed
     }
+    fn icons(v: &mut serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                let mut changed = false;
+                if o.get("fileType").and_then(|t| t.as_str()) == Some("wrapper.icon") {
+                    o.insert("fileType".into(), "folder.iconcomposer.icon".into());
+                    changed = true;
+                }
+                o.values_mut().fold(changed, |c, v| icons(v) | c)
+            }
+            serde_json::Value::Array(a) => a.iter_mut().fold(false, |c, v| icons(v) | c),
+            _ => false,
+        }
+    }
     let mut refs = std::collections::HashSet::new();
     models(&doc, &mut refs);
-    // Swift Build keeps PIF objects by signature (a content hash) and objects name their children by it: a changed
-    // target gets a new one, and so do the project and workspace that list it
+    // Swift Build keeps PIF objects by signature (a content hash), also from one build to the next, and objects name
+    // their children by it: a changed target gets a new one, and so do the project and workspace that list it. The new
+    // one hashes the changed contents: the same project fixed another way (a newer x86Sim) is another object
     let mut renamed: std::collections::HashMap<String, String> = Default::default();
-    let resign = |sig: &str| -> String {
+    let resign = |sig: &str, contents: &serde_json::Value| -> String {
         use md5::Digest;
-        let h: String = md5::Md5::digest(format!("{sig}:x86sim-pif")).iter().map(|b| format!("{b:02x}")).collect();
+        let h: String = md5::Md5::digest(format!("{sig}:{contents}")).iter().map(|b| format!("{b:02x}")).collect();
         match sig.split_once("hash=") {
             Some((head, _)) => format!("{head}hash={h}"),
             None => h,
@@ -194,6 +211,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
         if let Some(root) = obj.pointer("/contents/projectDirectory").and_then(|d| d.as_str()).map(PathBuf::from) {
             if let Some(tree) = obj.pointer_mut("/contents/groupTree") {
                 changed |= strings_encodings(tree, &root, &root);
+                changed |= icons(tree);
             }
         }
         changed |= link_package_dependencies(obj);
@@ -210,7 +228,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
             }
         }
         if let (true, Some(sig)) = (changed, obj["signature"].as_str().map(String::from)) {
-            obj["signature"] = resign(&sig).into();
+            obj["signature"] = resign(&sig, &obj["contents"]).into();
             renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
         }
     }
@@ -231,7 +249,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
                 }
             }
             if let (true, Some(sig)) = (hit, obj["signature"].as_str().map(String::from)) {
-                obj["signature"] = resign(&sig).into();
+                obj["signature"] = resign(&sig, &obj["contents"]).into();
                 renamed.insert(sig, obj["signature"].as_str().unwrap().to_string());
             }
         }
@@ -1021,5 +1039,33 @@ mod atom_info_tests {
         assert!(out[72..88].iter().all(|&b| b == 0));
         assert_eq!(out.len(), m.len());
         assert!(super::without_atom_info(&out).is_none());
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn icon_composer_icons_typed_for_actool() {
+        let d = std::env::temp_dir().join(format!("x86sim-pificon-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let doc = serde_json::json!([
+            {"type": "workspace", "signature": "w0", "contents": {"projects": ["p0"]}},
+            {"type": "project", "signature": "p0", "contents": {"projectDirectory": d, "targets": [], "groupTree": {"type": "group", "sourceTree": "<group>", "path": "",
+                "children": [{"type": "file", "fileType": "wrapper.icon", "sourceTree": "<group>", "path": "AppIcon.icon"}]}}}
+        ]);
+        let pif = d.join("workspace.pif.json");
+        std::fs::write(&pif, doc.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        assert_eq!(out[1]["contents"]["groupTree"]["children"][0]["fileType"], "folder.iconcomposer.icon");
+        assert_eq!(out[0]["contents"]["projects"][0], out[1]["signature"]);
+        // the same project (signature) with other fixed contents is another object: Swift Build keeps the first one
+        let mut other = doc.clone();
+        other[1]["contents"]["groupTree"]["children"][0]["path"] = "Other.icon".into();
+        std::fs::write(&pif, other.to_string()).unwrap();
+        super::fix_pif(&pif).unwrap();
+        let out2: serde_json::Value = serde_json::from_slice(&std::fs::read(&pif).unwrap()).unwrap();
+        assert_ne!(out2[1]["signature"], out[1]["signature"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
