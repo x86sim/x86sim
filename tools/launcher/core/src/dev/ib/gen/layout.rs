@@ -6,7 +6,7 @@ use crate::dev::xmltree::El;
 const RELATIONS: [(&str, i64); 3] = [("lessThanOrEqual", -1), ("equal", 0), ("greaterThanOrEqual", 1)];
 
 /// A view's <constraints> and <viewLayoutGuide>s: (constraint objects, guide objects for the object list)
-pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<(Vec<usize>, Vec<usize>)> {
+pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]) -> R<(Vec<usize>, Vec<usize>)> {
     let mut list_guides = vec![];
     let mut guides = vec![];
     for lg in el.kids.iter().filter(|k| k.tag == "viewLayoutGuide") {
@@ -40,6 +40,7 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<(Vec<usize
         g.r(o, "UIViewLayoutGuides", a);
     }
     let mut cons = vec![];
+    let has = el.kids.iter().any(|k| k.tag == "constraints") || !first.is_empty();
     if let Some(cs) = g.kid(el, "constraints") {
         for c in &cs.kids {
             if c.tag != "constraint" {
@@ -48,8 +49,9 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<(Vec<usize
             cons.push(constraint(g, c, o)?);
         }
     }
-    if !cons.is_empty() {
-        let a = g.array("NSMutableArray", &cons);
+    if has {
+        let all: Vec<usize> = first.iter().copied().chain(cons.iter().copied()).collect();
+        let a = g.array("NSMutableArray", &all);
         g.r(o, "UIViewAutolayoutConstraints", a);
     }
     Ok((cons, list_guides))
@@ -184,8 +186,22 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
 }
 
 impl<'a> G<'a> {
+    /// Fills prototype cells' external-object dictionaries, now that every object of this nib exists
+    pub fn fill_proto_ext(&mut self) -> R<()> {
+        for (d, ups) in std::mem::take(&mut self.proto_ext) {
+            for (name, id) in ups {
+                let Some(&t) = self.ids.get(&id) else { gen_refuse!("{}: a prototype cell connects to {id:?}, which is not in its scene", self.path) };
+                let k = self.string(&name);
+                self.b.push(d, k);
+                self.b.push(d, t);
+            }
+        }
+        Ok(())
+    }
+
     /// Fills the items of every constraint, now that every object exists
     pub fn resolve_items(&mut self) -> R<()> {
+        self.fill_proto_ext()?;
         for (c, item, owner, first) in std::mem::take(&mut self.pending) {
             let o = match item.as_deref() {
                 None | Some("") => owner,
@@ -206,4 +222,58 @@ pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
         gen_refuse!("{}: size-class <variation> on <{}> isn't something x86Sim's ibtool compiles yet", g.path, el.tag);
     }
     Ok(vec![])
+}
+
+/// One <viewControllerLayoutGuide> (pre-safe-area top / bottom guides): a hidden subview of the scene view with one
+/// support constraint; the view carries three constraints per guide, which the guide lists as the ones to remove
+pub fn legacy_guide<'a>(g: &mut G<'a>, el: &'a El, view: usize) -> R<(usize, Vec<usize>)> {
+    g.take(el);
+    let kind = g.a(el, "type").unwrap_or("");
+    let ident = match kind {
+        "top" => "_UIViewControllerTop",
+        "bottom" => "_UIViewControllerBottom",
+        _ => gen_refuse!("{}: <viewControllerLayoutGuide type={kind:?}> isn't something x86Sim's ibtool compiles yet", g.path),
+    };
+    let gd = g.obj("_UILayoutGuide");
+    if let Some(id) = el.get("id") {
+        g.ids.insert(id.into(), gd);
+    }
+    let a = |n: &str| num(ATTRIBUTES, n).unwrap();
+    let mk = |g: &mut G, first: usize, fa: &str, second: Option<(usize, &str)>| {
+        let c = g.obj("NSLayoutConstraint");
+        g.r(c, "NSFirstItem", first);
+        g.i(c, "NSFirstAttributeV2", a(fa));
+        g.i(c, "NSFirstAttribute", a(fa));
+        if let Some((s, sa)) = second {
+            g.r(c, "NSSecondItem", s);
+            g.i(c, "NSSecondAttributeV2", a(sa));
+            g.i(c, "NSSecondAttribute", a(sa));
+        }
+        g.set(c, "NSShouldBeArchived", YES);
+        c
+    };
+    let cons = if kind == "top" {
+        vec![mk(g, gd, "leading", Some((view, "leading"))), mk(g, gd, "top", Some((view, "top"))), mk(g, gd, "height", None)]
+    } else {
+        vec![mk(g, gd, "leading", Some((view, "leading"))), mk(g, gd, "height", None), mk(g, view, "bottom", Some((gd, "bottom")))]
+    };
+    let support = g.obj("_UILayoutSupportConstraint");
+    g.r(support, "NSFirstItem", gd);
+    g.i(support, "NSFirstAttributeV2", a("width"));
+    g.i(support, "NSFirstAttribute", a("width"));
+    g.set(support, "NSShouldBeArchived", YES);
+    g.set(support, "NSPriority", Val::I16(999));
+    g.flag(gd, "UIDeepDrawRect", true);
+    g.flag(gd, "UIOpaque", true);
+    g.flag(gd, "UIHidden", true);
+    g.flag(gd, "UIAutoresizeSubviews", true);
+    g.flag(gd, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
+    let own = g.array("NSMutableArray", &[support]);
+    g.r(gd, "UIViewAutolayoutConstraints", own);
+    g.set(gd, "UIViewSemanticContentAttribute", Val::I8(0));
+    g.nil(gd, "UIViewLargeContentStoredProperties");
+    g.s(gd, "_UILayoutGuideIdentifier", ident);
+    let rm = g.array("NSArray", &cons);
+    g.r(gd, "_UILayoutGuideConstraintsToRemove", rm);
+    Ok((gd, cons))
 }

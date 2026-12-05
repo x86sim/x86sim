@@ -79,7 +79,11 @@ pub const DOC_ATTRS: [&str; 12] = [
 
 /// A connection waiting for every object to exist
 pub enum Conn<'a> {
+    /// a connection object made already
+    Made(usize),
     Outlet { src: usize, el: &'a El },
+    /// a segue a control triggers: a perform: action to the template's upstream placeholder
+    Segue { src: usize, el: &'a El },
     Action { src: usize, el: &'a El },
     Collection { src: usize, el: &'a El },
 }
@@ -116,6 +120,12 @@ pub struct G<'a> {
     pub old_cells: Vec<(&'a El, usize)>,
     /// constraint items that stand for another object (an old-form cell -> its content view)
     pub alias: HashMap<String, usize>,
+    /// a storyboard controller's external-objects dictionaries to finish once its segue templates exist
+    pub pending_ext: Vec<(usize, Vec<(String, storyboard::Up)>, &'a El)>,
+    /// prototype cells' external-object dictionaries: (dictionary, [(placeholder name, destination id)])
+    pub proto_ext: Vec<(usize, Vec<(String, String)>)>,
+    /// the scene root view's legacy top / bottom layout guides (element, guide object once made)
+    pub legacy: Vec<(&'a El, usize)>,
     /// objects with size-class <variation>s
     pub variations: Vec<(usize, &'a El)>,
 }
@@ -149,6 +159,9 @@ impl<'a> G<'a> {
             fnumbers: HashMap::new(),
             tv: matches!(doc.get("targetRuntime"), Some("AppleTV")),
             pending: vec![],
+            pending_ext: vec![],
+            legacy: vec![],
+            proto_ext: vec![],
             old_cells: vec![],
             alias: HashMap::new(),
             variations: vec![],
@@ -409,6 +422,31 @@ impl<'a> G<'a> {
         out
     }
 
+    /// Marks what another nib's compile of the same document used
+    pub fn absorb(&mut self, o: &G) {
+        self.used.borrow_mut().extend(o.used.borrow().iter().cloned());
+        self.taken.borrow_mut().extend(o.taken.borrow().iter().copied());
+    }
+
+    /// A user-visible string: an NSLocalizableString (keyed for .strings) when the storyboard compiles into an .lproj
+    pub fn text(&mut self, text: &str, key: &str) -> usize {
+        if self.ctx.localize && !text.is_empty() {
+            let o = self.obj("NSLocalizableString");
+            self.set(o, "NS.bytes", Val::Data(text.as_bytes().to_vec()));
+            self.s(o, "NSKey", key);
+            self.s(o, "NSDev", text);
+            return o;
+        }
+        self.string(text)
+    }
+
+    /// The archive, keeping this builder for the document check
+    pub fn finish_keep(&mut self) -> R<Vec<u8>> {
+        let objs = std::mem::take(&mut self.b.objs);
+        let (objs, _) = order(objs);
+        super::nib::finalize(&objs, b"LNE\0").map_err(Fail::Crash)
+    }
+
     /// The archive: keys sorted into Apple's order per class, objects renumbered in first-reference order
     pub fn finish(self) -> R<Vec<u8>> {
         let (objs, new_of) = order(self.b.objs);
@@ -596,6 +634,8 @@ impl<'a> G<'a> {
                 "outlet" => self.conns.push(Conn::Outlet { src, el: k }),
                 "action" => self.conns.push(Conn::Action { src, el: k }),
                 "outletCollection" => self.conns.push(Conn::Collection { src, el: k }),
+                // a relationship belongs to its controller; other segues a control triggers
+                "segue" if k.get("kind") != Some("relationship") && self.ids.contains_key(k.get("id").unwrap_or("")) => self.conns.push(Conn::Segue { src, el: k }),
                 _ => continue,
             }
             self.take(k);
@@ -621,6 +661,20 @@ impl<'a> G<'a> {
 
     pub fn connection(&mut self, c: &Conn<'a>) -> R<usize> {
         Ok(match *c {
+            Conn::Made(o) => o,
+            Conn::Segue { src, el } => {
+                let id = el.get("id").unwrap_or("");
+                let dst = self.ids[id];
+                self.skip(el, &["destination", "kind", "identifier", "id", "customClass", "modalPresentationStyle", "animates"]);
+                let o = self.obj("UIRuntimeEventConnection");
+                self.s(o, "UILabel", "perform:");
+                self.r(o, "UISource", src);
+                self.r(o, "UIDestination", dst);
+                if self.b.cls(src) != "UITableViewCell" && self.b.cls(src) != "UICollectionViewCell" {
+                    self.i(o, "UIEventMask", 64);
+                }
+                o
+            }
             Conn::Outlet { src, el } => {
                 let dst = self.dest(el)?;
                 let label = self.a(el, "property").unwrap_or("");

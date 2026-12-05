@@ -2254,7 +2254,7 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
 /// The storyboardc Info.plist as a binary plist with pre-order object numbers: the identifier map (keys in __NSSetM
 /// order, values the same names), the entry point (aliasing its key object when the entry controller has an explicit
 /// storyboardIdentifier) and the version
-fn info_plist(order: &[String], entry: Option<Option<String>>, alias: bool) -> R<Vec<u8>> {
+pub(crate) fn info_plist(order: &[String], entry: Option<Option<String>>, alias: bool) -> R<Vec<u8>> {
     let mut objs: Vec<Vec<u8>> = vec![];
     let s = |objs: &mut Vec<Vec<u8>>, v: &str| -> R<usize> {
         if !v.is_ascii() {

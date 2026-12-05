@@ -163,6 +163,20 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         _ => None,
     };
     let mut content_obj = None;
+    if kind == Kind::CollectionCell && !el.kids.iter().any(|k| k.get("key") == Some("contentView")) {
+        // no content view in the document: a plain view the cell's size
+        let c = g.obj("UIView");
+        let [_, _, w, h] = fr.unwrap_or([0.0; 4]);
+        g.geom(c, "UIBounds", &[0.0, 0.0, w, h]);
+        g.geom(c, "UICenter", &[w / 2.0, h / 2.0]);
+        g.flag(c, "UIDeepDrawRect", true);
+        g.flag(c, "UIOpaque", true);
+        g.flag(c, "UIAutoresizeSubviews", true);
+        g.set(c, "UIViewSemanticContentAttribute", Val::I8(0));
+        g.nil(c, "UIViewLargeContentStoredProperties");
+        content_obj = Some(c);
+        subs.push(c);
+    }
     if let Some((tag, cls)) = content {
         let cv = el.kids.iter().find(|k| (k.tag == tag || k.tag == "view") && k.get("key") == Some("contentView"));
         if let Some(cv) = cv {
@@ -199,6 +213,19 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         g.nil(sep, "UIViewLargeContentStoredProperties");
         subs.push(sep);
     }
+    // a scene root view's legacy top / bottom guides: hidden subviews after the real ones, three constraints each
+    let mut legacy_cons = vec![];
+    let mut legacy_guides = vec![];
+    if size.is_some() || g.legacy.iter().any(|(_, o)| *o == 0) && el.get("key") == Some("view") {
+        for i in 0..g.legacy.len() {
+            let (gel, _) = g.legacy[i];
+            let (gd, cons) = super::layout::legacy_guide(g, gel, o)?;
+            g.legacy[i].1 = gd;
+            subs.push(gd);
+            legacy_guides.push(gd);
+            legacy_cons.extend(cons);
+        }
+    }
     if !subs.is_empty() {
         let a = g.array("NSMutableArray", &subs);
         g.r(o, "UISubviews", a);
@@ -212,18 +239,24 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         None => {}
     }
     view_flags(g, el, o, kind)?;
+    // canvas-only: the simulated app context; an empty gesture recognizer list
+    g.a(el, "simulatedAppContext");
+    if let Some(gr) = el.kids.iter().find(|k| k.tag == "gestureRecognizers" && k.kids.is_empty()) {
+        g.take(gr);
+    }
     if let Some(c) = g.color_key(el, "tintColor")? {
         g.r(o, "UITintColor", c);
     }
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
-    let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o)? };
+    let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
     children.extend(cons);
     children.extend(guides);
+    children.extend(legacy_guides.iter().copied());
     if let (Some(c), Kind::Effect | Kind::CardView) = (content_obj, kind) {
         children.push(c);
     }
-    children.extend(subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView"));
+    children.extend(subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)));
     g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));
     g.nil(o, "UIViewLargeContentStoredProperties");
     match kind {
@@ -503,6 +536,15 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.yes(el, "adjustsImageSizeForAccessibilityContentSizeCategory") {
         g.flag(o, "UIAdjustsImageSizeForAccessibilityContentSizeCategory", true);
     }
+    for (key, nk) in [("contentEdgeInsets", "UIContentEdgeInsets"), ("titleEdgeInsets", "UITitleEdgeInsets"), ("imageEdgeInsets", "UIImageEdgeInsets")] {
+        if let Some(i) = g.keyed(el, "inset", key) {
+            let n = |k| g.num(i, k).map(|v| v.unwrap_or(0.0));
+            let v = [n("minY")?, n("minX")?, n("maxY")?, n("maxX")?];
+            if v != [0.0; 4] {
+                g.geom(o, nk, &v);
+            }
+        }
+    }
     if !g.no(el, "adjustsImageWhenHighlighted") {
         g.flag(o, "UIAdjustsImageWhenHighlighted", true);
     }
@@ -554,6 +596,15 @@ fn image_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     if g.yes(el, "adjustsImageSizeForAccessibilityContentSizeCategory") {
         g.flag(o, "UIAdjustsImageSizeForAccessibilityContentSizeCategory", true);
+    }
+    for (key, nk) in [("contentEdgeInsets", "UIContentEdgeInsets"), ("titleEdgeInsets", "UITitleEdgeInsets"), ("imageEdgeInsets", "UIImageEdgeInsets")] {
+        if let Some(i) = g.keyed(el, "inset", key) {
+            let n = |k| g.num(i, k).map(|v| v.unwrap_or(0.0));
+            let v = [n("minY")?, n("minX")?, n("maxY")?, n("maxX")?];
+            if v != [0.0; 4] {
+                g.geom(o, nk, &v);
+            }
+        }
     }
     Ok(())
 }
@@ -719,6 +770,9 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     let a = g.array("NSMutableArray", &segs);
     g.r(o, "UISegments", a);
+    if let Some(c) = g.color_key(el, "selectedSegmentTintColor")? {
+        g.r(o, "UISegmentedControlSelectedSegmentTintColor", c);
+    }
     // the segments are the control's subviews too, last first
     let rev: Vec<usize> = segs.iter().rev().copied().collect();
     let sv = g.array("NSMutableArray", &rev);
@@ -1047,6 +1101,67 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     }
     g.i(o, "UISeparatorInsetReference", 0);
     g.a(el, "dataMode");
+    if let Some(p) = g.kid(el, "prototypes") {
+        let cells: Vec<&El> = p.kids.iter().collect();
+        prototypes(g, o, &cells, "UITableViewCellPrototypeNibs", "UITableViewCellPrototypeNibExternalObjects")?;
+    }
+    Ok(())
+}
+
+/// Storyboard prototype cells: each its own nib ([files owner, first responder, upstream placeholders, cell]) embedded
+/// by reuse identifier, with the objects outside the cell it connects to as external objects
+fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext_key: &str) -> R<()> {
+    let mut nibs = vec![];
+    let mut exts = vec![];
+    for &cell in cells {
+        let reuse = cell.get("reuseIdentifier").unwrap_or("");
+        let mut c = G::new(&g.ctx, &g.path, g.doc);
+        let root = c.obj("NSObject");
+        debug_assert_eq!(root, 0);
+        let fo = c.proxy("IBFilesOwner");
+        let fr = c.proxy("IBFirstResponder");
+        let mut top = vec![fo, fr];
+        let cobj = view(&mut c, cell, None)?;
+        // destinations outside the cell come through upstream placeholders
+        let mut ups: Vec<(String, String)> = vec![];
+        let dests: Vec<String> = c.conns.iter().filter_map(|cn| match cn {
+            super::Conn::Outlet { el, .. } | super::Conn::Action { el, .. } | super::Conn::Collection { el, .. } => el.get("destination").map(String::from),
+            _ => None,
+        }).collect();
+        for d in dests {
+            if !c.ids.contains_key(&d) {
+                let name = format!("UpstreamPlaceholder-{}", ups.len() + 1);
+                let p = c.proxy(&name);
+                top.push(p);
+                c.ids.insert(d.clone(), p);
+                ups.push((name, d));
+            }
+        }
+        top.push(cobj);
+        c.resolve_items()?;
+        let conns = c.resolve_connections()?;
+        let objects = c.object_list(&top);
+        let access = accessibility(&mut c)?;
+        let kv = runtime_attributes(&mut c)?;
+        let traits = super::layout::trait_storage(&mut c)?;
+        c.root(&top, objects, conns, access, traits, kv)?;
+        let bytes = c.finish_keep()?;
+        g.absorb(&c);
+        let k = g.string(reuse);
+        let nib = g.obj("UINib");
+        g.flag(nib, "captureEnclosingNIBBundleOnDecode", true);
+        let data = g.obj("NSData");
+        g.set(data, "NS.bytes", Val::Data(bytes));
+        g.r(nib, "archiveData", data);
+        nibs.push((k, nib));
+        let ext = g.dict("NSMutableDictionary", &[]);
+        g.proto_ext.push((ext, ups));
+        exts.push((k, ext));
+    }
+    let d = g.dict("NSMutableDictionary", &exts);
+    g.r(o, ext_key, d);
+    let d = g.dict("NSMutableDictionary", &nibs);
+    g.r(o, nibs_key, d);
     Ok(())
 }
 
@@ -1105,8 +1220,9 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
 fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     scroll_keys(g, el, o)?;
     if let Some(c) = g.kid(el, "cells") {
-        if !c.kids.is_empty() {
-            gen_refuse!("{}: prototype cells in a xib's <collectionView> isn't something x86Sim's ibtool compiles yet", g.path);
+        let cells: Vec<&El> = c.kids.iter().collect();
+        if !cells.is_empty() {
+            prototypes(g, o, &cells, "UICollectionViewCellNibDict", "UICollectionViewCellPrototypeNibExternalObjects")?;
         }
     }
     g.a(el, "dataMode");
@@ -1203,6 +1319,8 @@ fn collection_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usiz
         g.s(o, "UIReuseIdentifier", r);
     }
     if kind == Kind::CollectionCell {
+        g.nil(o, "UISystemBackgroundView");
+        g.nil(o, "UIContentConfigurationView");
         if let Some(c) = content {
             g.r(o, "UIContentView", c);
         }
@@ -1339,6 +1457,23 @@ fn tab_bar<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         g.r(o, "UIBarTintColor", c);
     }
     g.i(o, "UIBarTranslucence", if g.no(el, "translucent") { 2 } else { 1 });
+    for (key, nk) in [("standardAppearance", "UITabBarStandardAppearance"), ("scrollEdgeAppearance", "UITabBarScrollEdgeAppearance"), ("compactAppearance", "UITabBarCompactAppearance")] {
+        if let Some(ap) = g.keyed(el, "tabBarAppearance", key) {
+            if !ap.kids.is_empty() {
+                gen_refuse!("{}: a customized <tabBarAppearance> isn't something x86Sim's ibtool compiles yet", g.path);
+            }
+            // a default appearance: the phone idiom, the default background, three item layouts
+            let a = g.obj("UITabBarAppearance");
+            g.i(a, "Idiom", 1);
+            g.i(a, "Background.Style", 1);
+            for (i, k) in ["Stacked", "Inline", "CompactInline"].into_iter().enumerate() {
+                let ia = g.obj("UITabBarItemAppearance");
+                g.i(ia, "DefaultStyle", i as i64);
+                g.r(a, k, ia);
+            }
+            g.r(o, nk, a);
+        }
+    }
     Ok(())
 }
 
@@ -1379,8 +1514,8 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
     if let Some(id) = cell.get("id") {
         g.alias.insert(id.into(), o);
     }
-    let (mut cons, mut guides) = super::layout::view_constraints(g, cv, o)?;
-    let (c2, g2) = super::layout::view_constraints(g, cell, o)?;
+    let (mut cons, mut guides) = super::layout::view_constraints(g, cv, o, &[])?;
+    let (c2, g2) = super::layout::view_constraints(g, cell, o, &[])?;
     cons.extend(c2);
     guides.extend(g2);
     g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));

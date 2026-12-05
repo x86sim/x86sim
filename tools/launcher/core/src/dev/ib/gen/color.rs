@@ -87,6 +87,11 @@ fn to_xyz(space: &str) -> Option<([[f64; 3]; 3], fn(f64) -> f64)> {
     }
 }
 
+/// A document double as Apple keeps it: ten significant digits
+fn t10(v: f64) -> f64 {
+    fmt_g(v, 10).parse().unwrap_or(v)
+}
+
 /// The RGB -> XYZ matrix of a space from its primaries' and white's chromaticities
 fn rgb_xyz(p: [(f64, f64); 3], w: (f64, f64)) -> [[f64; 3]; 3] {
     let xyz = |(x, y): (f64, f64)| [x / y, 1.0, (1.0 - x - y) / y];
@@ -142,7 +147,9 @@ impl<'a> G<'a> {
         if el.has("white") {
             let (w, a) = (n("white")?, n("alpha")?);
             return Ok(match space {
-                "genericGamma22GrayColorSpace" | "deviceWhite" => C::White(w, a),
+                "genericGamma22GrayColorSpace" | "deviceWhite" => C::White(t10(w), t10(a)),
+                // the plain calibratedWhite space (not "custom"): a gray as the document says it
+                "calibratedWhite" if cs == "calibratedWhite" => C::White(w, a),
                 // calibrated (gamma 1.8) gray: Apple archives an RGB color with the white repeated
                 "calibratedWhite" => {
                     let w = fmt_g(f32_of(w), 10).parse().unwrap();
@@ -155,6 +162,7 @@ impl<'a> G<'a> {
         if space == "sRGB" {
             return Ok(C::Rgba(r, g, b, a));
         }
+        let a = t10(a);
         match to_srgb(space, [r, g, b]) {
             Some([r, g, b]) => Ok(C::Conv(r, g, b, a)),
             None => gen_refuse!("{}: the color space {space:?} isn't something x86Sim's ibtool compiles yet", self.path),
@@ -239,12 +247,14 @@ impl<'a> G<'a> {
             self.colors.insert(key, c);
             return Ok(c);
         }
-        // gamma 2.2 white 1 and clear are UIKit's cached whiteColor and clearColor
-        if self.a(el, "customColorSpace") == Some("genericGamma22GrayColorSpace") {
+        // gamma 2.2 or calibrated white 1, black and clear are UIKit's cached whiteColor, blackColor and clearColor
+        let gray22 = self.a(el, "customColorSpace") == Some("genericGamma22GrayColorSpace");
+        if gray22 || el.get("colorSpace") == Some("calibratedWhite") {
             let (w, a) = (self.num(el, "white")?, self.num(el, "alpha")?);
             let named = match (w, a) {
                 (Some(1.0), Some(1.0)) => Some("whiteColor"),
                 (Some(0.0), Some(0.0)) => Some("clearColor"),
+                (Some(0.0), Some(1.0)) if !gray22 => Some("blackColor"),
                 _ => None,
             };
             if let Some(n) = named {
@@ -277,7 +287,10 @@ impl<'a> G<'a> {
             self.colors.insert(key, c);
             return Ok(c);
         }
-        let spec = self.components(el)?;
+        let spec = match self.components(el)? {
+            C::Rgba(r, g, b, a) => C::Rgba(t10(r), t10(g), t10(b), t10(a)),
+            o => o,
+        };
         let key = format!("{spec:?}");
         if let Some(&o) = self.colors.get(&key) {
             return Ok(o);
