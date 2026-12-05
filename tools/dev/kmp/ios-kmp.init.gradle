@@ -32,6 +32,14 @@
 // task's action must not read the project model at run time (issue #150).
 // Read in projectsEvaluated, not afterEvaluate: a project that sets its
 // framework's settings in its own afterEvaluate is then still seen.
+//
+// In a build phase of x86sim's xcodebuild (X86SIM_KMP_XCODE set, the script
+// applied from the Gradle user home's init.d), the target is the one of the
+// phase's PLATFORM_NAME, the framework the one of its CONFIGURATION, and a
+// project without embedAndSignAppleFrameworkForXcode (Kotlin/Native registers
+// it only on a Mac) gets one: it builds the same inputs, writes their lines to
+// build/xcode-frameworks/x86sim-kmp.dump and runs X86SIM_KMP_XCODE on it,
+// which links, embeds and signs the framework as the Mac task does.
 
 // Linux aarch64 (-PomarchyKmpHostArch=amd64, in a fresh JVM): the Kotlin
 // plugin turns every native target off on that host, so it is told x86_64
@@ -43,11 +51,14 @@ allprojects { project ->
     project.gradle.projectsEvaluated {
         def kotlin = project.extensions.findByName('kotlin')
         if (kotlin == null || !kotlin.hasProperty('targets')) return
-        def targetName = project.findProperty('omarchyKmpTarget') ?: 'iosArm64'
+        def xcode = System.getenv('X86SIM_KMP_XCODE')
+        def targetName = project.findProperty('omarchyKmpTarget') ?:
+            (xcode && System.getenv('PLATFORM_NAME') == 'iphonesimulator' ? 'iosSimulatorArm64' : 'iosArm64')
         def target = kotlin.targets.findByName(targetName)
         if (target == null || !target.hasProperty('binaries')) return
         def frameworks = target.binaries.findAll { it.getClass().name.contains('.Framework') }
-        def framework = frameworks.find { it.buildType.name() == 'DEBUG' } ?: frameworks.find()
+        def buildType = xcode && System.getenv('CONFIGURATION')?.toLowerCase()?.contains('release') ? 'RELEASE' : 'DEBUG'
+        def framework = frameworks.find { it.buildType.name() == buildType } ?: frameworks.find()
         if (framework == null) return
 
         def compile = framework.compilation.compileTaskProvider
@@ -83,20 +94,39 @@ allprojects { project ->
         def binaryOptions = new LinkedHashMap(framework.binaryOptions)
         def hasResources = resourcesTask != null
 
+        def lines = {
+            def out = ["VERSION\t${version}", "FRAMEWORK\t${projPath}\t${buildDir}\t${baseName}\t${staticFramework}", "INCLUDE\t${include.get()}"]
+            libraries.get().findAll { it.exists() }.each { out << "LIBRARY\t${it}" }
+            exports.get().each { out << "EXPORT\t${it}" }
+            compilerArgs.each { out << "ARG\t${it}" }
+            linkerOpts.each { out << "LINKER\t${it}" }
+            binaryOptions.each { e -> out << "BINOPT\t${e.key}=${e.value}" }
+            if (hasResources && resources.isDirectory()) out << "RESOURCES\t${resources}"
+            out.collect { it.toString() }
+        }
+
         project.tasks.register('omarchyKmpFrameworks') { task ->
             task.description = 'Builds the inputs of the iOS framework and prints them (x86sim dev)'
             task.dependsOn(compile, dependencies, exported)
             if (hasResources) task.dependsOn(resourcesTask)
-            task.doLast {
-                System.out.println "VERSION\t${version}"
-                System.out.println "FRAMEWORK\t${projPath}\t${buildDir}\t${baseName}\t${staticFramework}"
-                System.out.println "INCLUDE\t${include.get()}"
-                libraries.get().findAll { it.exists() }.each { System.out.println "LIBRARY\t${it}" }
-                exports.get().each { System.out.println "EXPORT\t${it}" }
-                compilerArgs.each { System.out.println "ARG\t${it}" }
-                linkerOpts.each { System.out.println "LINKER\t${it}" }
-                binaryOptions.each { e -> System.out.println "BINOPT\t${e.key}=${e.value}" }
-                if (hasResources && resources.isDirectory()) System.out.println "RESOURCES\t${resources}"
+            task.doLast { lines().each { System.out.println it } }
+        }
+
+        if (xcode && project.tasks.findByName('embedAndSignAppleFrameworkForXcode') == null) {
+            def dump = new File(buildDir, 'xcode-frameworks/x86sim-kmp.dump')
+            project.tasks.register('embedAndSignAppleFrameworkForXcode') { task ->
+                task.group = 'build'
+                task.description = 'Links the iOS framework for Xcode and embeds and signs it (x86sim dev, on Linux)'
+                task.dependsOn(compile, dependencies, exported)
+                if (hasResources) task.dependsOn(resourcesTask)
+                task.doLast {
+                    dump.parentFile.mkdirs()
+                    dump.text = lines().join('\n') + '\n'
+                    // the daemon's own stdout is not the build's: the tool's output is passed on line by line
+                    def p = new ProcessBuilder(xcode, dump.path).redirectErrorStream(true).start()
+                    p.inputStream.eachLine { System.out.println it }
+                    if (p.waitFor() != 0) throw new GradleException("x86sim: the iOS framework could not be linked, see above")
+                }
             }
         }
     }
