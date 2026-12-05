@@ -115,7 +115,7 @@ fn inv3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 }
 
 /// An RGB color in `space` as extended sRGB (ColorSync's conversion; components may leave 0...1)
-fn to_srgb(space: &str, rgb: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn to_srgb(space: &str, rgb: [f64; 3]) -> Option<[f64; 3]> {
     let (m, lin) = to_xyz(space)?;
     let l = rgb.map(|v| v.signum() * lin(v.abs()));
     let xyz = [0, 1, 2].map(|i| m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]);

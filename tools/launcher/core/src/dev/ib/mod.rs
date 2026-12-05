@@ -11,6 +11,7 @@ mod keyorder;
 mod mac;
 pub mod nib;
 pub(crate) mod storyboard;
+mod wk;
 pub(crate) mod xib;
 
 use super::py::{repr_opt, repr_str};
@@ -368,6 +369,9 @@ pub fn compile_xib(ctx: &Ctx, path: &str) -> R<Vec<u8>> {
 /// lands in an .lproj and the storyboard is no launch screen
 pub fn compile_storyboard(ctx: &Ctx, path: &str, dir: &str) -> R<String> {
     let doc = read_doc(path)?;
+    if doc.get("targetRuntime") == Some("watchKit") {
+        return wk::compile(ctx, &doc, path, dir);
+    }
     let mut ctx = ctx.clone();
     ctx.localize = doc.get("launchScreen") != Some("YES") && absolute(dir).components().any(|c| c.as_os_str().to_string_lossy().ends_with(".lproj"));
     match storyboard::compile(&mut ctx, &doc, path, dir) {
@@ -404,8 +408,13 @@ fn companion_strings(argv: &[String], storyboard: &str, dir: &str) -> std::io::R
 const STRINGS_FILES: &str = "StringsFiles.plist";
 
 /// Xcode's LinkStoryboards: each .storyboardc copied into `out`, keeping its .lproj parent; the strings files its
-/// StringsFiles.plist names copied into `out`/<region>.lproj (the list itself stays behind)
+/// StringsFiles.plist names copied into `out`/<region>.lproj (the list itself stays behind). WatchKit .storyboardcs
+/// are merged into the .lproj instead (wk::link).
 pub fn link_storyboards(out: &str, sources: &[String]) -> std::io::Result<()> {
+    let (watch, sources): (Vec<&String>, Vec<&String>) = sources.iter().partition(|s| wk::is_watch(Path::new(s.as_str())));
+    if !watch.is_empty() {
+        wk::link(Path::new(out), &watch.iter().map(|s| Path::new(s.trim_end_matches('/'))).collect::<Vec<_>>())?;
+    }
     for src in sources {
         let parent = absolute(src).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let dest_dir = if parent.ends_with(".lproj") { Path::new(out).join(parent) } else { PathBuf::from(out) };
@@ -445,14 +454,17 @@ fn copy_file(src: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// SwiftPM compiles a target's IB files into its resource bundle, whose module is `<package>_<target>`; the classes
-/// live in the target's own module. Swift Build's intermediate paths (…/Intermediates.noindex/<package>.build/…)
-/// name the package.
+/// live in the target's own module. Swift Build's intermediate paths (…/Intermediates.noindex/<package>.build/
+/// <config>/<bundle target>.build/…) name the package, and the bundle target is the module. An Xcode project's
+/// module can start with "<project>_" too (Pomosh_Watch_Extension in Pomosh.build), but its build directory is its
+/// target's ("Pomosh Watch.build"): left alone.
 fn swift_module(module: &str, argv: &[String]) -> String {
     for a in argv {
         let parts: Vec<&str> = a.split('/').collect();
         let Some(i) = parts[..parts.len() - 1].iter().position(|p| *p == "Intermediates.noindex") else { continue };
         let pkg = parts[i + 1].strip_suffix(".build").unwrap_or(parts[i + 1]);
-        if let Some(target) = module.strip_prefix(&format!("{pkg}_")) {
+        let bundle = parts.get(i + 3).and_then(|t| t.strip_prefix(module)).is_some_and(|rest| rest.starts_with(['.', '-']));
+        if let Some(target) = module.strip_prefix(&format!("{pkg}_")).filter(|_| bundle) {
             let m: String = target.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
             return if m.starts_with(|c: char| c.is_ascii_digit()) { format!("_{m}") } else { m };
         }

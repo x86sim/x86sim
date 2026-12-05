@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder.WatchKit.Storyboard" version="3.0" toolsVersion="23504" targetRuntime="watchKit" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="ctl-00-b01">
+    <device id="watch38"/>
+    <dependencies>
+        <deployment identifier="watchOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBWatchKitPlugin" version="23500"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="scn-00-b01">
+            <objects>
+                <controller id="ctl-00-b01" customClass="InterfaceController" customModuleProvider="target">
+                    <items>
+                        <label alignment="left" text="Main" id="lbl-00-b01"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-b03">
+            <objects>
+                <notificationController id="ntf-00-b01">
+                    <items>
+                        <label alignment="left" text="Title" id="lbl-00-b04"/>
+                        <label alignment="left" text="Subtitle" id="lbl-00-b05"/>
+                        <label alignment="left" text="Alert" numberOfLines="0" id="lbl-00-b06"/>
+                    </items>
+                    <notificationCategory key="notificationCategory" identifier="cat1" handlesGrouping="YES" wantsSashBlur="YES" id="nct-00-b01">
+                        <color key="titleColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="sashColor" red="0" green="0" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    </notificationCategory>
+                    <color key="backgroundColor" red="0" green="1" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    <connections>
+                        <outlet property="notificationTitleLabel" destination="lbl-00-b04" id="out-00-b01"/>
+                        <outlet property="notificationSubtitleLabel" destination="lbl-00-b05" id="out-00-b02"/>
+                        <outlet property="notificationAlertLabel" destination="lbl-00-b06" id="out-00-b03"/>
+                        <segue destination="ctl-00-b02" kind="relationship" relationship="dynamicNotificationInterface" id="seg-00-b01"/>
+                        <segue destination="ctl-00-b03" kind="relationship" relationship="dynamicInteractiveNotificationInterface" id="seg-00-b02"/>
+                    </connections>
+                </notificationController>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-b04">
+            <objects>
+                <controller id="ctl-00-b02" customClass="DynController" customModuleProvider="target">
+                    <items>
+                        <label alignment="left" text="Dynamic" id="lbl-00-b07"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-b05">
+            <objects>
+                <controller id="ctl-00-b03" customClass="DynIController" customModuleProvider="target">
+                    <items>
+                        <button width="1" alignment="left" title="Act" id="btn-00-b01"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-b06">
+            <objects>
+                <notificationController id="ntf-00-b02">
+                    <items>
+                        <label alignment="left" text="Default" id="lbl-00-b08"/>
+                    </items>
+                    <notificationCategory key="notificationCategory" id="nct-00-b02"/>
+                    <connections>
+                        <outlet property="notificationAlertLabel" destination="lbl-00-b08" id="out-00-b04"/>
+                    </connections>
+                </notificationController>
+            </objects>
+        </scene>
+    </scenes>
+</document>

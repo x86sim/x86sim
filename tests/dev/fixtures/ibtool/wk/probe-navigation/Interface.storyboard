@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder.WatchKit.Storyboard" version="3.0" toolsVersion="23504" targetRuntime="watchKit" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="ctl-00-a01">
+    <device id="watch38"/>
+    <dependencies>
+        <deployment identifier="watchOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBWatchKitPlugin" version="23500"/>
+        <capability name="Named colors" minToolsVersion="9.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="scn-00-a01">
+            <objects>
+                <controller identifier="Main" title="Main" contentMode="scaleAspectFill" backgroundImage="bgimg" spacing="4" hidesWhenLoading="NO" alwaysBounce="YES" fullBounds="YES" fullScreen="YES" id="ctl-00-a01" customClass="MainController" customModule="Probe_Ext">
+                    <items>
+                        <group width="1" height="50" alignment="left" layout="overlap" radius="10" spacing="3" backgroundImage="bgimg" contentMode="center" id="grp-00-a01">
+                            <items>
+                                <label alignment="left" text="In group" id="lbl-00-a01"/>
+                            </items>
+                            <color key="backgroundColor" name="brand"/>
+                            <edgeInsets key="margins" left="1" right="2" top="3" bottom="4"/>
+                            <variation key="device=watch38mm" height="40"/>
+                            <variation key="device=watch40mm" height="44" radius="12"/>
+                            <variation key="device=watch41mm" height="45"/>
+                            <variation key="device=watch42mm" height="46"/>
+                            <variation key="device=watch42mm_446h" height="47"/>
+                            <variation key="device=watch44mm" height="48"/>
+                            <variation key="device=watch45mm" height="49"/>
+                            <variation key="device=watch46mm" height="51"/>
+                            <variation key="device=watch49mm" height="52"/>
+                            <variation key="device=watch49mm_514h" height="53"/>
+                        </group>
+                        <group width="1" alignment="left" layout="vertical" id="grp-00-a02">
+                            <items>
+                                <button width="1" alignment="left" title="Push" id="btn-00-a01">
+                                    <connections>
+                                        <segue destination="ctl-00-a02" kind="push" identifier="toDetail" id="seg-00-a01"/>
+                                    </connections>
+                                </button>
+                                <button width="1" alignment="left" title="Modal" id="btn-00-a02">
+                                    <connections>
+                                        <segue destination="ctl-00-a03" kind="modal" id="seg-00-a02"/>
+                                    </connections>
+                                </button>
+                                <button alignment="left" id="btn-00-a03">
+                                    <group key="contentGroup" width="1" alignment="left" id="grp-00-a03">
+                                        <items>
+                                            <label alignment="left" text="Content" id="lbl-00-a02">
+                                                <variation key="device=watch44mm" text="Big"/>
+                                            </label>
+                                        </items>
+                                    </group>
+                                    <variation key="device=watch38mm" hidden="YES"/>
+                                </button>
+                            </items>
+                        </group>
+                        <table alignment="left" id="tbl-00-a01">
+                            <items>
+                                <tableRow identifier="RowA" id="row-00-a01" customClass="RowA" customModuleProvider="target">
+                                    <group key="rootItem" width="1" alignment="left" id="grp-00-a04">
+                                        <items>
+                                            <label alignment="left" text="Row A" id="lbl-00-a03"/>
+                                            <imageView alignment="right" image="bgimg" id="img-00-a01"/>
+                                        </items>
+                                        <connections>
+                                            <segue destination="ctl-00-a02" kind="push" identifier="rowPush" id="seg-00-a03"/>
+                                        </connections>
+                                    </group>
+                                    <connections>
+                                        <outlet property="titleLabel" destination="lbl-00-a03" id="out-00-a01"/>
+                                    </connections>
+                                </tableRow>
+                                <tableRow identifier="RowB" selectable="NO" id="row-00-a02" customClass="RowB">
+                                    <group key="rootItem" width="1" height="30" alignment="left" id="grp-00-a05">
+                                        <items>
+                                            <separator alignment="left" id="sep-00-a01"/>
+                                        </items>
+                                    </group>
+                                </tableRow>
+                            </items>
+                        </table>
+                        <label alignment="left" text="Gestures" id="lbl-00-a04">
+                            <gestureRecognizers>
+                                <longPressGestureRecognizer minimumPressDuration="1" allowableMovement="20" id="lpg-00-a01">
+                                    <connections>
+                                        <action selector="lp:" destination="ctl-00-a01" id="act-00-a10"/>
+                                    </connections>
+                                </longPressGestureRecognizer>
+                                <panGestureRecognizer id="pan-00-a01">
+                                    <connections>
+                                        <action selector="pan:" destination="ctl-00-a01" id="act-00-a11"/>
+                                    </connections>
+                                </panGestureRecognizer>
+                                <swipeGestureRecognizer direction="2" id="swp-00-a01">
+                                    <connections>
+                                        <action selector="swipe:" destination="ctl-00-a01" id="act-00-a12"/>
+                                    </connections>
+                                </swipeGestureRecognizer>
+                                <tapGestureRecognizer enabled="NO" cancelsTouchesInView="NO" delaysTouchesBegan="YES" id="tap-00-a01"/>
+                            </gestureRecognizers>
+                        </label>
+                    </items>
+                    <menu key="menu" id="men-00-a01">
+                        <items>
+                            <menuItem title="Accept" icon="accept" id="mit-00-a01">
+                                <connections>
+                                    <action selector="accept" destination="ctl-00-a01" id="act-00-a01"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Custom" image="bgimg" id="mit-00-a02"/>
+                            <menuItem title="Trash" icon="trash" id="mit-00-a03"/>
+                        </items>
+                    </menu>
+                    <color key="backgroundColor" red="0.1" green="0.2" blue="0.3" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    <edgeInsets key="margins" left="5" right="6" top="7" bottom="8"/>
+                    <connections>
+                        <outlet property="table" destination="tbl-00-a01" id="out-00-a02"/>
+                        <segue destination="ctl-00-a04" kind="relationship" relationship="nextPage" id="seg-00-a04"/>
+                    </connections>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a02">
+            <objects>
+                <controller identifier="Detail" id="ctl-00-a02" customClass="DetailController" customModule="Probe_Ext">
+                    <items>
+                        <label alignment="left" text="Detail" id="lbl-00-a05"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a03">
+            <objects>
+                <controller id="ctl-00-a03" customClass="ModalController">
+                    <items>
+                        <label alignment="left" text="Modal" id="lbl-00-a06"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a04">
+            <objects>
+                <controller identifier="Page2" id="ctl-00-a04">
+                    <items>
+                        <label alignment="left" text="Page 2" id="lbl-00-a07"/>
+                    </items>
+                    <connections>
+                        <segue destination="ctl-00-a05" kind="relationship" relationship="nextPage" id="seg-00-a05"/>
+                    </connections>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a05">
+            <objects>
+                <controller id="ctl-00-a05">
+                    <items>
+                        <label alignment="left" text="Page 3" id="lbl-00-a08"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a06">
+            <objects>
+                <controller identifier="Orphan" id="ctl-00-a06">
+                    <items>
+                        <label alignment="left" text="Orphan" id="lbl-00-a09"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+        <scene sceneID="scn-00-a07">
+            <objects>
+                <controller id="ctl-00-a07">
+                    <items>
+                        <label alignment="left" text="Unreachable" id="lbl-00-a10"/>
+                    </items>
+                </controller>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="bgimg" width="20" height="20"/>
+        <namedColor name="brand">
+            <color red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </namedColor>
+    </resources>
+</document>
