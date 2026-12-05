@@ -327,7 +327,14 @@ impl Gen {
         let order_only = |prev: &[String]| format!(" || {}", nescs(prev));
         let cbd = g("CONFIGURATION_BUILD_DIR");
         let (mut objs, mut product, mut swiftmodule): (Vec<String>, Option<String>, Option<String>) = (vec![], None, None);
-        let phases = bb.ws.phases(t);
+        let mut phases = bb.ws.phases(t);
+        // Xcode links a target with no Frameworks phase too (Expo's extension targets have Sources and Resources only)
+        let no_frameworks: plist::Dictionary = [("isa".to_string(), plist::Value::from("PBXFrameworksBuildPhase"))].into_iter().collect();
+        if !phases.iter().any(|p| s_isa(p) == "PBXFrameworksBuildPhase") {
+            if let Some(i) = phases.iter().position(|p| s_isa(p) == "PBXSourcesBuildPhase") {
+                phases.insert(i + 1, &no_frameworks);
+            }
+        }
         let envf = if phases.iter().any(|p| s_isa(p) == "PBXShellScriptBuildPhase") { Some(self.env_file(bb, ts)?) } else { None };
         let mut hm: Option<Vec<String>> = None;
         let exe_path = Some(g("EXECUTABLE_PATH")).filter(|e| !e.is_empty()).map(|e| path::join(&tbd, &e));
@@ -569,12 +576,14 @@ impl Gen {
                         "6" => g("EXECUTABLE_FOLDER_PATH"),
                         "7" => g("UNLOCALIZED_RESOURCES_FOLDER_PATH"),
                         "10" => g("FRAMEWORKS_FOLDER_PATH"),
+                        "1" => g("WRAPPER_NAME"),
                         "11" => g("SHARED_FRAMEWORKS_FOLDER_PATH"),
                         "13" => g("PLUGINS_FOLDER_PATH"),
                         // 16, the Products Directory (CocoaPods' framework headers: dstPath $(PUBLIC_HEADERS_FOLDER_PATH)/...)
                         _ => String::new(),
                     };
-                    let dst = path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath")));
+                    // normalized: Rust's create_dir_all gives up on a missing a/b/. (CocoaPods' "$(PUBLIC_HEADERS_FOLDER_PATH)/React/.")
+                    let dst = path::normpath(&path::join(&path::join(&tbd, &sub), &ts.expand(s(ph, "dstPath"))));
                     let copies: Vec<(String, String)> = bb.phase_files(t, ph).into_iter().map(|f| (f.0.clone(), path::join(&dst, path::basename(&f.0)))).collect();
                     if copies.is_empty() {
                         continue;
