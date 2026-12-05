@@ -44,24 +44,49 @@ fn nquote(p: &str) -> String {
     path::quote(p).replace('$', "$$")
 }
 
-/// A framework module map TEXT (in directory DIR) as a plain module whose headers are absolute: each named header from
-/// DIR when it is there, else the target's header (HEADERS) with that file name
-pub(super) fn unextended_modulemap(text: &str, dir: &str, headers: &[String]) -> String {
-    let header = regex_lite::Regex::new(r#"\bheader\s+"([^"]+)""#).unwrap();
-    let framework = regex_lite::Regex::new(r"(?m)^(\s*(?:explicit\s+)?)framework\s+module\b").unwrap();
-    let text = framework.replace_all(text, "${1}module");
-    header
-        .replace_all(&text, |c: &regex_lite::Captures| {
-            let name = &c[1];
-            let at = path::join(dir, name);
-            let found = if name.starts_with('/') || Path::new(&at).exists() {
-                at
-            } else {
-                headers.iter().find(|h| path::basename(h) == path::basename(name)).cloned().unwrap_or(at)
-            };
-            format!("header {}", serde_json::to_string(&found).unwrap())
+/// A header's role in a Headers phase: its build file's ATTRIBUTES ("Public", "Private"), else "Project"
+fn header_role(fs: Option<&plist::Dictionary>) -> &'static str {
+    let attrs = fs.and_then(|f| f.get("ATTRIBUTES"));
+    let has = |a: &str| attrs.is_some_and(|v| v.as_array().map_or(v.as_string().is_some_and(|x| x.contains(a)), |l| l.iter().any(|x| x.as_string() == Some(a))));
+    if has("Public") {
+        "Public"
+    } else if has("Private") {
+        "Private"
+    } else {
+        "Project"
+    }
+}
+
+/// Xcode's all-product-headers.yaml: for each framework (DIR, [(NAME, FILE)]), a VFS directory DIR whose files are
+/// FILEs; empty directories left out, roots and files sorted by name, as Xcode writes it (one JSON line)
+fn product_headers(dirs: Vec<(String, Vec<(String, String)>)>) -> String {
+    let mut roots: Vec<_> = dirs.into_iter().filter(|d| !d.1.is_empty()).collect();
+    roots.sort();
+    let roots: Vec<serde_json::Value> = roots
+        .into_iter()
+        .map(|(dir, mut files)| {
+            files.sort();
+            files.dedup_by(|a, b| a.0 == b.0);
+            let contents: Vec<_> = files.into_iter().map(|(n, f)| serde_json::json!({"external-contents": f, "name": n, "type": "file"})).collect();
+            serde_json::json!({"contents": contents, "name": dir, "type": "directory"})
         })
-        .into_owned()
+        .collect();
+    serde_json::json!({"case-sensitive": "false", "roots": roots, "version": 0}).to_string()
+}
+
+/// Xcode's unextended-module-overlay.yaml (its text, as Xcode writes it): a Swift framework's compile sees
+/// Modules/module.modulemap as UNEXTENDED (the module map without the Swift submodule, whose header the compile makes)
+/// and Headers/SWIFT_HEADER as a file that is not there
+fn unextended_overlay(modules: &str, unextended: &str, headers: &str, swift_header: Option<(&str, &str)>) -> String {
+    let q = |s: &str| serde_json::to_string(s).unwrap();
+    let dir = |name: &str, file: &str, ext: &str| {
+        format!("    \"type\": \"directory\",\n    \"name\": {},\n    \"contents\": [{{\n      \"type\": \"file\",\n      \"name\": {},\n      \"external-contents\": {},\n    }}]\n", q(name), q(file), q(ext))
+    };
+    let mut roots = dir(modules, "module.modulemap", unextended);
+    if let Some((h, ext)) = swift_header {
+        roots += &format!("    }},\n    {{\n{}", dir(headers, h, ext));
+    }
+    format!("{{\n  \"version\": 0,\n  \"use-external-names\": false,\n  \"case-sensitive\": false,\n  \"roots\": [{{\n{roots}  }}]\n}}\n")
 }
 
 /// Writes a file when its bytes differ (ninja then sees no change)
@@ -197,13 +222,18 @@ pub(super) struct Gen {
     pub done: HashMap<usize, String>,
     /// files a rule makes
     products: HashSet<String>,
+    /// the targets of this build
+    built: HashSet<usize>,
+    /// a target of the build has HEADERMAP_USES_VFS (Xcode's default: DEFINES_MODULE): every target's header maps go
+    /// with its project's all-product-headers.yaml
+    vfs: bool,
 }
 
 impl Gen {
     pub fn new(b: &Build) -> Result<Gen> {
         let out = path::join(&b.dd, "xcbuild");
         std::fs::create_dir_all(&out)?;
-        Ok(Gen { out, lines: vec![], steps: 0, done: HashMap::new(), products: HashSet::new() })
+        Ok(Gen { out, lines: vec![], steps: 0, done: HashMap::new(), products: HashSet::new(), built: HashSet::new(), vfs: false })
     }
 
     fn step(&mut self, target: &str, step: Step) -> Result<String> {
@@ -265,11 +295,89 @@ impl Gen {
         Ok(p)
     }
 
-    /// Xcode's header maps: the target's own headers (-iquote); the project's targets' Public / Private headers and
-    /// the target's own (-I: a framework's as Framework/Header.h only); every header of the project by name (-iquote,
+    /// A framework target of the build, its headers reached through the VFS overlay
+    fn vfs_framework(&self, b: &Build, t: usize) -> bool {
+        self.vfs && self.built.contains(&t) && b.ws.targets[t].kind == Kind::Framework
+    }
+
+    /// Where a framework's Public / Private headers sit in the VFS overlay: Xcode 27.2 names the directory by the last
+    /// component of PUBLIC_ / PRIVATE_HEADERS_FOLDER_PATH under the framework (React Native's
+    /// RCTFabric.framework/Headers/React gives RCTFabric.framework/React, which no include reaches)
+    fn vfs_dir(s: &Settings, role: &str) -> String {
+        let key = if role == "Private" { "PRIVATE_HEADERS_FOLDER_PATH" } else { "PUBLIC_HEADERS_FOLDER_PATH" };
+        path::join(&path::join(&s.get("TARGET_BUILD_DIR"), &s.get("CONTENTS_FOLDER_PATH")), path::basename(&s.get(key)))
+    }
+
+    /// A Public / Private header of framework target T that #include <Framework/Header.h> reaches through the overlay:
+    /// its folder is the framework's Headers / PrivateHeaders. Others stay in the -I header map, as Xcode's
+    fn through_vfs(&self, b: &Build, t: usize, role: &str) -> bool {
+        let s = &b.ws.targets[t].s;
+        let key = if role == "Private" { "PRIVATE_HEADERS_FOLDER_PATH" } else { "PUBLIC_HEADERS_FOLDER_PATH" };
+        let dir = if role == "Private" { "PrivateHeaders" } else { "Headers" };
+        self.vfs_framework(b, t) && role != "Project" && path::normpath(&s.get(key)) == path::join(&s.get("CONTENTS_FOLDER_PATH"), dir)
+    }
+
+    /// The name of the Objective-C header a Swift framework installs in its Headers, if it does
+    fn swift_header(b: &Build, t: usize) -> Option<String> {
+        let s = &b.ws.targets[t].s;
+        let swift = b.ws.phases(t).into_iter().filter(|p| s_isa(p) == "PBXSourcesBuildPhase").flat_map(|p| b.phase_files(t, p)).any(|f| f.0.ends_with(".swift"));
+        (swift && s.yes("SWIFT_INSTALL_OBJC_HEADER", true)).then(|| s.get("SWIFT_OBJC_INTERFACE_HEADER_NAME"))
+    }
+
+    /// Xcode's VFS overlay of project PROJ: <project>-<hash>-VFS<platform>/all-product-headers.yaml next to its
+    /// targets' build dirs (Xcode's hash is its own; ours is the project path's MD5)
+    fn overlay_path(b: &Build, proj: usize) -> Option<String> {
+        use md5::Digest;
+        let t = (0..b.ws.targets.len()).find(|&t| b.ws.targets[t].proj == proj)?;
+        let s = &b.ws.targets[t].s;
+        let p = &b.ws.projects[proj];
+        let hash: String = md5::Md5::digest(p.path.as_bytes()).iter().map(|x| format!("{x:02x}")).collect();
+        let dir = format!("{}-{hash}-VFS{}", p.name, s.get("EFFECTIVE_PLATFORM_NAME"));
+        Some(path::join(&path::join(path::dirname(&s.get("TARGET_TEMP_DIR")), &dir), "all-product-headers.yaml"))
+    }
+
+    /// Writes all-product-headers.yaml of project PROJ: each framework target of the build maps its Headers and
+    /// PrivateHeaders files to their sources (its Swift header to where it is installed) and, with DEFINES_MODULE, its
+    /// Modules/module.modulemap to the copy in its build dir, so a header is one file however clang reaches it
+    fn write_overlay(&self, b: &Build, proj: usize) -> Result<()> {
+        let mut dirs = vec![];
+        for t in (0..b.ws.targets.len()).filter(|&t| b.ws.targets[t].proj == proj && self.vfs_framework(b, t)) {
+            let s = &b.ws.targets[t].s;
+            let (public, private, modules) = (Self::vfs_dir(s, "Public"), Self::vfs_dir(s, "Private"), path::join(&s.get("TARGET_BUILD_DIR"), &s.get("MODULES_FOLDER_PATH")));
+            let (mut pub_files, mut priv_files) = (vec![], vec![]);
+            for ph in b.ws.phases(t).into_iter().filter(|ph| s_isa(ph) == "PBXHeadersBuildPhase") {
+                for (p, fs, ..) in b.phase_files(t, ph) {
+                    match header_role(fs) {
+                        "Public" => pub_files.push((path::basename(&p).to_string(), p)),
+                        "Private" => priv_files.push((path::basename(&p).to_string(), p)),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(h) = Self::swift_header(b, t) {
+                pub_files.push((h.clone(), path::join(&path::join(&s.get("TARGET_BUILD_DIR"), &s.get("PUBLIC_HEADERS_FOLDER_PATH")), &h)));
+            }
+            let mut mods = vec![];
+            if s.yes("DEFINES_MODULE", false) && !s.get("MODULEMAP_FILE").is_empty() {
+                mods.push(("module.modulemap".to_string(), path::join(&s.get("TARGET_TEMP_DIR"), "module.modulemap")));
+            }
+            dirs.extend([(public, pub_files), (modules, mods), (private, priv_files)]);
+        }
+        let p = Self::overlay_path(b, proj).context("a project with no targets")?;
+        write_if_changed(&p, product_headers(dirs).as_bytes())
+    }
+
+    /// Xcode's header maps: the target's own headers (-I); the project's targets' Public / Private headers (-I: a
+    /// framework's as Framework/Header.h only); every header of the project by name (-iquote,
     /// Xcode's project-headers.hmap). Another target's Project headers (CocoaPods marks every pod header so) are in
     /// no -I map, as Xcode 27's: folly's Stdlib.h would answer <stdlib.h> (header map lookups ignore case), Yoga's
-    /// real yoga/Yoga.h would load its folder's module.modulemap over CocoaPods' Yoga.modulemap
+    /// real yoga/Yoga.h would load its folder's module.modulemap over CocoaPods' Yoga.modulemap.
+    /// A framework's Public / Private headers map to Framework/Header.h (own and project maps). With the VFS overlay
+    /// (use_frameworks!), as Xcode 27.2, a framework of the build is left out of the -I map
+    /// (all-non-framework-target-headers): -F and the overlay take Framework/Header.h to the source, so a header is one file whether reached by name, through the framework or
+    /// from its module map (React-Core's headers are otherwise read twice: "property has a previous declaration")
+    /// A framework whose headers folder is not its Headers / PrivateHeaders (React Native's Headers/React) keeps
+    /// them in the -I map as Framework/Header.h
     fn hmaps(&self, b: &Build, t: usize) -> Result<Vec<String>> {
         let s = &b.ws.targets[t].s;
         if !s.yes("USE_HEADERMAP", true) {
@@ -277,41 +385,54 @@ impl Gen {
         }
         let header = |p: &str| HEADER_EXTS.iter().any(|e| p.ends_with(e));
         let entry = |p: &str| (format!("{}/", path::dirname(p)), path::basename(p).to_string());
+        let in_framework = |module: &str, base: &str| (format!("{module}/"), base.to_string());
+        let module = s.get("PRODUCT_MODULE_NAME");
         let mut own = BTreeMap::new();
         for ph in b.ws.phases(t).into_iter().filter(|ph| matches!(s_isa(ph), "PBXHeadersBuildPhase" | "PBXSourcesBuildPhase")) {
-            for (p, ..) in b.phase_files(t, ph).into_iter().filter(|f| header(&f.0)) {
-                own.insert(path::basename(&p).to_string(), entry(&p));
+            let headers_phase = s_isa(ph) == "PBXHeadersBuildPhase";
+            for (p, fs, ..) in b.phase_files(t, ph).into_iter().filter(|f| header(&f.0)) {
+                let base = path::basename(&p).to_string();
+                if headers_phase && header_role(fs) != "Project" && b.ws.targets[t].kind == Kind::Framework {
+                    own.insert(base.clone(), in_framework(&module, &base));
+                } else {
+                    own.insert(base.clone(), entry(&p));
+                    own.insert(format!("{module}/{base}"), entry(&p));
+                }
             }
         }
         let proj = b.ws.targets[t].proj;
         let (mut all, mut project) = (BTreeMap::new(), BTreeMap::new());
         for o in (0..b.ws.targets.len()).filter(|&o| b.ws.targets[o].proj == proj) {
-            let module = b.ws.targets[o].s.get("PRODUCT_MODULE_NAME");
+            let omod = b.ws.targets[o].s.get("PRODUCT_MODULE_NAME");
             let framework = b.ws.targets[o].kind == Kind::Framework;
             for ph in b.ws.phases(o).into_iter().filter(|ph| s_isa(ph) == "PBXHeadersBuildPhase") {
-                for (p, settings, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
+                for (p, fs, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
                     let base = path::basename(&p).to_string();
-                    project.entry(base.clone()).or_insert_with(|| entry(&p));
-                    let attrs = settings.and_then(|d| d.get("ATTRIBUTES")).and_then(plist::Value::as_array);
-                    if o != t && !attrs.is_some_and(|a| a.iter().any(|x| matches!(x.as_string(), Some("Public" | "Private")))) {
+                    let role = header_role(fs);
+                    project.entry(base.clone()).or_insert_with(|| if framework && role != "Project" { in_framework(&omod, &base) } else { entry(&p) });
+                    if role == "Project" || self.through_vfs(b, o, role) {
                         continue;
                     }
-                    all.entry(format!("{module}/{base}")).or_insert_with(|| entry(&p));
-                    if o == t || !framework {
+                    all.entry(format!("{omod}/{base}")).or_insert_with(|| entry(&p));
+                    if !framework {
                         all.entry(base).or_insert_with(|| entry(&p));
                     }
                 }
             }
         }
-        let module = s.get("PRODUCT_MODULE_NAME");
-        let own_full: BTreeMap<String, (String, String)> = own.iter().flat_map(|(k, v)| [(k.clone(), v.clone()), (format!("{module}/{k}"), v.clone())]).collect();
         let tmp = s.get("TARGET_TEMP_DIR");
-        let name = &b.ws.targets[t].name;
-        let [a, c, p] = ["own-target-headers", "all-target-headers", "project-headers"].map(|m| path::join(&tmp, &format!("{name}-{m}.hmap")));
-        write_if_changed(&a, &hmap(&own_full))?;
+        let name = s.get("PRODUCT_NAME"); // Xcode's <PRODUCT_NAME>-own-target-headers.hmap, ...
+        let all_name = if self.vfs { "all-non-framework-target-headers" } else { "all-target-headers" };
+        let [a, c, p] = ["own-target-headers", all_name, "project-headers"].map(|m| path::join(&tmp, &format!("{name}-{m}.hmap")));
+        write_if_changed(&a, &hmap(&own))?;
         write_if_changed(&c, &hmap(&all))?;
         write_if_changed(&p, &hmap(&project))?;
-        Ok(vec!["-iquote".into(), a, "-I".into(), c, "-iquote".into(), p])
+        let mut flags = vec!["-I".into(), a, "-I".into(), c];
+        if self.vfs {
+            flags.extend(["-ivfsoverlay".into(), Self::overlay_path(b, proj).context("a target with no project")?]);
+        }
+        flags.extend(["-iquote".into(), p]);
+        Ok(flags)
     }
 
     fn target(&mut self, b: &mut Build, t: usize) -> Result<()> {
@@ -386,14 +507,10 @@ impl Gen {
                 "PBXHeadersBuildPhase" if kind == Kind::Framework => {
                     let mut copies = vec![];
                     for (p, fs, ..) in bb.phase_files(t, ph) {
-                        let attrs = fs.and_then(|f| f.get("ATTRIBUTES"));
-                        let has = |a: &str| attrs.is_some_and(|v| v.as_array().map_or(v.as_string().is_some_and(|x| x.contains(a)), |l| l.iter().any(|x| x.as_string() == Some(a))));
-                        let dir = if has("Public") {
-                            "PUBLIC_HEADERS_FOLDER_PATH"
-                        } else if has("Private") {
-                            "PRIVATE_HEADERS_FOLDER_PATH"
-                        } else {
-                            continue;
+                        let dir = match header_role(fs) {
+                            "Public" => "PUBLIC_HEADERS_FOLDER_PATH",
+                            "Private" => "PRIVATE_HEADERS_FOLDER_PATH",
+                            _ => continue,
                         };
                         copies.push((p.clone(), path::join(&path::join(&tbd, &g(dir)), path::basename(&p))));
                     }
@@ -402,9 +519,9 @@ impl Gen {
                     let mmdst = if ts.yes("DEFINES_MODULE", false) { path::join(&path::join(&tbd, &g("MODULES_FOLDER_PATH")), "module.modulemap") } else { String::new() };
                     let srcs: Vec<&String> = copies.iter().map(|c| &c.0).filter(|c| Path::new(c).exists()).collect();
                     let rest = format!(" | {}{}", nescs(&srcs), order_only(&prev));
-                    let modulemap = Some((if mm.is_empty() { mm } else { path::join(&g("SRCROOT"), &mm) }, mmdst));
-                    let swift = phases.iter().filter(|p| s_isa(p) == "PBXSourcesBuildPhase").flat_map(|p| bb.phase_files(t, p)).any(|f| f.0.ends_with(".swift"));
-                    let swift_submodule = (swift && ts.yes("SWIFT_INSTALL_OBJC_HEADER", true)).then(|| (g("PRODUCT_MODULE_NAME"), g("SWIFT_OBJC_INTERFACE_HEADER_NAME")));
+                    // Xcode's module map copy in the target's build dir (the VFS overlay's Modules/module.modulemap), then the product's
+                    let modulemap = Some((if mm.is_empty() { mm } else { path::join(&g("SRCROOT"), &mm) }, path::join(&tmp, "module.modulemap"), mmdst));
+                    let swift_submodule = Self::swift_header(bb, t).map(|h| (g("PRODUCT_MODULE_NAME"), h));
                     let st = self.step(&tname, Step::Copy { copies, stamp: stamp.clone(), modulemap, swift_submodule })?;
                     self.build_step(&nesc(&stamp), &st, &rest, format!("Headers {tname}"));
                     prev = vec![stamp];
@@ -424,18 +541,27 @@ impl Gen {
                             || phases.iter().any(|p| s_isa(p) == "PBXHeadersBuildPhase" && ids(p, "files").next().is_some());
                         let mm = g("MODULEMAP_FILE");
                         let mm = (ts.yes("DEFINES_MODULE", false) && has_c && !mm.is_empty()).then(|| path::join(&g("SRCROOT"), &mm));
-                        // a framework's own module map finds its headers in X.framework/Headers, which the target is
-                        // still making: Swift imports the underlying module from a plain copy whose headers point at
-                        // their sources (what Xcode's unextended-module map and VFS overlay do)
-                        let mm = match mm {
+                        // a framework imports its own module as Xcode does: its module map without the Swift submodule
+                        // (whose header this compile makes) through unextended-module-overlay.yaml; its headers through
+                        // the framework (-F), which all-product-headers.yaml takes to their sources
+                        let underlying: Vec<String> = match mm {
                             Some(m) if kind == Kind::Framework => {
-                                let headers: Vec<String> = phases.iter().filter(|p| s_isa(p) == "PBXHeadersBuildPhase").flat_map(|p| bb.phase_files(t, p)).map(|f| f.0).collect();
-                                let text = std::fs::read_to_string(&m).with_context(|| m.clone())?;
-                                let un = path::join(&g("DERIVED_FILE_DIR"), "unextended-module.modulemap");
-                                write_if_changed(&un, unextended_modulemap(&text, path::dirname(&m), &headers).as_bytes())?;
-                                Some(un)
+                                let mut text = std::fs::read_to_string(&m).with_context(|| m.clone())?;
+                                let swift_h = Self::swift_header(bb, t);
+                                if let Some(h) = &swift_h {
+                                    text += &format!("\nmodule {}.__Swift {{\n  exclude header \"{h}\"\n}}\n", g("PRODUCT_MODULE_NAME"));
+                                }
+                                let un = path::join(&tmp, "unextended-module.modulemap");
+                                write_if_changed(&un, text.as_bytes())?;
+                                let placeholder = path::join(&tmp, "unextended-interface-header.h");
+                                let headers = path::join(&tbd, &g("PUBLIC_HEADERS_FOLDER_PATH"));
+                                let modules = path::join(&tbd, &g("MODULES_FOLDER_PATH"));
+                                let ov = path::join(&tmp, "unextended-module-overlay.yaml");
+                                write_if_changed(&ov, unextended_overlay(&modules, &un, &headers, swift_h.as_deref().map(|h| (h, placeholder.as_str()))).as_bytes())?;
+                                ["-import-underlying-module", "-Xcc", "-ivfsoverlay", "-Xcc", &ov].map(String::from).into()
                             }
-                            m => m,
+                            Some(m) => vec!["-import-underlying-module".into(), "-Xcc".into(), format!("-fmodule-map-file={m}")],
+                            None => vec![],
                         };
                         let sdir = if kind == Kind::Framework { path::join(&tbd, &g("MODULES_FOLDER_PATH")) } else { cbd.clone() };
                         let sm = path::join(&path::join(&sdir, &format!("{module}.swiftmodule")), &format!("{}.swiftmodule", bb.module_triple()));
@@ -443,7 +569,7 @@ impl Gen {
                         let obj = path::join(&objdir, &format!("{module}-swift.o"));
                         let step = Step::Swiftc {
                             swiftc: bb.swiftc.clone(),
-                            flags: bb.swift_flags(ts, &hm, mm.as_deref()),
+                            flags: bb.swift_flags(ts, &hm, &underlying),
                             files: swift.clone(),
                             obj: obj.clone(),
                             module: sm.clone(),
@@ -646,6 +772,16 @@ impl Gen {
 
     /// Writes DIR/xcbuild/build.ninja for these targets (in order); its path
     pub fn write(&mut self, b: &mut Build, order: &[usize]) -> Result<String> {
+        self.built = order.iter().copied().collect();
+        self.vfs = order.iter().any(|&t| b.ws.targets[t].s.yes("HEADERMAP_USES_VFS", false));
+        if self.vfs {
+            let mut projects: Vec<usize> = order.iter().map(|&t| b.ws.targets[t].proj).collect();
+            projects.sort();
+            projects.dedup();
+            for proj in projects {
+                self.write_overlay(b, proj)?;
+            }
+        }
         for &t in order {
             self.target(b, t)?;
         }
@@ -702,14 +838,45 @@ mod tests {
     }
 
     #[test]
-    fn unextended_module_map() {
-        let d = std::env::temp_dir().join(format!("x86sim-unext-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("P-umbrella.h"), "").unwrap();
-        let dir = d.to_string_lossy();
-        let mm = "framework module P {\n  umbrella header \"P-umbrella.h\"\n  header \"Extra.h\"\n  export *\n}\n  explicit framework module P.Private {}\n";
-        let got = unextended_modulemap(mm, &dir, &["/src/Classes/Extra.h".into()]);
-        assert_eq!(got, format!("module P {{\n  umbrella header \"{dir}/P-umbrella.h\"\n  header \"/src/Classes/Extra.h\"\n  export *\n}}\n  explicit module P.Private {{}}\n"));
-        std::fs::remove_dir_all(&d).ok();
+    fn unextended_overlay_text() {
+        // Xcode 27.2's unextended-module-overlay.yaml, byte for byte
+        let got = unextended_overlay("/P/C.framework/Modules", "/T/unextended-module.modulemap", "/P/C.framework/Headers", Some(("C-Swift.h", "/T/unextended-interface-header.h")));
+        let want = r#"{
+  "version": 0,
+  "use-external-names": false,
+  "case-sensitive": false,
+  "roots": [{
+    "type": "directory",
+    "name": "/P/C.framework/Modules",
+    "contents": [{
+      "type": "file",
+      "name": "module.modulemap",
+      "external-contents": "/T/unextended-module.modulemap",
+    }]
+    },
+    {
+    "type": "directory",
+    "name": "/P/C.framework/Headers",
+    "contents": [{
+      "type": "file",
+      "name": "C-Swift.h",
+      "external-contents": "/T/unextended-interface-header.h",
+    }]
+  }]
+}
+"#;
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn product_headers_yaml() {
+        // Xcode 27.2's all-product-headers.yaml: one JSON line, sorted, no empty directories
+        let got = product_headers(vec![
+            ("/P/B.framework/Headers".into(), vec![("b.h".into(), "/s/b.h".into())]),
+            ("/P/A.framework/PrivateHeaders".into(), vec![]),
+            ("/P/A.framework/Headers".into(), vec![("z.h".into(), "/s/z.h".into()), ("A-Swift.h".into(), "/P/A.framework/Headers/A-Swift.h".into())]),
+        ]);
+        let want = r#"{"case-sensitive":"false","roots":[{"contents":[{"external-contents":"/P/A.framework/Headers/A-Swift.h","name":"A-Swift.h","type":"file"},{"external-contents":"/s/z.h","name":"z.h","type":"file"}],"name":"/P/A.framework/Headers","type":"directory"},{"contents":[{"external-contents":"/s/b.h","name":"b.h","type":"file"}],"name":"/P/B.framework/Headers","type":"directory"}],"version":0}"#;
+        assert_eq!(got, want);
     }
 }
