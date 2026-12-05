@@ -1,6 +1,6 @@
 //! Storyboards: a nib per top-level controller (containers hold their children), a nib per controller view, and the
 //! .storyboardc's Info.plist
-use super::{gen_refuse, view, Conn, Val, G, NO, R, YES};
+use super::{gen_refuse, view, Conn, Val, G, NO, R};
 use crate::dev::ib::{keyorder, Ctx, Fail};
 use crate::dev::xmltree::El;
 use std::collections::HashMap;

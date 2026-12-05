@@ -127,8 +127,6 @@ pub struct G<'a> {
     pub empty: Option<usize>,
     pub numbers: HashMap<i64, usize>,
     pub fnumbers: HashMap<u64, usize>,
-    /// the nib's targetRuntime is tvOS
-    pub tv: bool,
     /// constraint items to fill: (constraint, item id or the owner, owner, first item)
     pub pending: Vec<(usize, Option<String>, usize, bool)>,
     /// collection cells with an old-form content view: (cell element, content view), pinned when the cell is done
@@ -181,7 +179,6 @@ impl<'a> G<'a> {
             empty: None,
             numbers: HashMap::new(),
             fnumbers: HashMap::new(),
-            tv: matches!(doc.get("targetRuntime"), Some("AppleTV")),
             pending: vec![],
             pending_ext: vec![],
             legacy: vec![],
