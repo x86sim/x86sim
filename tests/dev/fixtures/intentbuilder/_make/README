@@ -1,0 +1,5 @@
+How the cases next door were made (the Mac is only Apple's reference, as in tests/apps/sdkcov/ref-mac.sh):
+  python3 mkprobe.py P; python3 mkprobe2.py P; python3 mkprobe3.py P; python3 mkprobe4.py P   # the definitions
+  ./mac-gen.sh P/<probe>.intentdefinition OUT <args>   # Xcode's intentbuilderc on $X86SIM_MAC: OUT/out, OUT/dry.txt
+Each case: input.intentdefinition, args (generate's), apple/ (Apple's files), dryrun (its -dryRun output, the
+output dir as @OUT@). intentbuilder.rs's test generates every case and compares byte for byte.

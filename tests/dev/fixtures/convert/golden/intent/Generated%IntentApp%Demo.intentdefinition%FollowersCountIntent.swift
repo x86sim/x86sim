@@ -34,22 +34,22 @@ public protocol FollowersCountIntentHandling: NSObjectProtocol {
      @param  completion The response block contains options for the parameter
      */
     @available(iOS 14.0, macOS 11.0, watchOS 7.0, *)
-    @available(*, renamed: "provideAccountOptionsCollection(for:searchTerm:)")
-    @objc(provideAccountOptionsCollectionForFollowersCount:searchTerm:withCompletion:)
-    func provideAccountOptionsCollection(for intent: FollowersCountIntent, searchTerm: String?, with completion: @escaping (INObjectCollection<NSString>?, Error?) -> Swift.Void)
+    @available(*, renamed: "provideAccountOptions(for:searchTerm:)")
+    @objc(provideAccountOptionsForFollowersCount:searchTerm:withCompletion:)
+    func provideAccountOptions(for intent: FollowersCountIntent, searchTerm: String?, with completion: @escaping (INObjectCollection<NSString>?, Error?) -> Swift.Void)
 
     @available(iOS 14.0, macOS 11.0, watchOS 7.0, *)
-    @objc(provideAccountOptionsCollectionForFollowersCount:searchTerm:withCompletion:)
-    func provideAccountOptionsCollection(for intent: FollowersCountIntent, searchTerm: String?) async throws -> INObjectCollection<NSString>
+    @objc(provideAccountOptionsForFollowersCount:searchTerm:withCompletion:)
+    func provideAccountOptions(for intent: FollowersCountIntent, searchTerm: String?) async throws -> INObjectCollection<NSString>
 
-    @available(iOS 14.0, macOS 11.0, watchOS 7.0, *)
-    @available(*, renamed: "provideAccountsOptionsCollection(for:)")
-    @objc(provideAccountsOptionsCollectionForFollowersCount:withCompletion:)
-    func provideAccountsOptionsCollection(for intent: FollowersCountIntent, with completion: @escaping (INObjectCollection<Account>?, Error?) -> Swift.Void)
+    @available(iOS 13.0, macOS 11.0, watchOS 6.0, *)
+    @available(*, renamed: "provideAccountsOptions(for:)")
+    @objc(provideAccountsOptionsForFollowersCount:withCompletion:)
+    optional func provideAccountsOptions(for intent: FollowersCountIntent, with completion: @escaping ([Account]?, Error?) -> Swift.Void)
 
-    @available(iOS 14.0, macOS 11.0, watchOS 7.0, *)
-    @objc(provideAccountsOptionsCollectionForFollowersCount:withCompletion:)
-    func provideAccountsOptionsCollection(for intent: FollowersCountIntent) async throws -> INObjectCollection<Account>
+    @available(iOS 13.0, macOS 11.0, watchOS 6.0, *)
+    @objc(provideAccountsOptionsForFollowersCount:withCompletion:)
+    optional func provideAccountsOptions(for intent: FollowersCountIntent) async throws -> [Account]
 
     @available(*, renamed: "confirm(intent:)")
     @objc(confirmFollowersCount:completion:)
@@ -96,19 +96,6 @@ public protocol FollowersCountIntentHandling: NSObjectProtocol {
     @available(iOS 14.0, macOS 11.0, watchOS 7.0, *)
     @objc(defaultAccountsForFollowersCount:)
     optional func defaultAccounts(for intent: FollowersCountIntent) -> [Account]?
-
-    /*!
-     @abstract Deprecated dynamic options methods.
-     */
-    @available(iOS, introduced: 13.0, deprecated: 14.0, message: "")
-    @available(watchOS, introduced: 6.0, deprecated: 7.0, message: "")
-    @objc(provideAccountOptionsForFollowersCount:withCompletion:)
-    optional func provideAccountOptions(for intent: FollowersCountIntent, with completion: @escaping ([String]?, Error?) -> Swift.Void)
-
-    @available(iOS, introduced: 13.0, deprecated: 14.0, message: "")
-    @available(watchOS, introduced: 6.0, deprecated: 7.0, message: "")
-    @objc(provideAccountsOptionsForFollowersCount:withCompletion:)
-    optional func provideAccountsOptions(for intent: FollowersCountIntent, with completion: @escaping ([Account]?, Error?) -> Swift.Void)
 
 }
 

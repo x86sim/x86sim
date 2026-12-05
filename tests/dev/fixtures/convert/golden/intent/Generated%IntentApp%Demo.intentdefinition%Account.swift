@@ -12,8 +12,6 @@ import Intents
 @objc(Account)
 public class Account: INObject {
 
-
-
     override public class var supportsSecureCoding: Bool { true }
 
 }

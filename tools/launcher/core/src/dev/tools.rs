@@ -41,7 +41,7 @@ pub struct Tool {
 pub const TOOLS: &[Tool] = &[
     Tool { name: "pod", places: &[Place::Dir(super::setup::pods::bin_dir)], run: super::setup::pods::run },
     Tool { name: "xcbuild", places: &[], run: super::xcbuild::run },
-    Tool { name: "intentbuilderc", places: &[], run: super::intentbuilder::run },
+    Tool { name: "intentbuilderc", places: &[Place::Shims("apple-tool-lines")], run: super::intentbuilder::run },
     Tool { name: "plutil", places: &[Place::Shims("cocoapods")], run: super::shims::plutil },
     Tool { name: "ditto", places: &[Place::Shims("cocoapods")], run: super::shims::ditto },
     Tool { name: "command", places: &[Place::Shims("cocoapods")], run: super::shims::command },
