@@ -401,6 +401,7 @@ fn setup(o: Setup, raw: &[String]) -> anyhow::Result<i32> {
     let mut say = print;
     Ok(match kind {
         "swift" => dev::install_swift(&mut say).map(|_| 0)?,
+        "swift-frontend" => setup::swiftfe::install(&mut say)?,
         "toolchain" | "sdk" | "all" => {
             if kind == "sdk" {
                 anyhow::ensure!(xip.is_some() || mode == Some("no-xcode"), "setup sdk needs --xip /path/to/Xcode.xip (or --mode no-xcode)");

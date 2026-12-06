@@ -5,12 +5,12 @@
 #   execs $PREFIX/bin/darlingserver, darlingserver overlays $PREFIX/libexec/darling) and installed with DESTDIR into
 #   $OUT/destdir. The setup wizard's privileged step copies it to /opt/x86sim/darling-<version> (root-owned, bin/darling
 #   setuid) and points the /opt/x86sim/darling symlink at it.
-#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk launcher lavapipe")
+#   JOBS (default nproc), STEPS (default "darling arm64jit arm64host mtlvk launcher lavapipe swiftfe")
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(mkdir -p "${OUT:-$X/build/release/out}" && cd "${OUT:-$X/build/release/out}" && pwd)
 JOBS=${JOBS:-$(nproc)}
-STEPS=${STEPS:-darling arm64jit arm64host mtlvk launcher lavapipe}
+STEPS=${STEPS:-darling arm64jit arm64host mtlvk launcher lavapipe swiftfe}
 PREFIX=/opt/x86sim/darling
 DB=$OUT/dbuild
 DEST=$OUT/destdir
@@ -70,6 +70,24 @@ lavapipe)
 	# Mesa's CPU Vulkan driver for the GPU setting "cpu" (build/lavapipe.sh; skipped when $OUT/lavapipe is this version)
 	step "lavapipe"
 	LAVAPIPE_DL=$OUT/lavapipe-build "$X/build/lavapipe.sh" "$OUT/lavapipe" > "$OUT/lavapipe.log" 2>&1 || { tail -30 "$OUT/lavapipe.log"; exit 1; }
+	;;
+swiftfe)
+	# x86Sim's swift-frontend for the dev toolchain (build/swift-frontend.sh; skipped when $OUT/swift-frontend is this
+	# version). Its Swift parts build with swift.org's toolchain of that release: downloaded into $OUT/swift-host (the
+	# Ubuntu 24.04 build, as the release container) when the swiftc on PATH is another
+	step "swiftfe"
+	SV=$(cat "$X/tools/dev/swift-version")
+	case "$(swiftc --version 2>&1)" in *"(swift-$SV-RELEASE)"*) ;; *)
+		H=$OUT/swift-host
+		if [ ! -x "$H/usr/bin/swiftc" ]; then
+			rm -rf "$H" && mkdir -p "$H"
+			curl -fsSL --retry 3 "https://download.swift.org/swift-$SV-release/ubuntu2404/swift-$SV-RELEASE/swift-$SV-RELEASE-ubuntu24.04.tar.gz" \
+				| tar -xz --strip-components=1 -C "$H"
+		fi
+		export PATH=$H/usr/bin:$PATH ;;
+	esac
+	JOBS=$JOBS SWIFT_FE_SRC=$OUT/swift-frontend-build "$X/build/swift-frontend.sh" "$OUT/swift-frontend" > "$OUT/swiftfe.log" 2>&1 \
+		|| { tail -40 "$OUT/swiftfe.log"; exit 1; }
 	;;
 *) echo "unknown step $s"; exit 1 ;;
 esac; done

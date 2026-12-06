@@ -56,6 +56,11 @@ strip --strip-debug "$P/linux/mtlvk/target/release/mtlvk" "$P/tools/launcher/tar
 # (build.sh builds it; CI may restore it from its cache, on a runner without Mesa's build tools)
 [ -f "$OUT/lavapipe/libvulkan_lvp.so" ] || LAVAPIPE_DL=$OUT/lavapipe-build "$X/build/lavapipe.sh" "$OUT/lavapipe"
 cp -a "$OUT/lavapipe" "$P/linux/mtlvk/target/lavapipe"
+# x86Sim's swift-frontend for the dev toolchain (dev/setup/swiftfe.rs installs it from here): build.sh's swiftfe step,
+# CI's swiftfe job
+[ -x "$OUT/swift-frontend/swift-frontend" ] || STEPS=swiftfe "$X/build/release/build.sh"
+mkdir -p "$P/tools/dev/target"
+cp -a "$OUT/swift-frontend" "$P/tools/dev/target/swift-frontend"
 echo "$VERSION" > "$S/VERSION"
 
 echo "== Darling (installed by the setup wizard into /opt/x86sim)"
@@ -108,6 +113,7 @@ cp "$X/LICENSE" "$S/licenses/x86sim-LICENSE"
 cp "$X/tools/dev/LICENSE" "$S/licenses/omarchy-apple-dev-LICENSE"
 cp "$S/webinspector/LICENSE" "$S/licenses/webinspector-LICENSE"
 cp "$P/linux/mtlvk/target/lavapipe/LICENSE" "$S/licenses/lavapipe-LICENSE"
+cp "$P/tools/dev/target/swift-frontend/LICENSE" "$S/licenses/swift-LICENSE"
 cp "$X/NOTICE" "$S/NOTICE"
 
 echo "== Apple content check"

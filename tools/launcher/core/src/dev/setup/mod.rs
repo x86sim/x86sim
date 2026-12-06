@@ -17,6 +17,7 @@ pub mod pods;
 pub mod rust;
 pub mod sdk;
 pub mod swiftbuild;
+pub mod swiftfe;
 
 /// What setup steps report through, line by line
 pub type Say<'a> = &'a mut dyn FnMut(&str);
@@ -123,6 +124,7 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
     }
     let (p, ver) = swift().context("swift still not found")?;
     say(&format!("Swift {ver} at {}", p.display()));
+    swiftfe::setup(say);
     Ok(())
 }
 
@@ -216,6 +218,7 @@ fn toolchain(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> 
         }
         let (p, v) = swift().context("no swift on PATH: x86sim dev setup swift")?;
         say(&format!("Swift {v} ({})", p.display()));
+        swiftfe::setup(say);
         sdk::keep_installed_actool()?;
         let (note, plan) = sdk::repair_plan(&sdk::cache_dir(), expected, xip, sdk::source_app().as_deref());
         if let Some(n) = note {
@@ -245,6 +248,7 @@ fn toolchain(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> 
     say(&format!("== 1-2. User-only install: using {}", which("swift").map(|p| p.display().to_string()).unwrap_or_else(|| "no swift on PATH".into())));
     let (_, v) = swift().context("no swift on PATH: x86sim dev setup swift")?;
     say(&format!("Swift version {v}"));
+    swiftfe::setup(say);
     warn_user_tools(say);
 
     say("== 3. xtool (built from source), rcodesign and ipsw");

@@ -600,4 +600,5 @@ the frameworks the passing apps use and those no passing app covers yet.
   report only), `--list`, `--build-timeout S` (default 2400 per app).
 - An entry's `prep` steps run in a clean checkout before the build: `scene-manifest:<Info.plist>` (iOS 27 launches
   no app without a UIScene life cycle) or `run:<command>` (the project's own setup). `apple` marks an app Xcode 27.2
-  fails to build too, `toolchain` one the swift.org toolchain fails (the report shows why).
+  fails to build too, `toolchain` one the swift.org toolchain fails (the report shows why). The corpus builds with
+  x86Sim's swift-frontend when it is set up ([BUILDING-APPS.md](BUILDING-APPS.md#x86sims-swift-compiler)).

@@ -46,6 +46,12 @@ usr/share/x86sim/
                                sha256 pinned, LLVM 20 linked in; MIT + Apache-2.0 with LLVM exceptions, its LICENSE),
                                with libdrm.so.2 and the Vulkan loader beside it. About 76 MiB unpacked, 18 MiB of the
                                AppImage ([METAL.md](METAL.md#gpu-selection))
+  payload/tools/dev/target/swift-frontend/
+                               x86Sim's Swift compiler for the dev toolchain (build/swift-frontend.sh: swift.org's sources at
+                               the Swift release `dev setup` installs, tools/dev/swift-version, + tools/dev/patches/swift-*.patch;
+                               Apache-2.0, its LICENSE). `x86sim dev setup` puts it in a view of the user's toolchain
+                               ([BUILDING-APPS.md](BUILDING-APPS.md#x86sims-swift-compiler)). About 193 MiB unpacked,
+                               about 44 MiB of the AppImage
   webinspector/                WebKit's Web Inspector frontend for `x86sim inspect` (build/webinspector.sh: the
                                WebInspectorUI files of Arch's webkit2gtk-4.1 2.54.3-1 package, sha256 pinned; BSD-2 + MIT,
                                its LICENSE); AppRun copies it to <app>/webinspector. 227 files, 6.3 MiB unpacked,
@@ -176,7 +182,8 @@ it stays in the sidebar afterwards. The same steps from a terminal: `x86sim.AppI
 - `build/release/deps-ubuntu.sh`: packages on Ubuntu 24.04 + clang 23 from apt.llvm.org (+ `/usr/include/asm` link:
   Darling's fseventsd includes `<linux/types.h>` without Debian's multiarch dir).
 - `build/release/build.sh`: Darling (prefix `/opt/x86sim/darling`, `DESTDIR`), arm64jit, arm64host, mtlvk, launcher,
-  lavapipe; reads the checkout only, writes `build/release/out` (gitignored). `CCACHE=1` uses ccache (hits only when the checkout
+  lavapipe, swiftfe (`build/swift-frontend.sh`, with swift.org's Ubuntu 24.04 toolchain of that release downloaded into
+  `$OUT/swift-host` when the `swiftc` on PATH is another); reads the checkout only, writes `build/release/out` (gitignored). `CCACHE=1` uses ccache (hits only when the checkout
   and OUT paths are the same as the cached build's: Darling's compile lines carry both). Reproducible Darling:
   `ZERO_AR_DATE=1` (ld64's N_OSO object timestamps) and `SOURCE_DATE_EPOCH` = Darling's commit time (`__DATE__`), so
   the same Darling source gives the same `DARLING_ID` and an update reinstalls Darling only when it changed.
@@ -187,13 +194,15 @@ it stays in the sidebar afterwards. The same steps from a terminal: `x86sim.AppI
 - `build/release/docker-build.sh`: the same in an `ubuntu:24.04` container with the checkout mounted read-only (local
   check of the CI build).
 - `.github/workflows/build.yml` (reusable): builds only what changed. `build/release/ci.sh keys` gives each component
-  (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe) a cache key from the git objects of its inputs (its dirs, its
+  (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe, swiftfe) a cache key from the git objects of its inputs (its dirs, its
   submodule's commit, the build scripts, files it compiles in); a component whose key is cached is restored
   (`ci.sh stage`; Darling's setuid/sticky modes are reapplied, the cache's tar drops them), the others are built and
   cached (`ci.sh collect`, which also keeps their submodules' licenses for appimage.sh). Free disk, the submodule
   checkout (shallow, SSH URLs rewritten to HTTPS), the toolchain, ccache and cargo caches run only for what is built;
   a run that only packs installs `deps-ubuntu.sh --pack`. A component that starts reading a new file outside its
   inputs must be added in `ci.sh` (else a change there reuses a stale build); `KV` there drops every component cache.
+  swiftfe (LLVM, clang and the Swift compiler: about 3 hours and 15 GB on a runner) has a job of its own that the
+  AppImage job waits for; it rebuilds only when tools/dev/swift-version or a swift-*.patch changes.
   The run summary lists built / cached. `ci.yml`: every push to main / PR, docs-only changes skipped; packs the
   AppImage (zstd 9) on main and manual runs, on a PR only with the `appimage` label (adding it starts a run); a manual
   run (`gh workflow run ci --ref <branch> [-f appimage=false] [-f fresh=true]`) can skip packing or rebuild everything.

@@ -65,8 +65,9 @@ pub use setup::job::{cancel_job, job, start_job, tail_bytes, Job};
 pub use setup::{install_swift, run_installer, setup_lldb, swift_url, verify};
 pub use status::{status, Piece, Status};
 
-/// The Swift x86Sim installs when there is none: 6.4 matches Xcode 27's SDK
-pub const SWIFT_VERSION: &str = "6.4.2";
+/// The Swift x86Sim installs when there is none: 6.4 matches Xcode 27's SDK. build/swift-frontend.sh builds x86Sim's
+/// swift-frontend for the same release (tools/dev/swift-version, no newline)
+pub const SWIFT_VERSION: &str = include_str!("../../../../dev/swift-version");
 
 pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -140,7 +141,13 @@ pub fn env() -> Vec<(String, String)> {
             path.push(d.into());
         }
     }
+    // x86Sim's swift-frontend for the Swift toolchain on this PATH (setup::swiftfe), unless the user names one
+    let fe = std::env::var_os("SWIFT_DRIVER_SWIFT_FRONTEND_EXEC").is_none().then(|| path.iter().map(|d| d.join("swift")).find(|p| p.is_file())).flatten();
+    let fe = fe.and_then(|s| std::fs::canonicalize(s).ok()).and_then(|s| Some(s.parent()?.parent()?.parent()?.to_path_buf())).and_then(|r| setup::swiftfe::exec_for(&r));
     let mut v = vec![("PATH".to_string(), std::env::join_paths(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())];
+    if let Some(fe) = fe {
+        v.push(("SWIFT_DRIVER_SWIFT_FRONTEND_EXEC".into(), fe.to_string_lossy().into_owned()));
+    }
     if std::env::var_os("XDG_CONFIG_HOME").is_none() && swiftpm_dir() == home().join(".config/swiftpm") {
         v.push(("XDG_CONFIG_HOME".into(), home().join(".config").to_string_lossy().into_owned()));
     }

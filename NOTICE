@@ -28,6 +28,9 @@ lavapipe             MIT and others (Mesa); LLVM linked in:      https://archive
 (libvulkan_lvp.so)   Apache-2.0 WITH LLVM-exception             (built by build/lavapipe.sh; licenses/lavapipe-LICENSE)
 libdrm, Vulkan       MIT; Apache-2.0                           beside lavapipe: Ubuntu 24.04's libdrm2 and libvulkan1
 loader
+Swift compiler       Apache-2.0 WITH Runtime-Library-Exception  https://github.com/swiftlang/swift (tag of
+(swift-frontend)     (Swift, LLVM, clang, cmark, swift-syntax)  tools/dev/swift-version; built by build/swift-frontend.sh
+                                                               with tools/dev/patches/swift-*.patch; licenses/swift-LICENSE)
 omarchy-apple-dev    MIT                                       https://github.com/joshuaswarren/omarchy-apple-dev
 (x86sim dev: core dev/,                                        (tools/dev/LICENSE; tools/dev/UPSTREAM.toml: the commit
 tools/dev)                                                     it matches)

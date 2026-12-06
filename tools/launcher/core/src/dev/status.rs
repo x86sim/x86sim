@@ -77,6 +77,11 @@ pub fn status() -> Status {
         None => Piece::new("swift", "Swift", "missing", "no swift on PATH", format!("x86sim dev setup swift (downloads Swift {SWIFT_VERSION} from swift.org into {}, no root)", dev_home().display())),
     });
 
+    // x86Sim's swift-frontend for that toolchain (setup::swiftfe)
+    if sw.is_some() {
+        v.push(setup::swiftfe::piece());
+    }
+
     // xtool (+ rcodesign, ipsw: the installer's step 3)
     let xt = home().join(".local/bin/xtool");
     let pinned = &pins::get("xtool").commit;

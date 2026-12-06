@@ -20,7 +20,26 @@ x86sim dev test --xctest MyPackage    # a Swift package's XCTest / Swift Testing
 x86sim dev device | ship | ship-mac | convert | auth   # real iPhones, App Store / TestFlight, macOS apps, Xcode projects
 ```
 
-`x86sim dev help` lists every command. `--bg` runs a setup step in the background (one at a time; the Develop page
+`x86sim dev help` lists every command.
+
+### x86Sim's Swift compiler
+
+Xcode's Swift compiler and swift.org's of the same release differ in places where Apple's has rules of its own; an app
+that builds in Xcode should build here too, so x86Sim's dev toolchain runs swift.org's compiler with patches for those
+(`tools/dev/patches/swift-*.patch`). Only `swift-frontend` changes: `build/swift-frontend.sh` builds it from swift.org's
+sources at the release `dev setup` installs (`tools/dev/swift-version`) with our patches (`make swift-frontend`, about
+2 hours on 4 cores), and release AppImages carry it. `x86sim dev setup` (also `setup swift`, `repair` and the step
+`swift-frontend`) puts it in `~/.local/share/x86sim-dev/swift-frontend`, a view of the toolchain on PATH (its `usr/lib`,
+`usr/share` and the rest are the toolchain's), when that toolchain is the same release; x86Sim's builds then hand the
+Swift driver that frontend (`SWIFT_DRIVER_SWIFT_FRONTEND_EXEC`; one set by the user wins). `x86sim dev status` shows
+which compiler is in use. The patches:
+
+- `swift-local-type-property-wrapper.patch`: a stored property with a custom attribute that names both a property
+  wrapper and a macro (SwiftUI 27's `@State`) uses the property wrapper when the property's type is declared in a local
+  context (a struct inside a function, a closure or a `#Preview` body), as Xcode 27.2's compiler does; swift.org's
+  does that only for a local variable, so `$x` in such a struct inside `#Preview { }` is not found
+  (WordPress, Productivity Pro).
+ `--bg` runs a setup step in the background (one at a time; the Develop page
 and MCP `dev_status` show its progress, `x86sim dev job --follow` its log).
 
 ## What a project can be

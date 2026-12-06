@@ -6,7 +6,7 @@ cfg = $(shell X86SIM_ROOT='$(ROOT)' sh -c '. cli/lib/config.sh; echo "$$$(1)"')
 PREFIX := $(call cfg,X86SIM_PREFIX)
 DBUILD := $(call cfg,X86SIM_DARLING_BUILD)
 
-.PHONY: all help submodules mtlvk lavapipe darling darling-configure darling-install sdks mac mac-diag clean
+.PHONY: all help submodules mtlvk lavapipe swift-frontend darling darling-configure darling-install sdks mac mac-diag clean
 
 all: mtlvk darling
 
@@ -15,6 +15,8 @@ help:
 	@echo "make mtlvk              linux/mtlvk (Rust, Vulkan): Metal stand-in, Linux side"
 	@echo "make lavapipe           linux/mtlvk/target/lavapipe: Mesa's CPU Vulkan driver for a device's GPU setting \"cpu\""
 	@echo "                        (build/lavapipe.sh; needs an LLVM with static libraries, or use your distribution's lavapipe)"
+	@echo "make swift-frontend     tools/dev/target/swift-frontend: the dev toolchain's Swift compiler with x86Sim's patches"
+	@echo "                        (build/swift-frontend.sh, about 2 hours; then x86sim dev setup swift-frontend)"
 	@echo "make darling            configure (once) and build Darling in $(DBUILD)"
 	@echo "make darling-install    build + install Darling into $(PREFIX) (sudo: bin/darling is setuid root;"
 	@echo "                        SUDO_PASS from the environment or a sudo prompt)"
@@ -34,6 +36,9 @@ mtlvk:
 
 lavapipe:
 	build/lavapipe.sh
+
+swift-frontend:
+	build/swift-frontend.sh
 
 darling-configure:
 	@test -f "$(DBUILD)/build.ninja" || cmake -S external/darling -B "$(DBUILD)" -G Ninja \

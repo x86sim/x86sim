@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// The steps `x86sim dev setup` (and --bg, MCP dev_setup, the hub) runs
-pub const STEPS: &[&str] = &["all", "swift", "toolchain", "sdk", "repair", "verify", "lldb", "cocoapods", "swiftbuild", "carthage", "xcodegen", "tuist", "rust", "dotnet", "flutter", "xcode"];
+pub const STEPS: &[&str] = &["all", "swift", "swift-frontend", "toolchain", "sdk", "repair", "verify", "lldb", "cocoapods", "swiftbuild", "carthage", "xcodegen", "tuist", "rust", "dotnet", "flutter", "xcode"];
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Job {
@@ -37,6 +37,7 @@ fn alive(pid: u32) -> bool {
 fn job_steps(kind: &str) -> &'static [&'static str] {
     match kind {
         "swift" => &["== swift: download", "== swift: unpack", "== swift: check"],
+        "swift-frontend" => &["== swift-frontend"],
         "verify" => &["== verify: new project", "== verify: build"],
         "lldb" => &["== swift lldb: /", "== swift lldb: download", "== swift lldb: unpack", "== swift lldb: toolchain view"],
         "cocoapods" => &["== cocoapods", "== Ruby", "== CocoaPods"],
