@@ -2,10 +2,10 @@
 //! - a macOS executable a phase runs (a build tool it downloaded: Firefox's nimbus-fml): Swift Build runs in a user
 //!   namespace of x86Sim's (xcodebuild/helpers.rs) with a binfmt_misc of its own (`x86sim tool binfmt`), where Linux
 //!   hands x86_64 and universal Mach-O executables to `x86sim tool macho`;
-//! - `swift run` (`x86sim tool swift@macos`, first on the phases' PATH): on a Mac SwiftPM builds the package's tool for macOS
-//!   and runs it; build tools such as SwiftGen use AppKit and CoreText, so they do not build for Linux. Here the Linux
-//!   toolchain builds the tool for macOS (x86_64, with the Darwin SDK's MacOSX SDK) and it runs under Darling. Every
-//!   other `swift` command is the real swift's (the next one on PATH).
+//! - `swift run` (`x86sim tool swift@macos`, first on the phases' PATH): on a Mac SwiftPM builds the package's tool for the
+//!   host and runs it. Here a tool that builds for Linux runs on Linux; build tools such as SwiftGen use AppKit and
+//!   CoreText, so they do not: the Linux toolchain builds those for macOS (x86_64, with the Darwin SDK's MacOSX SDK)
+//!   and they run under Darling. Every other `swift` command is the real swift's (the next one on PATH).
 //! - commands a phase finds in /usr/bin by the Mac's names and meanings (a phase that runs `env -i` sees no PATH of
 //!   x86Sim's): /usr/bin/what, /usr/bin/shasum, and grep reading `\d` / `\D` as BSD grep does (Firefox's
 //!   nimbus-fml.sh: `grep -E -o "\d+\.\d+\.\d+"`), in a tmp overlay on the namespace's /usr/bin (usr_bin); and
@@ -84,6 +84,22 @@ pub fn swift(argv: Vec<OsString>) -> Result<i32> {
         Some(p) => p,
         None => only_executable(&swift, &opts)?,
     };
+    // a tool that builds for this host runs on it (ShapeScript's helpbuilder links RealityFoundation, which Darling
+    // has not); one that does not (SwiftGen: AppKit, CoreText) is built for macOS and runs under Darling. The answer
+    // is kept in the package's .build (a failed Linux build of SwiftGen takes a while)
+    let scratch = opts.iter().position(|o| o == "--scratch-path").and_then(|i| opts.get(i + 1)).map(PathBuf::from).unwrap_or_else(|| {
+        let pkg = opts.iter().position(|o| o == "--package-path").and_then(|i| opts.get(i + 1)).map(PathBuf::from).unwrap_or_else(|| ".".into());
+        pkg.join(".build")
+    });
+    let mark = scratch.join(format!("x86sim-macos-only-{}", product.to_string_lossy()));
+    if !mark.exists() {
+        let host = Command::new(&swift).arg("build").args(&opts).arg("--product").arg(&product).stdout(Stdio::null()).stderr(Stdio::null()).status().context("running swift build")?;
+        if host.success() {
+            return super::shims::exec(&swift, &argv);
+        }
+        std::fs::create_dir_all(&scratch)?;
+        std::fs::write(&mark, "")?;
+    }
     let build = |extra: &[&str]| {
         let mut c = Command::new(&swift);
         c.arg("build").args(&opts).args(&target).arg("--product").arg(&product).args(extra);
