@@ -1346,7 +1346,7 @@
     "run:sed -i 's#Resources/SwiftGen/#Resources/Swiftgen/#' swiftgen.yml swiftgen.yml.file-list.out"
    ],
    "note": "SwiftGen writes Sources/Shared/Resources/SwiftGen/, the folder it tracks is Swiftgen/ (one folder on a Mac's case-insensitive disk only)",
-   "toolchain": "swift.org swiftc: #Preview with a local struct using @State ($brightness in WatchGradientSlider.swift), as wordpress; SwiftLint phase also needs CI=true"
+   "apple": "crashes at launch in Xcode 27.2's simulator too: Shared Environment.swift:31 underlyingCurrent dispatch_once re-entered (EXC_BREAKPOINT in _dispatch_once_wait)"
   },
   {
    "id": "xdrip",
@@ -1409,6 +1409,7 @@
    "scheme": "Provenance",
    "device": "iphone",
    "tier": 3,
+   "apple": "builds with Xcode 27.2 (cores via make prepare-azahar prepare-dolphin, EXCLUDED_ARCHS=x86_64) but its simulator refuses to launch it: Library not loaded: @rpath/MoltenVK.framework/MoltenVK (the MoltenVK package product is not embedded)",
    "submodules": true,
    "frameworks": [
     "AVFoundation",
@@ -1705,7 +1706,7 @@
     "com.apple.share-services",
     "com.apple.usernotifications.service"
    ],
-   "toolchain": "swift.org clang 21: with -DDEBUG=1 a Swift-generated C++ header marks inline thunks __attribute__((used)); clang 21 instantiates them eagerly and swift::Optional<T> recurses (NitroModules-Swift.h); Apple clang-2100 compiles it"
+   "apple": "builds with Xcode 27.2 but crashes at launch in its simulator: no UIScene life cycle (_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption), required on iOS 27; window made in code, no storyboard for a scene-manifest prep"
   }
  ]
 }
