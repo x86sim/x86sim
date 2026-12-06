@@ -337,8 +337,7 @@
     "Vision",
     "VisionKit"
    ],
-   "extensions": [],
-   "toolchain": "RichTextKit's #Preview blocks: swift.org swiftc (6.4.2 and 6.4.3) applies SwiftUI 27's @State macro to members of a local struct and, while it type-checks a #Preview argument, does not see names that macros add there ($x); Xcode 27.2's compiler treats @State in any local type as the State property wrapper (its own rule, in no public swift branch), so $x resolves"
+   "extensions": []
   },
   {
    "id": "metal-spatial-mesh",
@@ -1596,8 +1595,7 @@
     "com.apple.ui-services",
     "com.apple.usernotifications.service",
     "com.apple.widgetkit-extension"
-   ],
-   "toolchain": "Support's #Preview blocks: swift.org swiftc (6.4.2 and 6.4.3) applies SwiftUI 27's @State macro to members of a local struct and, while it type-checks a #Preview argument, does not see names that macros add there ($x); Xcode 27.2's compiler treats @State in any local type as the State property wrapper (its own rule, in no public swift branch), so $x resolves"
+   ]
   },
   {
    "id": "localsend",
