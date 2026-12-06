@@ -10,6 +10,10 @@
 //!   x86Sim's): /usr/bin/what, /usr/bin/shasum, and grep reading `\d` / `\D` as BSD grep does (Firefox's
 //!   nimbus-fml.sh: `grep -E -o "\d+\.\d+\.\d+"`), in a tmp overlay on the namespace's /usr/bin (usr_bin); and
 //!   /usr/libexec/PlistBuddy (Signal's update_plist_info.sh), in one on /usr/libexec (or /usr: Arch has none).
+//! - SourceKit for the macOS programs that load it (SwiftLint, through SourceKitten): Darling's developer dir
+//!   (/Library/Developer/DarlingCLT, which `run` gives them as DEVELOPER_DIR and TOOLCHAIN_DIR: Swift Build's are
+//!   Linux's) has usr/lib/sourcekitdInProc.framework, as Xcode's toolchain does. It forwards to the host Swift
+//!   toolchain's libsourcekitdInProc.so (LINUX_SOURCEKIT_LIB_PATH): Xcode's own is arm64 only.
 //!
 //! A program runs in a Darling prefix of its own (one run at a time, the container stopped afterwards). Its arguments,
 //! environment, working directory and exit status pass through as they are: the prefix links each top-level Linux dir
@@ -397,12 +401,28 @@ pub fn run(exe: &Path, args: &[OsString]) -> Result<i32> {
         std::fs::remove_file(&sock)?;
     }
     let guest = Path::new("/Volumes/SystemRoot").join(exe.strip_prefix("/").unwrap_or(exe));
-    let st = cmd(&["shell".as_ref(), guest.as_os_str()]).args(args).status().context("running Darling");
+    let mut c = cmd(&["shell".as_ref(), guest.as_os_str()]);
+    c.args(args).env("DEVELOPER_DIR", DEVELOPER_DIR).env("TOOLCHAIN_DIR", DEVELOPER_DIR);
+    if std::env::var_os("LINUX_SOURCEKIT_LIB_PATH").is_none() {
+        if let Some(lib) = sourcekit_lib() {
+            c.env("LINUX_SOURCEKIT_LIB_PATH", lib);
+        }
+    }
+    let st = c.status().context("running Darling");
     // the container stays up after its last process (and keeps the build's output open): stop it
     let _ = quiet(cmd(&["shutdown".as_ref()]));
     drop(lock);
     let st = st?;
     Ok(st.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&st).unwrap_or(0)))
+}
+
+/// Darling's developer dir: its command line tools, and the toolchain whose usr/lib has sourcekitdInProc.framework
+const DEVELOPER_DIR: &str = "/Library/Developer/DarlingCLT";
+
+/// The host Swift toolchain's lib dir with libsourcekitdInProc.so (the `swift` on PATH's)
+pub(crate) fn sourcekit_lib() -> Option<PathBuf> {
+    let swift = std::fs::canonicalize(crate::dev::which("swift")?).ok()?;
+    Some(swift.parent()?.parent()?.join("lib")).filter(|l| l.join("libsourcekitdInProc.so").is_file())
 }
 
 /// Where GNU grep is in the namespace's /usr/bin, x86Sim's `grep` taking its place

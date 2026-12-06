@@ -51,8 +51,7 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     // SourceKit for Linux builds of SwiftLint (and other SourceKitten tools) a script phase builds and runs: it is
     // the host Swift toolchain's lib/libsourcekitdInProc.so, which they find only through this variable or /usr/lib
     if std::env::var_os("LINUX_SOURCEKIT_LIB_PATH").is_none() {
-        let lib = crate::dev::which("swift").and_then(|s| std::fs::canonicalize(s).ok()).and_then(|s| s.parent()?.parent().map(|p| p.join("lib")));
-        if let Some(lib) = lib.filter(|l| l.join("libsourcekitdInProc.so").is_file()) {
+        if let Some(lib) = crate::dev::macos::sourcekit_lib() {
             env.push(("LINUX_SOURCEKIT_LIB_PATH".into(), lib.display().to_string()));
         }
     }
