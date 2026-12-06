@@ -1,5 +1,5 @@
 {
- "file": "apple-xros-7e2d9e4cd06e.tar.xz",
+ "file": "apple-xros-5c4807ee8a78.tar.xz",
  "scenarios": [
   "demo-all",
   "demo-build-fail",
@@ -28,8 +28,8 @@
   "probe-ui",
   "probe-unit-tv"
  ],
- "sha256": "7e2d9e4cd06efc6cb5c98808aead65604e302778efec596da4931b45ee24df11",
- "size": 251480956,
+ "sha256": "5c4807ee8a786cf142b73ad04ccdd910a4d16f3ffa0ecf56c310c08b488fa515",
+ "size": 265882588,
  "strip_over": 1048576,
  "stripped": {
   "demo-all": [
@@ -215,26 +215,26 @@
   ],
   "multi-all": [
    {
+    "object": "data.0~FdDWIrnFLB6j6xETP6Fdk7cS2Sb6u7PHe524vtjPQTR66vgLzLBjbIzbgPzssHiV3qzVEuyq2mjZzMHrXwbZnA==",
+    "sha256": "e1a850b3c77e0818b2ddceb1f9026883c7983851a431f4a35da3ac75007c4891",
+    "size": 6867795
+   },
+   {
     "object": "data.0~PKp3G7URDAjyuVv2Gj2XWS34nYxZacE7sF-WL0V3V55wbEWkedw8X8rL3Vd96i5AwM_jP7gYdeUk9u5ubKSuRA==",
     "sha256": "3811f71a509def44f10d4bfa2bb7e5ee61e628880af579ceb20160ec262c2349",
     "size": 26399540
-   },
-   {
-    "object": "data.0~qn6H0mS3mBzcBtDeo1bgKB9xGbiIes2R46RG10hZsfrBBTkbtqO29nvSU7WzrxFhU7FxHrOWY67gWKBs-pO2Cw==",
-    "sha256": "06218b9f697d9a5a5f7fea874e6922c1e2f01f1236007eb67d7a4b6f0339e3c5",
-    "size": 6859229
    }
   ],
   "multi-swt": [
    {
-    "object": "data.0~3vtGRBGPscRenVfWeUXB2iaV2N1yNmk7xw2U0dYRG28bSbKHbwVw05yGMpBqK3I0GA8wU7MYl9S8yjJKkGXKuQ==",
-    "sha256": "d1717c17f6c0cac1926df02c4dfd757f7cbbfc3a09ca36a4be6994fd83ad5f80",
-    "size": 6856910
-   },
-   {
     "object": "data.0~PKp3G7URDAjyuVv2Gj2XWS34nYxZacE7sF-WL0V3V55wbEWkedw8X8rL3Vd96i5AwM_jP7gYdeUk9u5ubKSuRA==",
     "sha256": "3811f71a509def44f10d4bfa2bb7e5ee61e628880af579ceb20160ec262c2349",
     "size": 26399540
+   },
+   {
+    "object": "data.0~h7mOWe26k3bMVD2ZRR7JhkdaATHnfoOhAzMxB3i1pK5lYnc3ceKLhM9V7Sv65jz18cTIOtanB2e5FJDOasjZoQ==",
+    "sha256": "892a6d39794cc1e3d12e91359688017f58a8832e00bc0dc702adbf7a2c08d72b",
+    "size": 6864894
    }
   ],
   "probe-crash": [

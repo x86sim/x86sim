@@ -1,5 +1,5 @@
 {
- "file": "apple-tvos-152d87d42159.tar.xz",
+ "file": "apple-tvos-ac8c6a6188e2.tar.xz",
  "scenarios": [
   "demo-all",
   "demo-build-fail",
@@ -28,8 +28,8 @@
   "probe-ui",
   "probe-unit-tv"
  ],
- "sha256": "152d87d421597e7bad297057fa68aa62ad3b2d98d41c249c795688d3d6a4e8ff",
- "size": 189950676,
+ "sha256": "ac8c6a6188e2afe8f869a7bdc86bbf1442c66f76e282e380de675f9a1e615d18",
+ "size": 201782464,
  "strip_over": 1048576,
  "stripped": {
   "demo-all": [
@@ -210,31 +210,31 @@
   ],
   "multi-all": [
    {
-    "object": "data.0~Lvmrxnbwgqwnylu5IMYL70RmZlrKdcJMcW_ti1WzwJmsBrQeOp0U9MEA-TgJdrZb-5gC3w927yvasPd7ipZATA==",
-    "sha256": "54da9d0d35864155f4eeaef1ad150e36a3e469e875f9b17494f474d7de09ea13",
-    "size": 4388979
+    "object": "data.0~NUQ0Eqa7Ux5rT11IYPf6cJZZK4BKzMAshTF8QZNjvfa7yicTh3M21_sh6gFqiXxQLgAXZB9qmuEk2Nd2Z71QeQ==",
+    "sha256": "5cb0ae50b0a8101fc18e3479eddc0199362bf13263422a06ac80d0e33b975bec",
+    "size": 1519669
+   },
+   {
+    "object": "data.0~XhrwFBCmoCNmg7o-BBsYMQ2yNE4YP7k8UWAwRcRhEcdHOsXbgmBBIOl8E49lVpNGAnxxySQZeuV4a9UaBfB68w==",
+    "sha256": "73c030ceb15a7ec85b6cd2cf0c6cb9e50571b33231a5d091f4bc98f3fbc0f464",
+    "size": 4408806
    },
    {
     "object": "data.0~oL3RS0Lie4sOmft1DU8m-PJroWsokUbuXucRPGuNHw7TJw2IT_I6lcyTVNuwBrqORPMF8HP3VUslHsM0XYB77g==",
     "sha256": "49b4bf74da145cb39246ab12c7fca866662b1a9dfbb8eb3615d9c9078987096b",
     "size": 25214432
-   },
-   {
-    "object": "data.0~oktZVHd77UvCcjJww8njCkBXV5611A6b6mc0MzeZDWim3QkjwverweE8bazVT6eOi3W5FvnKBTQ1vq7tyU0R1g==",
-    "sha256": "946cd3781f9eac97c2aca327084ccd21d9bb87c72a59486d7ac2cfc5f510f648",
-    "size": 1587968
    }
   ],
   "multi-swt": [
    {
-    "object": "data.0~Eq1DkwKoLOPnKa87TVCsikd9_FhFqhAlxfYLO6Wbh2UTTkN_3MUyev9WhTylef4RuX0kn1v7uZ8igZdvGNHEow==",
-    "sha256": "1f44221c4010871d43c5617c100c74e573e2bc014c9f956081940e5c2fb622a5",
-    "size": 1296154
+    "object": "data.0~1aGXqF6ScioR3BgZEBSUThvwauJABXC-jF5v8yjRh0vQPFHKgydroxbcmKEdPSRWDEOYcW4rULLoCAuI-jFvXQ==",
+    "sha256": "a56c33ff37cfbb5172dc718fc7d73c41126758f4e86ec6b271ee0ea0c25f7586",
+    "size": 4418396
    },
    {
-    "object": "data.0~e6n492Tr7Xfhno0bAlIBeu5jRp_nlOVrdSw-V60UjpAUs7asYVpCJuf85EhSzI9ty3b1j2Hxkjc81WxHbdhJaQ==",
-    "sha256": "c9eb9c87001bd213dd505360b29945328bced7855b328a659136bf051bebd4ed",
-    "size": 4409180
+    "object": "data.0~5wplChBge0RAx__Rg9twUWOqFz2N_WD2axV0-lS3BQ0axdZ-LG7OJACe7KrDsaKR_tPLx4Gr9Z7qqf3tgpQwRg==",
+    "sha256": "39ddef701998bf9a7cdb8aad42ed104154566131d2db4c9fbf404b19c3d6b27f",
+    "size": 1232554
    },
    {
     "object": "data.0~oL3RS0Lie4sOmft1DU8m-PJroWsokUbuXucRPGuNHw7TJw2IT_I6lcyTVNuwBrqORPMF8HP3VUslHsM0XYB77g==",

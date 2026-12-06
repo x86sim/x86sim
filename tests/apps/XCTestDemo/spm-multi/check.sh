@@ -7,7 +7,8 @@
 # DeltaTests has known issues: withKnownIssue and XCTExpectFailure are Apple's "Expected Failure" (expected_failure),
 # testExpectFailureThrown's matched by a thrown error (no location: XCTest's stack at the throw gives it), a known
 # issue that did not occur fails (knownIssueNotRecorded(), testExpectFailureNone, Known/partly() also fails outside
-# its withKnownIssue). GammaTests' Values fail on purpose on an array, a dictionary, an optional and a struct (their
+# its withKnownIssue), a parameterized test is passed when some cases pass and the others record known issues
+# (knownIssueSomeCases(n:)) and an expected failure when every case does (knownIssueEveryCase(n:)). GammaTests' Values fail on purpose on an array, a dictionary, an optional and a struct (their
 # values' children in the .xcresult: tests/xcresult/check.py).
 #   tests/apps/XCTestDemo/spm-multi/check.sh <phone>
 set -uo pipefail
@@ -45,8 +46,10 @@ DeltaTests DeltaXCTests/testExpectFailureThrown expected_failure
 DeltaTests Known/partly() failed
 DeltaTests Known/thrown() expected_failure
 DeltaTests knownIssue() expected_failure
+DeltaTests knownIssueEveryCase(n:) expected_failure
 DeltaTests knownIssueIntermittent() passed
 DeltaTests knownIssueNotRecorded() failed
+DeltaTests knownIssueSomeCases(n:) passed
 GammaTests First/check() passed
 GammaTests First/same() passed
 GammaTests Second/Inner/off() skipped
@@ -90,8 +93,10 @@ DeltaTests DeltaXCTests/testExpectFailureThrown expected_failure
 DeltaTests Known/partly() failed
 DeltaTests Known/thrown() expected_failure
 DeltaTests knownIssue() expected_failure
+DeltaTests knownIssueEveryCase(n:) expected_failure
 DeltaTests knownIssueIntermittent() passed
 DeltaTests knownIssueNotRecorded() failed
+DeltaTests knownIssueSomeCases(n:) passed
 GammaTests First/check() passed
 GammaTests First/same() passed
 GammaTests Second/Inner/off() skipped
@@ -124,8 +129,10 @@ DeltaTests DeltaXCTests/testExpectFailureThrown expected_failure
 DeltaTests Known/partly() failed
 DeltaTests Known/thrown() expected_failure
 DeltaTests knownIssue() expected_failure
+DeltaTests knownIssueEveryCase(n:) expected_failure
 DeltaTests knownIssueIntermittent() passed
 DeltaTests knownIssueNotRecorded() failed
+DeltaTests knownIssueSomeCases(n:) passed
 GammaTests First/check() passed
 GammaTests First/same() passed
 GammaTests Second/Inner/off() skipped
@@ -167,8 +174,10 @@ DeltaTests DeltaXCTests/testExpectFailureThrown expected_failure
 DeltaTests Known/partly() failed
 DeltaTests Known/thrown() expected_failure
 DeltaTests knownIssue() expected_failure
+DeltaTests knownIssueEveryCase(n:) expected_failure
 DeltaTests knownIssueIntermittent() passed
 DeltaTests knownIssueNotRecorded() failed
+DeltaTests knownIssueSomeCases(n:) passed
 GammaTests First/check() passed
 GammaTests First/same() passed
 GammaTests Second/Inner/off() skipped
@@ -222,8 +231,10 @@ DeltaTests DeltaXCTests/testExpectFailureThrown expected_failure
 DeltaTests Known/partly() failed
 DeltaTests Known/thrown() expected_failure
 DeltaTests knownIssue() expected_failure
+DeltaTests knownIssueEveryCase(n:) expected_failure
 DeltaTests knownIssueIntermittent() passed
 DeltaTests knownIssueNotRecorded() failed
+DeltaTests knownIssueSomeCases(n:) passed
 EOF
 )
 n=0 bad=0

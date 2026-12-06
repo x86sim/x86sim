@@ -649,6 +649,11 @@ pub fn swift_testing_results(lines: &[&str]) -> Option<Vec<Test>> {
             "testEnded" => {
                 if st.t.result != "skipped" {
                     st.t.result = verdict(&st.t.failures, &st.t.expected_failures);
+                    // a parameterized test's result is its cases' (Xcode): one passed case among known-issue ones
+                    // makes it passed, not an expected failure
+                    if st.t.result == "expected_failure" && st.cases.values().any(|c| c.0.result == "passed") {
+                        st.t.result = "passed".into();
+                    }
                 }
                 if let Some(s) = st.start {
                     st.t.duration = Some(super::round(now - s, 6));
@@ -1143,6 +1148,36 @@ mod tests {
             .collect();
         serde_json::json!({"sourceContext": {"sourceLocation": {"filePath": "/p/G.swift", "line": 18, "column": 26}}, "comments": comments, "isKnown": false, "severity": {"error": {}},
             "kind": {"expectationFailed": {"expectation": {"evaluatedExpression": {"kind": {"generic": {"_0": src}}, "runtimeValue": {"description": "false"}, "_subexpressions": s}}}}})
+    }
+
+    /// #208: a parameterized test whose cases pass or record known issues is passed (Xcode), one whose every case
+    /// records a known issue an expected failure
+    #[test]
+    fn swift_testing_param_known_issues() {
+        let arg = |hex: &str| serde_json::json!({"id": {"argIDs": [{"bytes": (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<_>>()}]}, "arguments": []});
+        let (a1, a2) = ("6b86b273ff34fce1", "d4735e3a265e16ee");
+        let mut ls = vec![];
+        for (name, known) in [("mixed(_:)", vec![false, true]), ("allKnown(_:)", vec![true, true])] {
+            let mut f = fn_(&[name], 7);
+            f["testCases"] = serde_json::json!([arg(a1), arg(a2)]);
+            ls.push(ev("testStarted", &[name], serde_json::json!({}), 1.0, f.clone(), None));
+            for (h, k) in [a1, a2].into_iter().zip(known) {
+                let c = Some(arg(h)["id"].clone());
+                ls.push(ev("testCaseStarted", &[name], serde_json::json!({}), 1.0, f.clone(), c.clone()));
+                if k {
+                    let mut x = expectation("x != 2", &[], &[]);
+                    x["isKnown"] = true.into();
+                    ls.push(ev("issueRecorded", &[name], serde_json::json!({"_0": x}), 1.1, f.clone(), c.clone()));
+                }
+                ls.push(ev("testCaseEnded", &[name], serde_json::json!({}), 1.2, f.clone(), c));
+            }
+            ls.push(ev("testEnded", &[name], serde_json::json!({}), 1.5, f, None));
+        }
+        let refs: Vec<&str> = ls.iter().map(String::as_str).collect();
+        let got = swift_testing_results(&refs).unwrap();
+        let r = |t: &Test| (t.result.clone(), t.arguments.iter().map(|a| a.result.clone()).collect::<Vec<_>>());
+        assert_eq!(r(&got[0]), ("passed".into(), vec!["passed".into(), "expected_failure".into()]));
+        assert_eq!(r(&got[1]), ("expected_failure".into(), vec!["expected_failure".into(), "expected_failure".into()]));
     }
 
     /// rows 11-12: libsimswt's events as results, Apple's issue texts

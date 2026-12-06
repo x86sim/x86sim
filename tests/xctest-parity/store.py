@@ -59,14 +59,21 @@ def sha256(path):
 
 def build(raw_base, plat, sids, store_dir, golden_dir, ctx=None):
     """raw_base/run/<plat>/<sid>/{R.xcresult, argv.json} -> the tarball (with _ctx.json: the Mac run's roots, which
-    the masks need); golden/<plat>/store.json"""
+    the masks need); golden/<plat>/store.json. A scenario with no bundle there is kept from the previous store (a
+    refresh of some scenarios keeps the others' bundles, with what was stripped of them)."""
+    prev, prev_info = ensure(golden_dir, store_dir)
     stage = os.path.join(store_dir, "stage-" + plat)
     shutil.rmtree(stage, ignore_errors=True)
-    stripped = {}
+    stripped, kept = {}, []
     for sid in sids:
         src = os.path.join(raw_base, "run", plat, sid)
         b = os.path.join(src, "R.xcresult")
         if not os.path.isdir(b):
+            if prev and os.path.isdir(os.path.join(prev, sid, "R.xcresult")):
+                shutil.copytree(os.path.join(prev, sid), os.path.join(stage, sid))
+                if sid in prev_info.get("stripped", {}):
+                    stripped[sid] = prev_info["stripped"][sid]
+                kept.append(sid)
             continue
         dst = os.path.join(stage, sid)
         shutil.copytree(b, os.path.join(dst, "R.xcresult"), ignore=shutil.ignore_patterns("database.sqlite3*"))
@@ -92,7 +99,7 @@ def build(raw_base, plat, sids, store_dir, golden_dir, ctx=None):
     os.replace(tmp, os.path.join(store_dir, name))
     shutil.rmtree(stage, ignore_errors=True)
     info = {"file": name, "sha256": digest, "size": os.path.getsize(os.path.join(store_dir, name)),
-            "scenarios": sorted(s for s in sids if os.path.isdir(os.path.join(raw_base, "run", plat, s, "R.xcresult"))),
+            "scenarios": sorted(kept + [s for s in sids if os.path.isdir(os.path.join(raw_base, "run", plat, s, "R.xcresult"))]),
             "stripped": stripped, "strip_over": STRIP_OVER}
     os.makedirs(golden_dir, exist_ok=True)
     with open(os.path.join(golden_dir, "store.json"), "w") as f:

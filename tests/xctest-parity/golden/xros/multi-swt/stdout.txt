@@ -112,12 +112,12 @@ Test Suite 'All tests' started at <DATE>.
 Test Suite 'DeltaTests.xctest' started at <DATE>.
 Test Suite 'DeltaXCTests' started at <DATE>.
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailure]' started.
-XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:45: XCTAssertEqual failed: ("2") is not equal to ("3")
-DeltaTests.swift:45: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailure]: XCTAssertEqual failed: ("2") is not equal to ("3")Reason: (known bug)
+XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:57: XCTAssertEqual failed: ("2") is not equal to ("3")
+DeltaTests.swift:57: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailure]: XCTAssertEqual failed: ("2") is not equal to ("3")Reason: (known bug)
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailure]' passed (<T> seconds).
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureBlock]' started.
-XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:50: failed - inside the block
-DeltaTests.swift:50: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureBlock]: failed - inside the blockReason: (block form)
+XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:62: failed - inside the block
+DeltaTests.swift:62: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureBlock]: failed - inside the blockReason: (block form)
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureBlock]' passed (<T> seconds).
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureNone]' started.
 XCTExpectFailure: ignoring unmatched expected failure issue
@@ -126,11 +126,11 @@ XCTExpectFailure: ignoring unmatched expected failure issue
 XCTExpectFailure: ignoring unmatched expected failure issue
 XCTExpectFailure: ignoring unmatched expected failure issue
 XCTExpectFailure: ignoring unmatched expected failure issue
-<SRC>/Tests/DeltaTests/DeltaTests.swift:55: error: -[DeltaTests.DeltaXCTests testExpectFailureNone] : Expected failure 'nothing fails' but none recorded
+<SRC>/Tests/DeltaTests/DeltaTests.swift:67: error: -[DeltaTests.DeltaXCTests testExpectFailureNone] : Expected failure 'nothing fails' but none recorded
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureNone]' failed (<T> seconds).
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureThrown]' started.
-XCTExpectFailure: matcher accepted Thrown Error at DeltaTests.swift:66: failed: caught error: "Oops()"
-DeltaTests.swift:66: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureThrown]: failed: caught error: "Oops()"Reason: (thrown on purpose)
+XCTExpectFailure: matcher accepted Thrown Error at DeltaTests.swift:78: failed: caught error: "Oops()"
+DeltaTests.swift:78: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureThrown]: failed: caught error: "Oops()"Reason: (thrown on purpose)
 Test Case '-[DeltaTests.DeltaXCTests testExpectFailureThrown]' passed (<T> seconds).
 Test Suite 'DeltaXCTests' failed at <DATE>.
 	 Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
@@ -141,21 +141,39 @@ Test Suite 'All tests' failed at <DATE>.
 ↳   Core.twice(1) → 2
 ↳   Core.twice(2) → 4
 ↳   Core.twice(3) → 6
+↳   Core.twice(n) → 2
+↳   Core.twice(n) → 4
+↳   Core.twice(n) → 4
 ↳ Core.twice(1) == 3 → false
 ↳ Core.twice(2) == 5 → false
 ↳ Core.twice(3) == 7 → false
+↳ Core.twice(n) == 0 → false
+↳ Core.twice(n) == 0 → false
+↳ Core.twice(n) == 5 → false
 ↳ Target Platform: arm64-apple-xros1.0-simulator
 ↳ Testing Library Version: 2403
 ↳ twice is off by one
 ━ Test knownIssue() passed after <T> seconds with 1 known issue.
 ━ Test knownIssue() recorded a known issue at DeltaTests.swift:9:9: Expectation failed: Core.twice(1) == 3
+━ Test knownIssueEveryCase(n:) recorded a known issue with 1 argument n → 1 at DeltaTests.swift:51:22: Expectation failed: Core.twice(n) == 0
+━ Test knownIssueEveryCase(n:) recorded a known issue with 1 argument n → 2 at DeltaTests.swift:51:22: Expectation failed: Core.twice(n) == 0
+━ Test knownIssueEveryCase(n:) with 2 test cases passed after <T> seconds with 2 known issues.
+━ Test knownIssueSomeCases(n:) recorded a known issue with 1 argument n → 2 at DeltaTests.swift:46:26: Expectation failed: Core.twice(n) == 5
+━ Test knownIssueSomeCases(n:) with 3 test cases passed after <T> seconds with 1 known issue.
 ━ Test partly() recorded a known issue at DeltaTests.swift:36:13: Expectation failed: Core.twice(2) == 5
 ━ Test thrown() passed after <T> seconds with 1 known issue.
 ━ Test thrown() recorded a known issue at DeltaTests.swift:29:24: Caught error: Oops()
 ◇ Suite Known started.
+◇ Test case passing 1 argument n → 1 to knownIssueEveryCase(n:) started.
+◇ Test case passing 1 argument n → 1 to knownIssueSomeCases(n:) started.
+◇ Test case passing 1 argument n → 2 to knownIssueEveryCase(n:) started.
+◇ Test case passing 1 argument n → 2 to knownIssueSomeCases(n:) started.
+◇ Test case passing 1 argument n → 3 to knownIssueSomeCases(n:) started.
 ◇ Test knownIssue() started.
+◇ Test knownIssueEveryCase(n:) started.
 ◇ Test knownIssueIntermittent() started.
 ◇ Test knownIssueNotRecorded() started.
+◇ Test knownIssueSomeCases(n:) started.
 ◇ Test partly() started.
 ◇ Test run started.
 ◇ Test thrown() started.
@@ -165,7 +183,7 @@ Test Suite 'All tests' failed at <DATE>.
 ✘ Test knownIssueNotRecorded() recorded an issue at DeltaTests.swift:14:20: Known issue was not recorded
 ✘ Test partly() failed after <T> seconds with 2 issues (including 1 known issue).
 ✘ Test partly() recorded an issue at DeltaTests.swift:38:9: Expectation failed: Core.twice(3) == 7
-✘ Test run with 5 tests in 1 suite failed after <T> seconds with 5 issues (including 3 known issues).
+✘ Test run with 7 tests in 1 suite failed after <T> seconds with 8 issues (including 6 known issues).
 
 Test session results, code coverage, and logs:
 	<W>/R.xcresult

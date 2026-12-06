@@ -40,7 +40,9 @@ x86sim test qa --xctestrun F.xctestrun --result-bundle R.xcresult   # also an Xc
   reported as Xcode 27.2 does: a test whose only issues were expected (`XCTExpectFailure`, Swift Testing's
   `withKnownIssue`) is `expected_failure` ("Expected Failure" in an `.xcresult`, not a failure; junit.xml says so in
   its output), its issues in `expected_failures` (file, line, message, `reason`: the failure reason or the known
-  issue's comment, from `libsimswt`), counted in `counts.expected_failures`; a known issue that did not occur
+  issue's comment, from `libsimswt`), counted in `counts.expected_failures`; a parameterized test is `passed` when some of its
+  arguments pass and the others record known issues (each argument has its own result), `expected_failure` only when
+  every argument does; a known issue that did not occur
   fails (`Known issue was not recorded`, `Expected failure '...' but none recorded`). Swift Testing's tests
   are named as Xcode names them, by suite path (`Second/Inner/same()`; the same function in two suites is two
   tests), from Swift Testing's own events: `libsimswt` (`host/simswt`, built here on first use against the

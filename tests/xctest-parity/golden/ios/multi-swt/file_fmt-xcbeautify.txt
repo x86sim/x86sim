@@ -100,7 +100,6 @@ Test run started.
 Suite First passed after <T> seconds
 Suite Inner passed after <T> seconds
     ✔ check() (<T> seconds)
-    ✔ gammaOnly() (<T> seconds)
     ✔ same() (<T> seconds)
     ✔ same() (<T> seconds)
     ✔ same() (<T> seconds)
@@ -117,8 +116,8 @@ Suite Values failed after <T> seconds with 4 issue(s)
     [!]  Test positive(x:) recorded an issue with 1 argument(s)
     ✖ positive(x:) with 2 test cases (<T> seconds) 1 issue(s)
     ✖ structure() (<T> seconds) 1 issue(s)
+    [!]  Test structure() recorded an issue at GammaTests.swift:35:30: Expectation failed: Point(x: 1, y: Core.twice(1)) == Point(x: 1, y: 3)
     ⊘ off() skipped (inner off)
-    ⊘ off() skipped (off on purpose)
 Test Suite 'All tests' started at <DATE>.
 Test Suite 'DeltaTests.xctest' started at <DATE>.
 Test Suite 'DeltaXCTests' started at <DATE>.

@@ -88,7 +88,7 @@ The `id` column is the scenarios' `covers` tag (`parity.py --list`).
 | swt-expect-values | #expect values in the bundle | multi-swt | |
 | swt-require | #require (optional, Bool) | probe-unit | |
 | swt-confirmation | confirmation (count, under, over) | probe-unit | |
-| swt-known-issue | withKnownIssue (plain, thrown, intermittent, not recorded, matching) | probe-unit, multi-swt | |
+| swt-known-issue | withKnownIssue (plain, thrown, intermittent, not recorded, matching, in some or every argument of a parameterized test) | probe-unit, multi-swt | |
 | swt-issue-record | Issue.record (message, error) | probe-unit | |
 | swt-attachment | Attachment.record | probe-unit | |
 | swt-scoping | custom TestTrait / SuiteTrait with TestScoping | probe-unit Scoped | |

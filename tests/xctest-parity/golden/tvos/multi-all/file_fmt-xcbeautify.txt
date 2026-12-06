@@ -21,8 +21,7 @@ Suite Inner passed after <T> seconds
 Suite Second failed after <T> seconds with 1 issue(s)
 Suite Values failed after <T> seconds with 4 issue(s)
     ✖ array() (<T> seconds) 1 issue(s)
-    ✖ check() (<T> seconds) 1 issue(s)
-    [!]  Test check() recorded an issue at GammaTests.swift:18:26: Expectation failed: Core.twice(1) == 3
+    [!]  Test array() recorded an issue at GammaTests.swift:32:26: Expectation failed: [1, 2, 3] == [Core.twice(1), 2, 4]
     ✖ dictionary() (<T> seconds) 1 issue(s)
     [!]  Test dictionary() recorded an issue at GammaTests.swift:33:31: Expectation failed: ["b": Core.twice(1)] == ["b": 3]
     ✖ optional() (<T> seconds) 1 issue(s)
@@ -93,8 +92,8 @@ Suite Common started
 Test run started.
 Suite AlphaSuite passed after <T> seconds
 Suite Common passed after <T> seconds
+    ✔ alphaOnly() (<T> seconds)
     ✔ inSuite() (<T> seconds)
-    ✔ labelled(x:) with 2 test cases (<T> seconds)
     ✔ other() (<T> seconds)
     ✔ shared() (<T> seconds)
     ✔ t() (<T> seconds)

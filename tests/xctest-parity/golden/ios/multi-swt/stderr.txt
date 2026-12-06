@@ -5,8 +5,8 @@
 Failing tests:
 	Second.check()
 	Values.dictionary()
-	Values.array()
 	Values.optional()
+	Values.array()
 	Values.structure()
 	positive(x:)
 	DeltaXCTests.testExpectFailureNone()

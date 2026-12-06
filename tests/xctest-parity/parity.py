@@ -683,10 +683,14 @@ def build_store(plat, scens, home, b1, local1):
     sids = [s["id"] for s in scens if s["bundle"] and s["action"]]
     fetched = sids
     # (the store holds every scenario whose bundle a refresh fetched, not only this refresh's)
+    # (and the previous store's: store.build keeps those this refresh has no bundle of)
     have = os.path.join(local1, "run", plat)
-    sids = sorted(set(sids) | {d for d in (os.listdir(have) if os.path.isdir(have) else [])
-                               if os.path.isdir(os.path.join(have, d, "R.xcresult"))
-                               and os.path.isdir(os.path.join(GOLDEN, plat, d))})
+    try:
+        before = json.load(open(os.path.join(GOLDEN, plat, "store.json")))["scenarios"]
+    except (OSError, ValueError, KeyError):
+        before = []
+    sids = sorted(set(sids) | {d for d in set(before) | set(os.listdir(have) if os.path.isdir(have) else [])
+                               if os.path.isdir(os.path.join(GOLDEN, plat, d))})
     for sid in fetched:
         dst = os.path.join(local1, "run", plat, sid)
         os.makedirs(dst, exist_ok=True)

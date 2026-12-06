@@ -39,6 +39,18 @@ struct Oops: Error {}
     }
 }
 
+// a parameterized test's result is its cases': passed when some pass and the others record known issues, an
+// expected failure when every case does (#208)
+@Test(arguments: [1, 2, 3]) func knownIssueSomeCases(n: Int) {
+    if n == 2 {
+        withKnownIssue { #expect(Core.twice(n) == 5) }
+    }
+}
+
+@Test(arguments: [1, 2]) func knownIssueEveryCase(n: Int) {
+    withKnownIssue { #expect(Core.twice(n) == 0) }
+}
+
 final class DeltaXCTests: XCTestCase {
     func testExpectFailure() {
         XCTExpectFailure("known bug")
