@@ -198,6 +198,11 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     }
     let san = sanitizer_settings(a, &out)?;
     out.extend(san);
+    // the compiler by its path: Swift Build looks `swiftc` up in the same dirs its script phases get first on PATH,
+    // where the namespace's `swiftc` (macos.rs swiftc@macos) is; the toolchain's own, as Swift Build finds it otherwise
+    if !out.iter().any(|o| key(o) == "SWIFT_EXEC") {
+        out.push(format!("SWIFT_EXEC={}", crate::dev::shims::toolchain().join("swiftc").display()));
+    }
     // x86Sim phones are arm64: a generic simulator build would also make an x86_64 slice nobody runs
     if a.sdk().ends_with("simulator") && !out.iter().any(|s| s.starts_with("ARCHS=") || s.starts_with("ARCHS[")) {
         out.push("ARCHS=arm64".into());
