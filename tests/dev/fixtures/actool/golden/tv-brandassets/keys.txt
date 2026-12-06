@@ -1,0 +1,20 @@
+App Icon - App Store/Back/Content|181|6|1
+App Icon - App Store/Front/Content|181|6|1
+App Icon/Back/Content|181|3|1
+App Icon/Back/Content|181|3|2
+App Icon/Middle/Content|181|3|1
+App Icon/Middle/Content|181|3|2
+App Icon|181|0|1
+App Icon|181|6|1
+App Icon|208|3|1
+App Icon|208|3|2
+App Icon|208|6|1
+App Icon|209|3|1
+App Icon|209|3|2
+App Icon|209|6|1
+AppIcon-Alt/Back/Content|181|3|1
+AppIcon-Alt/Front/Content|181|3|1
+AppIcon-Alt|181|0|1
+AppIcon-Alt|208|3|1
+AppIcon-Alt|209|3|1
+Top Shelf Image|181|3|1

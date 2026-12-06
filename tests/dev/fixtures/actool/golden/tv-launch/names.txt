@@ -1,1 +1,4 @@
+AppIcon-Alt
+AppIcon-Alt/Back/Content
+AppIcon-Alt/Front/Content
 Launch Image

@@ -21,7 +21,9 @@ let package = Package(
         // actool 27.2 parity on the x86Sim corpus (x86sim branch): paged FACETKEYS, unique identifiers, layout
         // direction, template intent on PNG / SVG, light and high-contrast appearances, Icon Composer gray / gradient
         // axis / named groups, platform screen scales, Sketch-style symbol templates.
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "1c042d7f347a0eb5b92d97f49ebde616817db0ee"),
+        // tvOS image stacks with JPEG/HEIC layers get their flattened image (PineBoard aborts without one), standalone
+        // .imagestacks compile under their own names.
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "b7394a122e54fdfcb8d7370d413e12ba91d64082"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [
