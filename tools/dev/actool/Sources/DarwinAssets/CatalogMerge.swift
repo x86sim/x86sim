@@ -104,11 +104,15 @@ public enum CatalogMerge {
                     // tvOS app icon image stacks + Top Shelf images: the set
                     // named by --app-icon compiles (AssetKit's
                     // BrandAssetsCompiler); others drop, like deselected
-                    // appiconsets.
+                    // appiconsets. Without --app-icon none does (actool 27.2).
                     let name = child.deletingPathExtension().lastPathComponent
-                    if name == appIcon || appIcon == nil {
+                    if name == appIcon {
                         _ = try place(child, at: target)
                     }
+                case "imagestack" where platform == "appletvos" || platform == "appletvsimulator":
+                    // A tvOS image stack outside a .brandassets (Swiftfin's alternate icons): actool 27.2 compiles
+                    // every one under its own name (AssetKit's BrandAssetsCompiler.compileStandalone)
+                    _ = try place(child, at: target)
                 case "launchimage":
                     // The --launch-image set compiles as an image (actool 27.2, Moonlight's tvOS "Launch Image": one
                     // tv 2x rendition, UILaunchImages in the partial plist); other sets compile to nothing

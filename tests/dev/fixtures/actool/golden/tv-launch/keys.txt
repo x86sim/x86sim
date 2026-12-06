@@ -1,0 +1,6 @@
+AppIcon-Alt/Back/Content|181|3|1
+AppIcon-Alt/Front/Content|181|3|1
+AppIcon-Alt|181|0|1
+AppIcon-Alt|208|3|1
+AppIcon-Alt|209|3|1
+Launch Image|181|3|2

@@ -93,6 +93,38 @@ def probes(root):
     write(f"{t}/Launch Image.launchimage/Contents.json",
           '{"images":[{"orientation":"landscape","idiom":"tv","filename":"launch.png","extent":"full-screen","minimum-system-version":"11.0","scale":"2x"},'
           '{"orientation":"landscape","idiom":"tv","extent":"full-screen","minimum-system-version":"9.0","scale":"1x"}],%s}' % INFO)
+    # tvOS brand assets (Moonlight TV's shape): a JPEG back layer, a PNG middle layer, an empty front layer, the App
+    # Store stack, Top Shelf images; a standalone .imagestack beside it (Swiftfin's alternate icons)
+    b = f"{t}/App Icon & Top Shelf Image.brandassets"
+    asset = lambda size, name, role: '{"size":"%s","idiom":"tv","filename":"%s","role":"%s"}' % (size, name, role)
+    write(f"{b}/Contents.json", '{"assets":[%s],%s}' % (",".join([
+        asset("1280x768", "App Icon - App Store.imagestack", "primary-app-icon"),
+        asset("400x240", "App Icon.imagestack", "primary-app-icon"),
+        asset("1920x720", "Top Shelf Image.imageset", "top-shelf-image")]), INFO))
+    jpg = lambda name: open(os.path.join(ROOT, "tests/dev/fixtures/actool/tv", name), "rb").read()
+
+    def stack(path, layers):
+        """layers front to back: (name, [(file, data, scale)])"""
+        write(f"{path}/Contents.json", '{"layers":[%s],%s}' % (",".join('{"filename":"%s.imagestacklayer"}' % n for n, _ in layers), INFO))
+        for name, files in layers:
+            images = []
+            for file, data, scale in files:
+                write(f"{path}/{name}.imagestacklayer/Content.imageset/{file}", data)
+                images.append('{"idiom":"tv","filename":"%s"%s}' % (file, ',"scale":"%s"' % scale if scale else ""))
+            write(f"{path}/{name}.imagestacklayer/Content.imageset/Contents.json",
+                  '{"images":[%s],%s}' % (",".join(images or ['{"idiom":"tv"}']), INFO))
+            write(f"{path}/{name}.imagestacklayer/Contents.json", "{%s}" % INFO)
+    stack(f"{b}/App Icon.imagestack", [("Front", []),
+                                       ("Middle", [("m.png", png(400, 240, (0, 0, 0, 0)), "1x"), ("m@2x.png", png(800, 480, (0, 0, 0, 0)), "2x")]),
+                                       ("Back", [("back.jpg", jpg("back.jpg"), "1x"), ("back@2x.jpg", jpg("back@2x.jpg"), "2x")])])
+    stack(f"{b}/App Icon - App Store.imagestack", [("Front", [("f.png", png(1280, 768, (0, 0, 0, 0)), None)]),
+                                                   ("Back", [("back.jpg", jpg("back-store.jpg"), None)])])
+    write(f"{b}/Top Shelf Image.imageset/top.png", png(1920, 720))
+    write(f"{b}/Top Shelf Image.imageset/Contents.json",
+          '{"images":[{"idiom":"tv","filename":"top.png","scale":"1x"},{"idiom":"tv","scale":"2x"}],%s}' % INFO)
+    write(f"{t}/Icons/Contents.json", "{%s}" % INFO)
+    stack(f"{t}/Icons/AppIcon-Alt.imagestack", [("Front", [("f.png", png(216, 216, (250, 250, 250, 255)), "1x")]),
+                                                ("Back", [("b.png", png(400, 240, (20, 40, 90, 255)), "1x")])])
     # on-demand resource tags
     g = f"{root}/G.xcassets"
     write(f"{g}/Contents.json", "{%s}" % INFO)
@@ -113,6 +145,8 @@ CASES = {
                              "--platform", "watchsimulator"]),
     "tv-launch": (["T"], ["--launch-image", "Launch Image", "--target-device", "tv", "--minimum-deployment-target", "17.0",
                           "--platform", "appletvsimulator"]),
+    "tv-brandassets": (["T"], ["--app-icon", "App Icon & Top Shelf Image", "--target-device", "tv",
+                               "--minimum-deployment-target", "17.0", "--platform", "appletvsimulator"]),
 }
 
 
@@ -155,6 +189,34 @@ def bom(path):
     return facets, used
 
 
+def keys(path):
+    """The car's renditions as "name|part|idiom|scale" lines (part 181 image or layer, 208 flattened, 209 radiosity,
+    and the stack); tvOS draws the home-screen icon from the flattened image"""
+    d = open(path, "rb").read()
+    io, vo = struct.unpack(">I", d[16:20])[0], struct.unpack(">I", d[24:28])[0]
+    facets, _ = bom(path)
+    names = {v: k for k, v in facets.items()}
+    blocks = [struct.unpack(">II", d[io + 4 + 8 * i:io + 12 + 8 * i]) for i in range(struct.unpack(">I", d[io:io + 4])[0])]
+    blk = lambda i: d[blocks[i][0]:blocks[i][0] + blocks[i][1]]
+    var, o = {}, vo + 4
+    for _ in range(struct.unpack(">I", d[vo:vo + 4])[0]):
+        b, n = struct.unpack(">IB", d[o:o + 5]); var[d[o + 5:o + 5 + n].decode()] = b; o += 5 + n
+    kf = blk(var["KEYFORMAT"]); attrs = [struct.unpack("<I", kf[12 + 4 * i:16 + 4 * i])[0] for i in range(struct.unpack("<I", kf[8:12])[0])]
+    node = blk(struct.unpack(">I", blk(var["RENDITIONS"])[8:12])[0])
+    while struct.unpack(">H", node[:2])[0] == 0:
+        node = blk(struct.unpack(">I", node[12:16])[0])
+    out = set()
+    while True:
+        count, forward = struct.unpack(">HI", node[2:8])
+        for i in range(count):
+            k = blk(struct.unpack(">I", node[16 + 8 * i:20 + 8 * i])[0])
+            a = {attr: struct.unpack("<H", k[2 * j:2 * j + 2])[0] for j, attr in enumerate(attrs)}
+            out.add(f"{names.get(a.get(17))}|{a.get(2, 0)}|{a.get(15, 0)}|{a.get(12, 0)}")
+        if not forward:
+            return sorted(out)
+        node = blk(forward)
+
+
 def run():
     failed = []
     tool = [X86SIM, "tool", "actool"]
@@ -191,6 +253,9 @@ def run():
                 names = set(open(f"{gold}/names.txt").read().split("\n")) - {""}
                 if not names <= set(facets):
                     failed.append(f"{case}: names Apple's car has are missing: {sorted(names - set(facets))[:5]}")
+                if os.path.exists(f"{gold}/keys.txt") and keys(f"{out}/Assets.car") != open(f"{gold}/keys.txt").read().split("\n")[:-1]:
+                    got, want = set(keys(f"{out}/Assets.car")), set(open(f"{gold}/keys.txt").read().split("\n")[:-1])
+                    failed.append(f"{case}: renditions differ from Apple's: missing {sorted(want - got)}, extra {sorted(got - want)}")
     print("\n".join(failed) or f"ok: {len(CASES)} cases match Xcode 27.2's actool")
     return 1 if failed else 0
 
@@ -211,6 +276,10 @@ def mac():
             os.makedirs(f"{GOLDEN}/{case}", exist_ok=True)
             for f in ("partial.plist", "loose.txt", "names.txt"):
                 subprocess.run(["scp", "-q", f"{host}:{out}/{f}", f"{GOLDEN}/{case}/{f}"], check=True)
+            if case.startswith("tv-"):
+                subprocess.run(["scp", "-q", f"{host}:{out}/Assets.car", f"{root}/{case}.car"], check=True)
+                with open(f"{GOLDEN}/{case}/keys.txt", "w") as f:
+                    f.write("".join(k + "\n" for k in keys(f"{root}/{case}.car")))
         print(f"goldens written to {GOLDEN}")
 
 
