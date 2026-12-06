@@ -1410,6 +1410,9 @@
    "device": "iphone",
    "tier": 3,
    "submodules": true,
+   "prep": [
+    "run:PV_CORE_FETCH=0 make prepare-azahar AZAHAR_SLICE=ios-sim"
+   ],
    "frameworks": [
     "AVFoundation",
     "AVKit",

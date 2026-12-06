@@ -183,8 +183,10 @@ const BUILTIN: &[&str] = &[
 ];
 
 /// Each executable artifact in an artifacts dir whose variants are all macOS gets the Linux host's triple on its
-/// x86_64 macOS variant (info.json rewritten; the zip SwiftPM checks is not touched)
-fn linux_variants(dir: &Path) -> Result<()> {
+/// x86_64 macOS variant (info.json rewritten; the zip SwiftPM checks is not touched). Also the package build-tool
+/// plugins' tools of an Xcode build (xcodebuild's retry, sweetpad::build_with_retries). Whether it changed one
+pub(crate) fn linux_variants(dir: &Path) -> Result<bool> {
+    let mut any = false;
     let host = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
     for info in walk_info(dir, 4) {
         let Ok(text) = std::fs::read_to_string(&info) else { continue };
@@ -207,9 +209,10 @@ fn linux_variants(dir: &Path) -> Result<()> {
         }
         if changed {
             std::fs::write(&info, serde_json::to_string_pretty(&j)?)?;
+            any = true;
         }
     }
-    Ok(())
+    Ok(any)
 }
 
 fn walk_info(dir: &Path, depth: usize) -> Vec<PathBuf> {
@@ -395,6 +398,12 @@ pub fn run(exe: &Path, args: &[OsString]) -> Result<i32> {
     let sock = prefix.join(".darlingserver.sock");
     if sock.exists() && std::os::unix::net::UnixStream::connect(&sock).is_err() {
         std::fs::remove_file(&sock)?;
+    }
+    // and a container a run left up (one killed before its shutdown) is stopped: a run from another namespace (a
+    // build's) refuses to join it ("Cannot examine the Darling container"), and nothing else uses it under the lock
+    let pid = std::fs::read_to_string(prefix.join(".init.pid")).ok().and_then(|p| p.trim().parse::<u32>().ok());
+    if pid.is_some_and(|p| Path::new(&format!("/proc/{p}")).exists()) {
+        let _ = quiet(cmd(&["shutdown".as_ref()]));
     }
     let guest = Path::new("/Volumes/SystemRoot").join(exe.strip_prefix("/").unwrap_or(exe));
     let st = cmd(&["shell".as_ref(), guest.as_os_str()]).args(args).status().context("running Darling");

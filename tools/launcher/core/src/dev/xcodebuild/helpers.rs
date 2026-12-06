@@ -133,6 +133,10 @@ fn fix_parameters(file: &Path, actool: Option<&Path>) -> Result<()> {
 ///   (header search paths, module map) never reach the target.
 /// - an Icon Composer icon typed wrapper.icon (XcodeGen's and Tuist's type for .icon) is one, folder.iconcomposer.icon:
 ///   Xcode gives it to actool (Element X's AppIcon.icon), Swift Build takes the PIF's type as it is
+/// - an XCFramework a target has as a member of a synchronized folder is linked (Link Binary phase), as Xcode files a
+///   folder's frameworks; sweetpad puts it in Copy Bundle Resources. Provenance's app embeds the FFmpeg XCFrameworks of
+///   its Dependencies folder that a package's binary targets name too: Swift Build embeds a package's framework only
+///   when the app does not link it already, so without the link it plans the copy twice ("Unexpected duplicate tasks")
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -189,8 +193,23 @@ fn fix_pif(pif: &Path) -> Result<()> {
             _ => false,
         }
     }
+    /// the file references of XCFrameworks
+    fn xcframeworks(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let (Some("wrapper.xcframework"), Some(g)) = (o.get("fileType").and_then(|t| t.as_str()), o.get("guid").and_then(|g| g.as_str())) {
+                    out.insert(g.to_string());
+                }
+                o.values().for_each(|v| xcframeworks(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| xcframeworks(v, out)),
+            _ => {}
+        }
+    }
     let mut refs = std::collections::HashSet::new();
     models(&doc, &mut refs);
+    let mut xcfws = std::collections::HashSet::new();
+    xcframeworks(&doc, &mut xcfws);
     // Swift Build keeps PIF objects by signature (a content hash), also from one build to the next, and objects name
     // their children by it: a changed target gets a new one, and so do the project and workspace that list it. The new
     // one hashes the changed contents: the same project fixed another way (a newer x86Sim) is another object
@@ -226,6 +245,7 @@ fn fix_pif(pif: &Path) -> Result<()> {
             }
         }
         changed |= link_package_dependencies(obj);
+        changed |= link_resource_xcframeworks(obj, &xcfws);
         let phases = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut());
         for ph in phases.into_iter().flatten().filter(|p| p["type"] == "com.apple.buildphase.sources") {
             for bf in ph.get_mut("buildFiles").and_then(|b| b.as_array_mut()).into_iter().flatten() {
@@ -271,6 +291,43 @@ fn fix_pif(pif: &Path) -> Result<()> {
         std::fs::rename(&tmp, pif)?;
     }
     Ok(())
+}
+
+/// Moves the XCFrameworks (file references XCFWS) in the target OBJ's Copy Bundle Resources phase to its Link Binary
+/// phase (made when it has none); true when it moved one
+fn link_resource_xcframeworks(obj: &mut serde_json::Value, xcfws: &std::collections::HashSet<String>) -> bool {
+    let Some(phases) = obj.pointer_mut("/contents/buildPhases").and_then(|p| p.as_array_mut()) else { return false };
+    let is_xcfw = |bf: &serde_json::Value| bf["fileReference"].as_str().is_some_and(|r| xcfws.contains(r));
+    let mut moved = vec![];
+    for ph in phases.iter_mut().filter(|p| p["type"] == "com.apple.buildphase.resources") {
+        if let Some(files) = ph.get_mut("buildFiles").and_then(|b| b.as_array_mut()) {
+            moved.extend(files.iter().filter(|bf| is_xcfw(bf)).cloned());
+            files.retain(|bf| !is_xcfw(bf));
+        }
+    }
+    if moved.is_empty() {
+        return false;
+    }
+    if !phases.iter().any(|p| p["type"] == "com.apple.buildphase.frameworks") {
+        let guid = format!("{}-x86sim-frameworks", obj_guid(phases));
+        phases.push(serde_json::json!({"type": "com.apple.buildphase.frameworks", "guid": guid, "buildFiles": []}));
+    }
+    let link = phases.iter_mut().find(|p| p["type"] == "com.apple.buildphase.frameworks").unwrap();
+    if !link["buildFiles"].is_array() {
+        link["buildFiles"] = serde_json::json!([]);
+    }
+    let files = link["buildFiles"].as_array_mut().unwrap();
+    for bf in moved {
+        if !files.iter().any(|f| f["fileReference"] == bf["fileReference"]) {
+            files.push(bf);
+        }
+    }
+    true
+}
+
+/// A name for a phase the stand-in adds: from the target's first phase's GUID
+fn obj_guid(phases: &[serde_json::Value]) -> String {
+    phases.first().and_then(|p| p["guid"].as_str()).unwrap_or("phase").to_string()
 }
 
 /// Adds a dependency on each package product the target OBJ links and does not depend on; true when it added one
@@ -1106,6 +1163,28 @@ mod package_product_tests {
         let mut p = serde_json::json!({"type": "project", "contents": {"targets": []}});
         assert!(!super::link_package_dependencies(&mut p));
         assert!(p["contents"].get("dependencies").is_none());
+    }
+
+    #[test]
+    fn synchronized_folder_xcframeworks_are_linked() {
+        let xcfws: std::collections::HashSet<String> = ["x-ffmpeg".to_string()].into();
+        let mut t = serde_json::json!({"type": "target", "contents": {"buildPhases": [
+            {"type": "com.apple.buildphase.frameworks", "guid": "fw", "buildFiles": [{"guid": "b0", "fileReference": "other"}]},
+            {"type": "com.apple.buildphase.resources", "guid": "rs", "buildFiles": [{"guid": "b1", "fileReference": "x-ffmpeg"}, {"guid": "b2", "fileReference": "png"}]},
+            {"type": "com.apple.buildphase.copy-files", "guid": "em", "buildFiles": [{"guid": "b3", "fileReference": "x-ffmpeg", "codeSignOnCopy": "true"}]}]}});
+        assert!(super::link_resource_xcframeworks(&mut t, &xcfws));
+        let ph = &t["contents"]["buildPhases"];
+        assert_eq!(ph[0]["buildFiles"], serde_json::json!([{"guid": "b0", "fileReference": "other"}, {"guid": "b1", "fileReference": "x-ffmpeg"}]));
+        assert_eq!(ph[1]["buildFiles"], serde_json::json!([{"guid": "b2", "fileReference": "png"}]));
+        // (the embed phase keeps its copy)
+        assert_eq!(ph[2]["buildFiles"][0]["fileReference"], "x-ffmpeg");
+        assert!(!super::link_resource_xcframeworks(&mut t, &xcfws));
+        // a target with no Link Binary phase gets one
+        let mut r = serde_json::json!({"type": "target", "contents": {"buildPhases": [
+            {"type": "com.apple.buildphase.resources", "guid": "rs", "buildFiles": [{"guid": "b1", "fileReference": "x-ffmpeg"}]}]}});
+        assert!(super::link_resource_xcframeworks(&mut r, &xcfws));
+        assert_eq!(r["contents"]["buildPhases"][1]["type"], "com.apple.buildphase.frameworks");
+        assert_eq!(r["contents"]["buildPhases"][1]["buildFiles"][0]["guid"], "b1");
     }
 }
 

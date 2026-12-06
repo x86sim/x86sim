@@ -469,7 +469,15 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
             };
             more.push(format!("{base} {}", maps.join(" ")));
         }
-        if more.is_empty() {
+        // a package build-tool plugin's tool that is a macOS-only binary artifact (Provenance's cores use SwiftGen's
+        // swiftgen.artifactbundle): SwiftPM on Linux takes no variant for the host. The resolved artifacts get the
+        // Linux triple on their macOS variant, so the tool runs under Darling as in script phases (crate::dev::macos)
+        let artifacts = x.a.opt("-derivedDataPath").map(|d| Path::new(d).join("SourcePackages/artifacts"));
+        let tools = r.diags.contains("is not supported on the target platform")
+            && artifacts.is_some_and(|d| crate::dev::macos::linux_variants(&d).unwrap_or(false));
+        if tools {
+            say("running the macOS-only tools of package plugins under Darling (their artifacts take the Linux host)");
+        } else if more.is_empty() {
             return Ok((false, r.data));
         }
         extra.extend(more);
