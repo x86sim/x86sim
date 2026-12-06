@@ -95,7 +95,8 @@ def fetch(app, work):
     sh(["git", "fetch", "-q", "--depth", "1", "origin", app["commit"]], d)
     sh(["git", "checkout", "-q", "--force", "FETCH_HEAD"], d)
     if app.get("submodules"):
-        sh(["git", "submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], d)
+        # over HTTPS: a submodule given as git@github.com:... (Delta's) needs no SSH key that way
+        sh(["git", "-c", "url.https://github.com/.insteadOf=git@github.com:", "submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], d)
     if app.get("lfs"):
         # the Git LFS files the build uses ("lfs": their paths; Element X copies its development media into the app):
         # a clone without them has pointer files
