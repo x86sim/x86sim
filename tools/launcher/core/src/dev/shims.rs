@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// exec a program (127 when it can't run, as the shell's exec)
 pub(crate) fn exec(prog: impl AsRef<std::ffi::OsStr>, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<i32> {
@@ -663,10 +663,12 @@ fn metal_tool(tool: &str, args: Vec<OsString>) -> Result<i32> {
     // inside Swift Build's user namespace (xcodebuild/helpers.rs) setuid is gone: Darling runs rootless there, in a
     // prefix of its own (a root-made prefix is not one a rootless container can use), as dev/macos.rs runs macOS tools
     if super::macos::in_user_namespace() {
-        std::env::set_var("DARLING_ROOTLESS", "1");
-        if std::env::var_os("X86SIM_METAL_DPREFIX").is_none() {
-            std::env::set_var("X86SIM_METAL_DPREFIX", crate::aot::scratch().join("metal-prefix-rootless"));
-        }
+        let prefix = std::env::var_os("X86SIM_METAL_DPREFIX").map(PathBuf::from).unwrap_or_else(|| crate::aot::scratch().join("metal-prefix-rootless"));
+        let rc = Command::new(&script).arg(tool).args(&args).env("DARLING_ROOTLESS", "1").env("X86SIM_METAL_DPREFIX", &prefix).status()?.code().unwrap_or(1);
+        // a rootless container left up holds the user's one rootless darlingserver socket: the next rootless
+        // container (a macOS tool of a script phase, dev/macos.rs) could not start
+        let _ = Command::new(super::macos::darling()).arg("shutdown").env("DARLING_ROOTLESS", "1").env("DPREFIX", &prefix).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        return Ok(rc);
     }
     exec(&script, &[vec![OsString::from(tool)], args].concat())
 }
