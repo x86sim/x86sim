@@ -114,3 +114,13 @@ version = "4.7.2"
 [nativescript]
 repo = "https://github.com/NativeScript/ios.git"
 commit = "1947334ef7400d05eba37982ac21c50cda5e1688"
+
+# x86Sim's swift-frontend (setup/swiftfe.rs): swift.org's at this release plus x86Sim's commits on branch x86sim of
+# x86sim/swift, built and published by that repo's "x86Sim swift-frontend" workflow (release swift-<version>-x86sim<N>).
+# version is tools/dev/swift-version's; commit is the branch commit the release was built from
+[swift_frontend]
+repo = "https://github.com/x86sim/swift"
+version = "6.4.3"
+commit = "0094724b8e9d4b7cefe1a9e613c486a18ea65b69"
+url = "https://github.com/x86sim/swift/releases/download/swift-{version}-x86sim1/swift-frontend-{version}-{arch}-linux.tar.xz"
+sha256.x86_64 = "PENDING"

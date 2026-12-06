@@ -1,6 +1,6 @@
 # x86Sim: build the AppImage (reusable; called by ci.yml and release.yml). Everything is built from source on the
 # runner; nothing from Apple is present or downloaded (the iOS runtime is fetched by each user's own setup wizard).
-# Each component (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe, swiftfe) is cached under a key of its own inputs
+# Each component (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe) is cached under a key of its own inputs
 # (build/release/ci.sh keys): a run builds only the components whose inputs changed, checks out only their submodules,
 # and frees disk / installs the toolchain only for what it builds. The run's summary lists what was built or cached.
 name: build
@@ -29,59 +29,7 @@ on:
         value: ${{ jobs.appimage.outputs.name }}
 
 jobs:
-  # x86Sim's swift-frontend (build/swift-frontend.sh: LLVM, clang and the Swift compiler, ~3 h and ~15 GB on a runner)
-  # in a job of its own, so it never shares the AppImage job's disk or time; cached like the other components and
-  # rebuilt only when the Swift release or a swift-*.patch changes
-  swiftfe:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    env:
-      OUT: ${{ github.workspace }}/build/release/out
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: false
-      - name: Component key
-        id: keys
-        run: build/release/ci.sh keys | grep '^swiftfe=' | tee -a "$GITHUB_OUTPUT"
-      - name: Cached swiftfe
-        id: cache
-        if: ${{ !inputs.fresh }}
-        uses: actions/cache/restore@v4
-        with:
-          path: build/release/out/parts/swiftfe
-          key: ${{ steps.keys.outputs.swiftfe }}
-          lookup-only: true
-      - name: Free disk space
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
-            /usr/local/graalvm /usr/local/share/powershell /usr/share/swift
-          sudo docker image prune -af >/dev/null 2>&1 || true
-          df -h /
-      - name: Packages
-        if: steps.cache.outputs.cache-hit != 'true'
-        timeout-minutes: 15
-        run: sudo build/release/deps-ubuntu.sh
-      - name: Build swiftfe
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          STEPS=swiftfe JOBS=$(nproc) build/release/build.sh
-          build/release/ci.sh collect swiftfe
-          rm -rf build/release/out/swift-frontend-build
-          df -h /
-      - name: Save swiftfe
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/release/out/parts/swiftfe
-          key: ${{ steps.keys.outputs.swiftfe }}
-      - name: Logs on failure
-        if: failure()
-        run: tail -n 80 build/release/out/swiftfe.log build/release/out/swift-frontend-build/*.log || true
-
   appimage:
-    needs: swiftfe
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     outputs:
@@ -141,16 +89,6 @@ jobs:
         with:
           path: build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
-
-      # built by the swiftfe job above (this commit's key is there now): only packed
-      - name: Cached swiftfe
-        id: swiftfe
-        if: inputs.pack
-        uses: actions/cache/restore@v4
-        with:
-          path: build/release/out/parts/swiftfe
-          key: ${{ steps.keys.outputs.swiftfe }}
-          fail-on-cache-miss: true
 
       - name: Plan
         id: plan
@@ -258,10 +196,6 @@ jobs:
       - name: Stage cached components (${{ steps.plan.outputs.hits }})
         if: steps.plan.outputs.hits != ''
         run: for c in ${{ steps.plan.outputs.hits }}; do build/release/ci.sh stage $c; done
-
-      - name: Stage swiftfe
-        if: inputs.pack
-        run: build/release/ci.sh stage swiftfe
 
       - name: Build ${{ steps.plan.outputs.rest }}
         if: steps.plan.outputs.rest != ''

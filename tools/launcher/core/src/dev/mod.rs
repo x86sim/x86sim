@@ -65,8 +65,8 @@ pub use setup::job::{cancel_job, job, start_job, tail_bytes, Job};
 pub use setup::{install_swift, run_installer, setup_lldb, swift_url, verify};
 pub use status::{status, Piece, Status};
 
-/// The Swift x86Sim installs when there is none: 6.4 matches Xcode 27's SDK. build/swift-frontend.sh builds x86Sim's
-/// swift-frontend for the same release (tools/dev/swift-version, no newline)
+/// The Swift x86Sim installs when there is none: 6.4 matches Xcode 27's SDK. x86Sim's swift-frontend (pins.toml
+/// [swift_frontend]) is for the same release (tools/dev/swift-version, no newline)
 pub const SWIFT_VERSION: &str = include_str!("../../../../dev/swift-version");
 
 pub(crate) fn home() -> PathBuf {
