@@ -111,6 +111,62 @@ fn sdks_text() -> String {
         .collect()
 }
 
+/// `xcodebuild -version -sdk [NAME | PATH] [ITEM]` (also `-sdk SDK -version ITEM`): an SDK's facts as Xcode prints
+/// them, every SDK's without a name, the one ITEM's value with one (nothing for an unknown ITEM, as Xcode). CMake's iOS
+/// toolchain files ask it for `Path` and `SDKVersion`.
+pub fn sdk_info(argv: &[String]) -> Result<i32> {
+    let i = argv.iter().position(|a| a == "-sdk").unwrap_or(argv.len());
+    let name = argv.get(i + 1).filter(|a| !a.starts_with('-')).map(String::as_str);
+    let item = argv.iter().enumerate().find(|(j, a)| *j != i + 1 && !a.starts_with('-')).map(|(_, a)| a.as_str());
+    let all = sdks();
+    let picked: Vec<&Sdk> = match name {
+        None => all.iter().collect(),
+        Some(n) => {
+            let real = |p: &str| std::fs::canonicalize(p).ok();
+            let by_name = all.iter().filter(|s| s.canonical_name == n || s.platform == n).max_by_key(|s| crate::devices::vkey(&s.sdk_version));
+            match by_name.or_else(|| all.iter().find(|s| n.contains('/') && real(&s.sdk_path).is_some_and(|p| Some(p) == real(n)))) {
+                Some(s) => vec![s],
+                None => return die(&format!("SDK \"{n}\" cannot be located."), 64),
+            }
+        }
+    };
+    for s in picked {
+        let facts = sdk_facts(s);
+        match item {
+            Some(k) => {
+                if let Some((_, v)) = facts.iter().find(|(f, _)| f == k) {
+                    out(v);
+                }
+            }
+            None => {
+                let dir = Path::new(&s.sdk_path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                out(&format!("{dir} - {} ({})", s.display_name, s.canonical_name));
+                facts.iter().for_each(|(k, v)| out(&format!("{k}: {v}")));
+                out("");
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// An SDK's `-version -sdk` lines: its version, paths, and its SystemVersion.plist's facts
+fn sdk_facts(s: &Sdk) -> Vec<(String, String)> {
+    let mut v = vec![
+        ("SDKVersion".to_string(), s.sdk_version.clone()),
+        ("Path".into(), s.sdk_path.clone()),
+        ("PlatformVersion".into(), s.platform_version.clone()),
+        ("PlatformPath".into(), s.platform_path.clone()),
+    ];
+    if let Ok(d) = plist::from_file::<_, Dictionary>(Path::new(&s.sdk_path).join("System/Library/CoreServices/SystemVersion.plist")) {
+        for k in ["BuildID", "ProductBuildVersion", "ProductCopyright", "ProductName", "ProductVersion"] {
+            if let Some(x) = d.get(k).and_then(Value::as_string) {
+                v.push((k.into(), x.into()));
+            }
+        }
+    }
+    v
+}
+
 /// `xcodebuild -version`, a blank line, `xcodebuild -showsdks` (x86sim diagnose's xcode_version.log)
 pub fn version_and_sdks() -> String {
     if sweetpad::sdk_bundle().is_err() {

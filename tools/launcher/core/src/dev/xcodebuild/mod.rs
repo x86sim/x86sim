@@ -188,6 +188,9 @@ fn main(argv: Vec<String>) -> Result<i32> {
     if argv.iter().any(|a| a == "-create-xcframework") {
         return archive::create_xcframework(&argv);
     }
+    if argv.iter().any(|a| a == "-version") && argv.iter().any(|a| a == "-sdk") {
+        return archive::sdk_info(&argv);
+    }
     let a = args::parse(&argv)?;
     if a.flag("-version") {
         let (v, b) = archive::xcode_version();

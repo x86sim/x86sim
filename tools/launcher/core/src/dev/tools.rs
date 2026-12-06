@@ -16,7 +16,7 @@ use std::process::ExitCode;
 /// Where a tool's wrapper goes
 #[derive(Debug, Clone, Copy)]
 pub enum Place {
-    /// x86Sim's bin dir for users and CI (dev_home()/bin: xcodebuild, xcrun, xcode-select, fastlane)
+    /// x86Sim's bin dir for users and CI (dev_home()/bin: xcodebuild, xcrun, xcode-select, fastlane, Xcode's libtool)
     Bin,
     /// the SDK bundle's Developer/usr/bin (Xcode's; `xcode-select -p` points there)
     SdkDeveloper,
@@ -52,6 +52,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "strip", places: &[Place::Shims("flutter")], run: super::shims::strip },
     Tool { name: "install_name_tool", places: &[Place::Shims("flutter")], run: super::shims::install_name_tool },
     Tool { name: "clang", places: &[Place::Shims("flutter/clang-darwin.d")], run: super::shims::clang },
+    Tool { name: "clang++", places: &[Place::Shims("flutter/clang-darwin.d")], run: super::shims::clangxx },
     Tool { name: "dsymutil", places: &[Place::Shims("flutter")], run: super::shims::dsymutil },
     Tool { name: "ld", places: &[Place::Shims("flutter")], run: super::shims::ld },
     Tool { name: "lipo", places: &[Place::Shims("flutter"), Place::Shims("carthage")], run: super::shims::lipo },
@@ -76,6 +77,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcodebuild", places: &[Place::Bin, Place::SdkDeveloper], run: xb::run },
     Tool { name: "xcode-select", places: &[Place::Bin, Place::SdkDeveloper], run: xb::helpers::xcode_select_main },
     Tool { name: "fastlane", places: &[Place::Bin], run: xb::helpers::fastlane_main },
+    Tool { name: "libtool@xcode", places: &[Place::Bin], run: super::xcrun::run_libtool },
     Tool { name: "xcrun", places: &[Place::Bin, Place::Shims("flutter"), Place::Shims("rust")], run: super::xcrun::run },
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },

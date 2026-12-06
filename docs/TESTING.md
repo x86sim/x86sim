@@ -599,5 +599,7 @@ the frameworks the passing apps use and those no passing app covers yet.
 - `--only ID,...`, `--device iphone,tv`, `--rerun` (a kept result is skipped otherwise), `--report` (rewrite the
   report only), `--list`, `--build-timeout S` (default 2400 per app).
 - An entry's `prep` steps run in a clean checkout before the build: `scene-manifest:<Info.plist>` (iOS 27 launches
-  no app without a UIScene life cycle) or `run:<command>` (the project's own setup). `apple` marks an app Xcode 27.2
+  no app without a UIScene life cycle) or `run:<command>` (the project's own setup, with x86Sim's `xcodebuild`, `xcrun`
+  and `libtool` first on `PATH` as Xcode's are on a Mac, and the build timeout: Provenance builds its Azahar core with
+  CMake there). `apple` marks an app Xcode 27.2
   fails to build too, `toolchain` one the swift.org toolchain fails (the report shows why).

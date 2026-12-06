@@ -215,6 +215,16 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     exec_do(general(&args, &Host))
 }
 
+/// `libtool` in x86Sim's bin dir: Xcode's (as `xcrun libtool`), so a Makefile's or a CMake iOS toolchain's
+/// `libtool -static -o OUT A.a B.o` merges archives as on a Mac instead of reaching GNU libtool
+pub fn run_libtool(argv: Vec<OsString>) -> Result<i32> {
+    let args: Vec<String> = std::iter::once("libtool".to_string()).chain(strings(argv)).collect();
+    match general(&args, &Host) {
+        Do::Exec(p, _) if p == Path::new("libtool") => anyhow::bail!("libtool: no llvm-libtool-darwin (the SDK toolset's llvm-lib, or LLVM's on PATH)"),
+        d => exec_do(d),
+    }
+}
+
 fn general(args: &[String], l: &dyn Look) -> Do {
     if args.first().is_some_and(|a| a == "simctl") {
         return Do::Simctl(args[1..].to_vec());
@@ -239,6 +249,9 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         None => "iphoneos".into(),
     };
     let clang = || l.shim("clang-darwin.d/clang").unwrap_or_else(|| "clang".into());
+    let clangxx = || l.shim("clang-darwin.d/clang++").unwrap_or_else(|| "clang++".into());
+    // Xcode's libtool (`-static -o`, not GNU's): llvm-libtool-darwin, the SDK toolset's llvm-lib
+    let libtool = || l.which(&bundle.join("toolset/bin/llvm-lib").to_string_lossy()).or_else(|| l.which("llvm-libtool-darwin"));
     // xcrun reads all its options before it acts: `--show-sdk-path --sdk iphonesimulator` (Dart's objective_c hook)
     // names the simulator SDK as `--sdk iphonesimulator --show-sdk-path` does
     let (mut rest, mut action, mut find) = (vec![], None::<&str>, None::<String>);
@@ -263,17 +276,21 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         None => {}
     }
     if let Some(n) = find {
-        if matches!(n.as_str(), "clang" | "clang++" | "cc") {
+        if matches!(n.as_str(), "clang" | "cc") {
             return Do::Out(clang().display().to_string(), 0);
         }
-        return match l.shim(&n).or_else(|| l.which(&format!("llvm-{n}"))).or_else(|| l.which(&n)) {
+        if matches!(n.as_str(), "clang++" | "c++") {
+            return Do::Out(clangxx().display().to_string(), 0);
+        }
+        let found = if n == "libtool" { libtool() } else { None };
+        return match found.or_else(|| l.shim(&n)).or_else(|| l.which(&format!("llvm-{n}"))).or_else(|| l.which(&n)) {
             Some(p) => Do::Out(p.display().to_string(), 0),
             None => Do::Status(1),
         };
     }
     let Some((tool, rest)) = rest.split_first() else { return Do::Status(0) };
     match tool.as_str() {
-        "clang" | "clang++" | "cc" => {
+        "clang" | "clang++" | "cc" | "c++" => {
             // Apple's clang targets the SDK xcrun picked; the Linux one targets Linux. Without -target / -isysroot in the
             // arguments (`xcrun --sdk macosx clang -dynamiclib ...` in CocoaPods hooks), the SDK's own
             let mut a = vec![];
@@ -285,9 +302,10 @@ fn general(args: &[String], l: &dyn Look) -> Do {
                 a.extend(["-isysroot".to_string(), path_of(&sdk).display().to_string()]);
             }
             a.extend(rest.iter().cloned());
-            Do::Exec(clang(), a)
+            Do::Exec(if tool.ends_with("++") { clangxx() } else { clang() }, a)
         }
         "codesign" => Do::Status(0),
+        "libtool" if libtool().is_some() => Do::Exec(libtool().unwrap_or_default(), rest.to_vec()),
         t => match l.shim(t).or_else(|| l.which(&format!("llvm-{}", t.replace('_', "-")))) {
             Some(p) => Do::Exec(p, rest.to_vec()),
             None => Do::Exec(t.into(), rest.to_vec()),
@@ -579,10 +597,13 @@ mod tests {
 
     impl Look for Fake {
         fn shim(&self, n: &str) -> Option<PathBuf> {
-            matches!(n, "strip" | "clang-darwin.d/clang").then(|| PathBuf::from(format!("/fl/{n}")))
+            matches!(n, "strip" | "clang-darwin.d/clang" | "clang-darwin.d/clang++").then(|| PathBuf::from(format!("/fl/{n}")))
         }
         fn which(&self, n: &str) -> Option<PathBuf> {
-            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar").then(|| PathBuf::from(format!("/usr/bin/{n}")))
+            if n == "/b/toolset/bin/llvm-lib" {
+                return Some(n.into());
+            }
+            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar" | "libtool").then(|| PathBuf::from(format!("/usr/bin/{n}")))
         }
         fn version(&self, f: &Path) -> Option<String> {
             f.starts_with("/b/Developer/Platforms/iPhoneSimulator.platform").then(|| "27.2".into())
@@ -647,13 +668,18 @@ mod tests {
         assert_eq!(g("--show-sdk-version -sdk iphonesimulator27.2"), out("27.2"));
         assert_eq!(g("--show-sdk-path"), out("/b/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk")); // (iphoneos)
         assert_eq!(g("-sdk iphonesimulator27.2 --show-sdk-version"), out("27.2"));
-        assert_eq!(g("-f clang++"), out("/fl/clang-darwin.d/clang"));
+        assert_eq!(g("-f clang++"), out("/fl/clang-darwin.d/clang++"));
+        assert_eq!(g("-f cc"), out("/fl/clang-darwin.d/clang"));
         assert_eq!(g("-f strip"), out("/fl/strip"));
         assert_eq!(g("-f ar"), out("/usr/bin/llvm-ar"));
         assert_eq!(g("-f bogus"), Do::Status(1));
+        // Xcode's libtool, not GNU libtool on PATH (CMake's iOS toolchain files archive with `libtool -static`)
+        assert_eq!(g("-sdk iphonesimulator -f libtool"), out("/b/toolset/bin/llvm-lib"));
+        assert_eq!(g("libtool -static -o a.a b.o"), exec("/b/toolset/bin/llvm-lib", "-static -o a.a b.o"));
         assert_eq!(g(""), Do::Status(0));
         assert_eq!(g("--sdk iphonesimulator clang -arch x86_64 a.c"), exec("/fl/clang-darwin.d/clang", &format!("-target x86_64-apple-ios-simulator -isysroot {SIM} -arch x86_64 a.c")));
         assert_eq!(g("clang -target t -isysroot /s a.c"), exec("/fl/clang-darwin.d/clang", "-target t -isysroot /s a.c"));
+        assert_eq!(g("clang++ -target t -isysroot /s a.cc"), exec("/fl/clang-darwin.d/clang++", "-target t -isysroot /s a.cc"));
         assert_eq!(g("--sdk macosx cc a.c"), exec("/fl/clang-darwin.d/clang", "-target arm64-apple-macos -isysroot /b/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk a.c"));
         assert_eq!(g("codesign -s - x"), Do::Status(0));
         assert_eq!(g("strip -x a"), exec("/fl/strip", "-x a"));
