@@ -23,7 +23,8 @@ let package = Package(
         // axis / named groups, platform screen scales, Sketch-style symbol templates.
         // tvOS image stacks with JPEG/HEIC layers get their flattened image (PineBoard aborts without one), standalone
         // .imagestacks compile under their own names.
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "b7394a122e54fdfcb8d7370d413e12ba91d64082"),
+        // A JPEG under a .png name is drawn as a bitmap (Productivity Pro), as actool 27.2.
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "53cf4cccceea0b593b51545a6816db1ebac8946c"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [

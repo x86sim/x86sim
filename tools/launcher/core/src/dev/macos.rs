@@ -6,6 +6,10 @@
 //!   host and runs it. Here a tool that builds for Linux runs on Linux; build tools such as SwiftGen use AppKit and
 //!   CoreText, so they do not: the Linux toolchain builds those for macOS (x86_64, with the Darwin SDK's MacOSX SDK)
 //!   and they run under Darling. Every other `swift` command is the real swift's (the next one on PATH).
+//! - `swiftc` with the macOS SDK and no target (`x86sim tool swiftc@macos`, beside `swift`): a phase that compiles a
+//!   tool of its own (WordPress's LintAppLocalizedStringsUsage.sh: `SDKROOT=<macosx> swiftc -sdk <macosx> lint.swift`)
+//!   gets a macOS executable on a Mac; here it is built for x86_64 macOS with the Darwin SDK as `swift run` builds
+//!   one, and runs under Darling through binfmt_misc. Any other `swiftc` is the real one.
 //! - commands a phase finds in /usr/bin by the Mac's names and meanings (a phase that runs `env -i` sees no PATH of
 //!   x86Sim's): /usr/bin/what, /usr/bin/shasum, and grep reading `\d` / `\D` as BSD grep does (Firefox's
 //!   nimbus-fml.sh: `grep -E -o "\d+\.\d+\.\d+"`), in a tmp overlay on the namespace's /usr/bin (usr_bin); and
@@ -121,6 +125,38 @@ pub fn swift(argv: Vec<OsString>) -> Result<i32> {
     }
     let exe = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join(&product);
     run(&exe, &r.args)
+}
+
+/// The macOS a phase's own tools are built for (Darling's frameworks are older than the SDK's): SwiftPM's macOS
+/// default for a package without platforms
+const MACOS_MIN: &str = "13.0";
+
+/// `x86sim tool swiftc ARGS`: with a MacOSX SDK (-sdk, else SDKROOT) and no -target, the build is for macOS (TRIPLE)
+/// with the Darwin SDK's Swift resources and its ld64.lld (toolset/bin: the SDK's version in the load commands)
+pub fn swiftc(argv: Vec<OsString>) -> Result<i32> {
+    let swiftc = super::shims::real_swiftc().context("no swiftc on PATH (x86sim dev setup swift)")?;
+    let bundle = super::shims::bundle();
+    let extra = macos_args(&argv, std::env::var_os("SDKROOT").as_deref(), &bundle);
+    super::shims::exec(&swiftc, &[extra, argv].concat())
+}
+
+/// swiftc's added arguments for a macOS build (none for any other)
+fn macos_args(argv: &[OsString], sdkroot: Option<&std::ffi::OsStr>, bundle: &Path) -> Vec<OsString> {
+    let s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if s.iter().any(|a| a == "-target" || a.starts_with("-target=") || a == "-frontend") {
+        return vec![];
+    }
+    let sdk = s.iter().position(|a| a == "-sdk").and_then(|i| s.get(i + 1).cloned()).or_else(|| s.iter().find_map(|a| a.strip_prefix("-sdk=").map(String::from)));
+    let sdk = sdk.or_else(|| sdkroot.map(|r| r.to_string_lossy().into_owned())).unwrap_or_default();
+    let name = Path::new(sdk.trim_end_matches('/')).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !(name.starts_with("MacOSX") && name.ends_with(".sdk")) {
+        return vec![];
+    }
+    let res = bundle.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
+    let ld = bundle.join("toolset/bin/ld64.lld");
+    let mut v: Vec<OsString> = vec!["-target".into(), format!("{TRIPLE}{MACOS_MIN}").into(), "-resource-dir".into(), res.into(), "-use-ld=lld".into(), "-Xclang-linker".into()];
+    v.push(format!("--ld-path={}", ld.display()).into());
+    v
 }
 
 /// `swift package ...` (a command plugin: Pocket Casts' `swift package plugin generate-code-for-resources`). A plugin's
@@ -430,7 +466,7 @@ const GNU_GREP: &str = "/usr/bin/x86sim-gnu-grep";
 
 /// The wrappers of Swift Build's namespace, written in DIR (one build's own: the namespace binds them in place)
 pub fn wrappers(dir: &Path) -> Result<()> {
-    for t in ["swift@macos", "macho", "grep@mac", "what", "PlistBuddy"] {
+    for t in ["swift@macos", "swiftc@macos", "macho", "grep@mac", "what", "PlistBuddy"] {
         super::tools::write_wrapper(dir, t)?;
     }
     Ok(())
@@ -438,14 +474,14 @@ pub fn wrappers(dir: &Path) -> Result<()> {
 
 /// The namespace's tmp overlays and what each gets bound in, (file, its path there), from the wrappers in DIR: the
 /// Mac's /usr/libexec/PlistBuddy (in /usr where there is no /usr/libexec: only a tmp overlay's own top dir takes new
-/// entries) and commands in /usr/bin (usr_bin), `swift` in Swift Build's universal platform. None when one is missing
+/// entries) and commands in /usr/bin (usr_bin), `swift` and `swiftc` in Swift Build's universal platform. None when one is missing
 pub fn overlays(dir: &Path) -> Option<Vec<(PathBuf, Vec<(PathBuf, PathBuf)>)>> {
     let libexec = Path::new("/usr/libexec");
     let over = if libexec.is_dir() { libexec } else { Path::new("/usr") };
     let mut v = vec![(over.into(), vec![(dir.join("PlistBuddy"), libexec.join("PlistBuddy"))]), ("/usr/bin".into(), usr_bin(dir)?)];
     // the path as it resolves (`current` is a link): a bind under a link would go where the link points anyway
     if let Ok(up) = std::fs::canonicalize(super::setup::swiftbuild::universal_platform()) {
-        v.push((up.clone(), vec![(dir.join("swift"), up.join("swift"))]));
+        v.push((up.clone(), vec![(dir.join("swift"), up.join("swift")), (dir.join("swiftc"), up.join("swiftc"))]));
     }
     Some(v)
 }
@@ -591,6 +627,23 @@ mod tests {
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
+    }
+
+    /// swiftc builds for macOS only with a MacOSX SDK and no target of the command line's own
+    #[test]
+    fn swiftc_macos_args() {
+        let b = Path::new("/b");
+        let mac = "/b/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk";
+        let ios = "/b/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk";
+        let a = macos_args(&os(&["-O", "-sdk", mac, "x.swift", "-o", "x"]), None, b);
+        assert_eq!(a[..2], os(&["-target", "x86_64-apple-macosx13.0"]));
+        assert!(a.contains(&OsString::from("--ld-path=/b/toolset/bin/ld64.lld")));
+        assert!(!macos_args(&os(&["x.swift"]), Some(std::ffi::OsStr::new(mac)), b).is_empty(), "SDKROOT");
+        assert!(!macos_args(&os(&[&format!("-sdk={mac}/"), "x.swift"]), None, b).is_empty());
+        assert!(macos_args(&os(&["-sdk", mac, "-target", "arm64-apple-macosx14.0", "x.swift"]), None, b).is_empty());
+        assert!(macos_args(&os(&["-sdk", ios, "x.swift"]), Some(std::ffi::OsStr::new(mac)), b).is_empty());
+        assert!(macos_args(&os(&["x.swift"]), None, b).is_empty());
+        assert!(macos_args(&os(&["-frontend", "-c", "x.swift"]), Some(std::ffi::OsStr::new(mac)), b).is_empty());
     }
 
     #[test]

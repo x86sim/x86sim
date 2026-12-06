@@ -81,9 +81,10 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
     // Swift Build's namespace (macos.rs), their wrappers in a dir of that build's only, bound into the namespace:
     // `swift` in script phases (first on their PATH: Swift Build's universal platform), where `swift run` builds the
-    // tool for macOS and runs it under Darling; binfmt_misc's interpreter for macOS executables (macho); its
+    // tool for macOS and runs it under Darling, and `swiftc -sdk <MacOSX SDK>` builds for macOS; binfmt_misc's interpreter for macOS executables (macho); its
     // /usr/bin/grep, with `\d` as BSD grep reads it (PlistBuddy, above, is its /usr/libexec/PlistBuddy too)
     Tool { name: "swift@macos", places: &[], run: super::macos::swift },
+    Tool { name: "swiftc@macos", places: &[], run: super::macos::swiftc },
     Tool { name: "binfmt", places: &[], run: super::macos::binfmt },
     Tool { name: "macho", places: &[], run: super::macos::macho },
     Tool { name: "grep@mac", places: &[], run: super::macos::grep },

@@ -72,8 +72,17 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// The `swift` on PATH that is no x86Sim wrapper (any x86sim's `swift@macos`, first on the PATH of Swift Build's
 /// script phases in its namespace, macos.rs)
 pub fn real_swift() -> Option<PathBuf> {
-    let tail = " tool swift@macos \"$@\"\n";
-    on_path_where("swift", |p| !(p.metadata().is_ok_and(|m| m.len() < 4096) && std::fs::read_to_string(p).is_ok_and(|s| s.starts_with("#!/bin/sh\nexec ") && s.ends_with(tail))))
+    real("swift")
+}
+
+/// The `swiftc` on PATH that is no x86Sim wrapper (`swiftc@macos`, as `swift@macos`)
+pub fn real_swiftc() -> Option<PathBuf> {
+    real("swiftc")
+}
+
+fn real(name: &str) -> Option<PathBuf> {
+    let tail = format!(" tool {name}@macos \"$@\"\n");
+    on_path_where(name, |p| !(p.metadata().is_ok_and(|m| m.len() < 4096) && std::fs::read_to_string(p).is_ok_and(|s| s.starts_with("#!/bin/sh\nexec ") && s.ends_with(&tail))))
 }
 
 fn on_path_where(name: &str, keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
