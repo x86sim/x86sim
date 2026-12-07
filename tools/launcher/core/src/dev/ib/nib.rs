@@ -246,7 +246,9 @@ pub fn finalize(objects: &[Obj], trailer: &[u8]) -> Result<Vec<u8>, String> {
             classes.push(o.cls);
         }
         let class = classes.iter().position(|c| *c == o.cls).unwrap();
-        a.objects.push(Object { class, values: start..a.values.len() });
+        // (an object without values starts at 0, as Apple's)
+        let values = if start == a.values.len() { 0..0 } else { start..a.values.len() };
+        a.objects.push(Object { class, values });
     }
     let mut extra: Vec<&str> = classes.iter().filter_map(|c| sup(c)).filter(|s| !classes.contains(s)).collect();
     extra.sort();

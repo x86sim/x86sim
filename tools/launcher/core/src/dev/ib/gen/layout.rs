@@ -53,6 +53,14 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
         }
         let ordered = crate::dev::ib::xib::constraint_order(el, els.clone(), &g.path).unwrap_or(els);
         for c in ordered {
+            // placeholder constraints are Interface Builder's alone: not archived
+            if c.get("placeholder") == Some("YES") {
+                for e in c.iter() {
+                    g.take(e);
+                    g.skip(e, &e.attrs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+                }
+                continue;
+            }
             // (an old-form cell's) constraint on one subview alone belongs to that subview
             let solo = g.keep_guides && c.get("firstItem").is_some_and(|f| c.get("secondItem").is_none_or(|s| s == f) && g.ids.contains_key(f));
             if solo {
@@ -194,8 +202,9 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
         g.i(c, "NSSecondAttributeV2", v2);
         g.i(c, "NSSecondAttribute", v1);
     }
-    // the margin's size at design time: the content view of a cell in a table view has 16 pt margins, other views
-    // (a xib's top-level cell's too) 8
+    // the margin's size at design time: the content view of a cell in a table view that is a controller's root view
+    // has 16 pt margins (the root view's), other views (a xib's top-level cell's, a cell in a table inside another
+    // view) 8
     let top_cells: Vec<&str> = g.doc.find("objects").map_or(vec![], |o| o.kids.iter().filter_map(|k| k.get("id")).collect());
     let margin_of = |id: Option<&str>| {
         let item = id.and_then(|i| g.els.get(i).copied());
@@ -203,7 +212,8 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
             None | Some("") => g.els.get(owner_id(g, owner)).copied(),
             _ => item,
         };
-        if item.is_some_and(|e| e.tag == "tableViewCellContentView" && !e.get("tableViewCell").is_some_and(|c| top_cells.contains(&c))) {
+        let root_table = |cell: &str| g.doc.iter().into_iter().any(|t| t.tag == "tableView" && t.get("key") == Some("view") && t.iter().iter().any(|e| e.get("id") == Some(cell)));
+        if item.is_some_and(|e| e.tag == "tableViewCellContentView" && e.get("tableViewCell").is_some_and(|c| !top_cells.contains(&c) && root_table(c))) {
             16.0
         } else {
             8.0
@@ -218,16 +228,26 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     let (fo, so) = (off(Some(fa), m1), off(sa, m2));
     let margin = fo != 0.0 || so != 0.0;
     let legacy = so - fo;
+    // size-class constants: the one of the canvas device's size classes is the constraint's
+    let mut vars = vec![];
+    for v in el.kids.iter().filter(|k| k.tag == "variation") {
+        g.take(v);
+        vars.push((g.a(v, "key").unwrap_or(""), g.num(v, "constant")?.unwrap_or(0.0)));
+    }
+    let active = device_classes(g.doc).and_then(|(w, h)| {
+        let fits = |key: &str| key.split('-').all(|p| p == format!("widthClass={w}") || p == format!("heightClass={h}"));
+        vars.iter().filter(|(k, _)| fits(k)).max_by_key(|(k, _)| k.split('-').count()).map(|(_, v)| *v)
+    });
     if g.yes(el, "symbolic") {
         g.s(c, "NSSymbolicConstant", "NSSpace");
         g.a(el, "constant");
-    } else if let Some(k) = g.num(el, "constant")? {
+    } else if let Some(k) = active.or(g.num(el, "constant")?) {
         g.f64(c, "NSConstantV2", k);
         g.f64(c, "NSConstant", if margin { k + legacy } else { k });
     } else if margin && legacy != 0.0 {
         g.f64(c, "NSConstant", legacy);
     }
-    g.set(c, "NSShouldBeArchived", if g.yes(el, "placeholder") { NO } else { YES });
+    g.set(c, "NSShouldBeArchived", YES);
     if let Some(p) = g.num(el, "priority")? {
         if p != 1000.0 {
             g.i(c, "NSPriority", p as i64);
@@ -236,20 +256,19 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
     if let Some(ident) = g.a(el, "identifier") {
         g.s(c, "NSLayoutIdentifier", ident);
     }
-    // size-class constants: an attribute trait storage on encodedConstant, the document's constant last
-    let vars: Vec<&El> = el.kids.iter().filter(|k| k.tag == "variation").collect();
+    // and an attribute trait storage on encodedConstant, the document's constant last (Apple writes it more than once)
     if !vars.is_empty() {
-        let mut recs = vec![];
-        for v in vars {
-            g.take(v);
-            let tc = trait_collection(g, g.a(v, "key").unwrap_or(""))?;
-            let k = g.num(v, "constant")?.unwrap_or(0.0);
-            recs.push((tc, constant_value(g, k)));
-        }
         let base = g.num(el, "constant")?.unwrap_or(0.0);
-        let tc = trait_collection(g, "default")?;
-        recs.push((tc, constant_value(g, base)));
-        g.storages.push(Storage::Attr { obj: c, key: "encodedConstant", recs });
+        for _ in 0..g.constant_copies {
+            let mut recs = vec![];
+            for &(key, k) in &vars {
+                let tc = trait_collection(g, key)?;
+                recs.push((tc, constant_value(g, k)));
+            }
+            let tc = trait_collection(g, "default")?;
+            recs.push((tc, constant_value(g, base)));
+            g.storages.push(Storage::Attr { obj: c, key: "encodedConstant", recs });
+        }
     }
     let _ = Val::Nil;
     Ok(c)
@@ -298,6 +317,19 @@ fn constant_value(g: &mut G, k: f64) -> usize {
     g.nil(v, "UISymbolicConstant");
     g.f64(v, "UINumericConstant", k);
     v
+}
+
+/// The canvas device's size classes (width, height), where they are plain: an iPad's, an iPhone's in portrait
+fn device_classes(doc: &El) -> Option<(&'static str, &'static str)> {
+    let d = doc.find("device")?;
+    let id = d.get("id")?;
+    if id.starts_with("ipad") {
+        Some(("regular", "regular"))
+    } else if id.starts_with("retina") && d.get("orientation") != Some("landscape") {
+        Some(("compact", "regular"))
+    } else {
+        None
+    }
 }
 
 /// A variation key ("default", "widthClass=compact", "heightClass=regular-widthClass=regular") as a trait collection;
@@ -395,7 +427,9 @@ pub fn trait_storage(g: &mut G) -> R<Vec<usize>> {
             Storage::Attr { obj, key, .. } => {
                 touched.push(*obj);
                 if *key == "encodedConstant" {
-                    touched.extend(["NSFirstItem", "NSSecondItem"].iter().filter_map(|k| item_of(g, *obj, k)));
+                    // the constraint's items, but not the view that holds it
+                    let owner = parent.get(obj).copied();
+                    touched.extend(["NSFirstItem", "NSSecondItem"].iter().filter_map(|k| item_of(g, *obj, k)).filter(|i| Some(*i) != owner));
                 }
             }
             Storage::Rel { candidates, .. } => {

@@ -147,6 +147,9 @@ pub struct G<'a> {
     /// size-class trait storages, and the shared default trait collection
     pub storages: Vec<layout::Storage>,
     pub default_traits: Option<usize>,
+    /// how many times Apple's ibtool writes a constraint's size-class constants: twice, four times in a prototype
+    /// cell's nib (each copy with records of its own)
+    pub constant_copies: usize,
 }
 
 impl<'a> G<'a> {
@@ -193,6 +196,7 @@ impl<'a> G<'a> {
             alias: HashMap::new(),
             storages: vec![],
             default_traits: None,
+            constant_copies: 2,
         }
     }
 
@@ -563,7 +567,13 @@ pub fn order(mut objs: Vec<Obj>) -> (Vec<Obj>, Vec<usize>) {
                 }
             }
         };
-        o.values.sort_by_key(|(k, _)| rank(k));
+        // UIKit encodes a cell's blue or gray selection style before its accessory type, none after it
+        let before_accessory = |k: &str, v: &Val| k == "UISelectionStyle" && !matches!(v, Val::I8(0));
+        let accessory = table.and_then(|t| t.get("UIAccessoryType")).copied();
+        o.values.sort_by_key(|(k, v)| match accessory {
+            Some(p) if before_accessory(k, v) => (p * 1000 - 1, 0),
+            _ => rank(k),
+        });
     }
     // renumber: depth-first from the root, each object at its first reference (a navigation item's bar where its
     // controller encodes it, as keyorder.rs's first-use walk)

@@ -1593,6 +1593,7 @@ fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext
     for cell in cells {
         let reuse = cell.get("reuseIdentifier").unwrap_or("");
         let mut c = G::new(&g.ctx, &g.path, g.doc);
+        c.constant_copies = 4;
         let root = c.obj("NSObject");
         debug_assert_eq!(root, 0);
         let fo = c.proxy("IBFilesOwner");
@@ -1669,8 +1670,10 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
         }
     }
     match g.a(el, "selectionStyle") {
-        None | Some("default" | "blue") => {}
+        // (Interface Builder writes no attribute for blue, its default; "default" is UIKit's)
+        Some("default") => {}
         Some("none") => g.i(o, "UISelectionStyle", 0),
+        None | Some("blue") => g.i(o, "UISelectionStyle", 1),
         Some("gray") => g.i(o, "UISelectionStyle", 2),
         Some(v) => gen_refuse!("{}: <tableViewCell> selectionStyle={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     }
@@ -1684,9 +1687,10 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     g.a(el, "hidesAccessoryWhenEditing");
     g.a(el, "showsReorderControl");
     g.a(el, "focusStyle");
-    // a cell without a background color whose selection is none (or that is no subclass) gets the system background
+    // a cell without a background color whose selection style isn't the default (or that is no subclass) gets the
+    // system background
     let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
-    if !own_bg && (el.get("selectionStyle") == Some("none") || !el.has("customClass")) {
+    if !own_bg && (el.get("selectionStyle") != Some("default") || !el.has("customClass")) {
         let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
         let plain = g.system("tableCellPlainBackgroundColor")?;
         let v = g.obj("_UISystemBackgroundView");
