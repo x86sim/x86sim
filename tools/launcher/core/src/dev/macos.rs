@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The Darwin SDK target a Mac's host tools build for (Darling runs x86_64 only)
-const TRIPLE: &str = "x86_64-apple-macosx";
+pub(crate) const TRIPLE: &str = "x86_64-apple-macosx";
 
 /// SwiftPM options (run's and the global ones) that take a value as the next argument
 const VALUED: &[&str] = &[
@@ -129,7 +129,7 @@ pub fn swift(argv: Vec<OsString>) -> Result<i32> {
 
 /// The macOS a phase's own tools are built for (Darling's frameworks are older than the SDK's): SwiftPM's macOS
 /// default for a package without platforms
-const MACOS_MIN: &str = "13.0";
+pub(crate) const MACOS_MIN: &str = "13.0";
 
 /// `x86sim tool swiftc ARGS`: with a MacOSX SDK (-sdk, else SDKROOT) and no -target, the build is for macOS (TRIPLE)
 /// with the Darwin SDK's Swift resources and its ld64.lld (toolset/bin: the SDK's version in the load commands)

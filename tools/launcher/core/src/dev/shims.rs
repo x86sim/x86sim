@@ -121,6 +121,59 @@ pub fn command(args: Vec<OsString>) -> Result<i32> {
 
 /// ditto SRC... DST (CocoaPods' "Copy generated compatibility header"): a file copied, or a directory's contents merged
 /// into DST, DST's parents made; -V and the resource-fork options are ignored
+/// `tar` as a Mac's (bsdtar, libarchive's): the host's bsdtar when it has one, else GNU tar without its warnings about
+/// the extended headers macOS writes (LIBARCHIVE.xattr.com.apple.provenance, ...), which bsdtar reads quietly. Scripts
+/// read what tar prints together with its warnings: Expo's precompiled modules (`Open3.capture2e('tar', 'xOzf', ...)`
+/// in pod install) parsed the warnings as part of an XCFramework's Info.plist. GNU tar takes the option from
+/// TAR_OPTIONS: old-style options ("tzf") must come first on its command line
+pub fn tar(args: Vec<OsString>) -> Result<i32> {
+    let shims = super::tools::dirs(super::tools::Place::Shims("cocoapods"));
+    let not_ours = |p: &Path| !shims.iter().any(|d| p.starts_with(d));
+    if let Some(bsd) = on_path_where("bsdtar", not_ours) {
+        return exec(bsd, &args);
+    }
+    let Some(gnu) = on_path_where("tar", not_ours) else {
+        eprintln!("tar: no tar on PATH");
+        return Ok(127);
+    };
+    let opts = std::env::var("TAR_OPTIONS").unwrap_or_default();
+    let e = Command::new(&gnu).args(&args).env("TAR_OPTIONS", format!("{opts} --warning=no-unknown-keyword").trim_start()).exec();
+    eprintln!("{}: {e}", gnu.display());
+    Ok(127)
+}
+
+/// `clang` / `cc` for what CocoaPods runs (a pod's prepare_command, a Podfile hook): the host's compiler, but a
+/// `-dynamiclib` with no target, which only Apple's clang takes (on a Mac it makes a macOS dylib), is built as one
+/// for macOS with the Darwin SDK and its ld64.lld. Expo's ExpoModulesJSI stamps such a stub into its xcframework so
+/// CocoaPods sees a dynamic framework (`echo "" | clang -x c - -dynamiclib -o ... -install_name ...`); the host's clang
+/// linked an executable instead ("undefined reference to 'main'")
+pub fn clang_pods(args: Vec<OsString>) -> Result<i32> {
+    cc_pods("clang", args)
+}
+
+pub fn cc_pods(name: &str, args: Vec<OsString>) -> Result<i32> {
+    let a = strings(args.clone());
+    let targeted = a.iter().any(|x| matches!(x.as_str(), "-target" | "--target" | "-arch" | "-isysroot") || x.starts_with("--target=") || x.starts_with("-target="));
+    if a.iter().any(|x| x == "-dynamiclib") && !targeted {
+        let sdk = bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+        let mac: Vec<OsString> = vec![
+            "-target".into(),
+            format!("{}{}", super::macos::TRIPLE, super::macos::MACOS_MIN).into(),
+            "-isysroot".into(),
+            sdk.into(),
+            format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display()).into(),
+            "-mlinker-version=1200".into(),
+        ];
+        return exec(toolchain().join("clang"), &[mac, args].concat());
+    }
+    let shims = super::tools::dirs(super::tools::Place::Shims("cocoapods"));
+    let Some(real) = on_path_where(name, |p: &Path| !shims.iter().any(|d| p.starts_with(d))) else {
+        eprintln!("{name}: no {name} on PATH");
+        return Ok(127);
+    };
+    exec(real, &args)
+}
+
 pub fn ditto(args: Vec<OsString>) -> Result<i32> {
     const SKIP: &[&str] = &["-V", "-v", "--rsrc", "--norsrc", "--extattr", "--noextattr", "--qtn", "--noqtn", "--acl", "--noacl", "--keepParent", "-x", "-c", "-k"];
     let mut a: Vec<OsString> = args.into_iter().filter(|a| !a.to_str().is_some_and(|s| SKIP.contains(&s))).collect();
