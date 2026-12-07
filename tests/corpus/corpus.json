@@ -1988,8 +1988,7 @@
     "UniformTypeIdentifiers",
     "os"
    ],
-   "extensions": [],
-   "toolchain": "ibtool: Main / Settings / PauseMenu storyboards (displayP3 colors, <label> in a <tableView>, navigation bar <textAttributes>) that neither x86Sim's ibtool nor sweetpad's compiles; the mapping models compile (x86Sim's mapc)"
+   "extensions": []
   },
   {
    "id": "trio",
