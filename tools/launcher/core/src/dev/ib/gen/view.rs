@@ -131,6 +131,9 @@ fn gesture<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     if let Some(id) = el.get("id") {
         g.ids.insert(id.into(), o);
     }
+    if g.yes(el, "delaysTouchesBegan") {
+        g.flag(o, "UIGestureRecognizer.delaysTouchesBegan", true);
+    }
     g.i(o, "UIGestureRecognizer.allowedTouchTypes", 15);
     g.flag(o, "UIGestureRecognizer.requiresExclusiveTouchType", true);
     let imp = g.obj("UITapRecognizer");
@@ -220,7 +223,15 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         content_obj = Some(c);
         subs.push(c);
     }
-    if let Some((tag, cls)) = content {
+    // a table cell with a list content configuration: a UIListContentView in its content view's place
+    let list = if kind == Kind::TableCell { g.keyed(el, "listContentConfiguration", "contentConfiguration") } else { None };
+    if let Some(conf) = list {
+        let cv = el.kids.iter().find(|k| k.tag == "tableViewCellContentView" && k.get("key") == Some("contentView"));
+        let Some(cv) = cv else { gen_refuse!("{}: a list content configuration without a content view", g.path) };
+        let c = list_content_view(g, cv, conf)?;
+        content_obj = Some(c);
+        subs.push(c);
+    } else if let Some((tag, cls)) = content {
         let cv = el.kids.iter().find(|k| (k.tag == tag || k.tag == "view") && k.get("key") == Some("contentView"));
         if let Some(cv) = cv {
             g.a(cv, "tableViewCell");
@@ -269,9 +280,11 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     if kind == Kind::TableCell {
         // Apple synthesizes the separator: a 1 pt view at the cell bottom
         let [_, _, w, h] = fr.unwrap_or([0.0, 0.0, 320.0, 44.0]);
+        // (inset 8; a list content configuration's cell: by its text's 16)
+        let inset = if list.is_some() { 16.0 } else { 8.0 };
         let sep = g.obj("_UITableViewCellSeparatorView");
-        g.geom(sep, "UIBounds", &[0.0, 0.0, w - 8.0, 1.0]);
-        g.geom(sep, "UICenter", &[8.0 + (w - 8.0) / 2.0, h - 0.5]);
+        g.geom(sep, "UIBounds", &[0.0, 0.0, w - inset, 1.0]);
+        g.geom(sep, "UICenter", &[inset + (w - inset) / 2.0, h - 0.5]);
         g.flag(sep, "UIDeepDrawRect", true);
         g.flag(sep, "UIOpaque", true);
         g.flag(sep, "UIAutoresizeSubviews", true);
@@ -330,7 +343,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view, a visual
     // effect view's content view, an old-form collection cell: subviews before the constraints)
     let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView") || old_cell || base == "_UIVisualEffectContentView";
-    let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
+    let kids: Vec<usize> = subs.iter().copied().filter(|&x| !matches!(g.b.cls(x), "_UITableViewCellSeparatorView" | "UIListContentView") && !legacy_guides.contains(&x)).collect();
     children.extend(guides);
     if subs_first {
         children.extend(kids.iter().copied());
@@ -1048,6 +1061,11 @@ fn stack<'a>(g: &mut G<'a>, el: &'a El, o: usize, subs: &[usize]) -> R<()> {
 
 pub fn scroll_keys<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     g.i(o, "UIScrollViewIndicatorInsetAdjustmentBehavior", 1);
+    if let Some(m) = g.enum_attr(el, "keyboardDismissMode", &[("none", 0), ("onDrag", 1), ("interactive", 2)])? {
+        if m != 0 {
+            g.i(o, "UIKeyboardDismissMode", m);
+        }
+    }
     if g.no(el, "showsHorizontalScrollIndicator") {
         g.flag(o, "UIShowsHorizontalScrollIndicator", false);
     }
@@ -1630,12 +1648,122 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     g.i(o, "UISeparatorInsetReference", 0);
     if g.a(el, "dataMode") == Some("static") {
         static_sections(g, el)?;
+    } else if let Some(s) = el.kids.iter().find(|k| k.tag == "sections" && k.kids.is_empty()) {
+        // (a prototype table's empty section list)
+        g.take(s);
     }
     if let Some(p) = g.kid(el, "prototypes") {
         let cells: Vec<&El> = p.kids.iter().collect();
         prototypes(g, o, &cells, "UITableViewCellPrototypeNibs", "UITableViewCellPrototypeNibExternalObjects")?;
     }
     Ok(())
+}
+
+/// A cell's <listContentConfiguration> (UIListContentConfiguration.cellConfiguration with a text, an image's symbol
+/// scale and an image-to-text padding) in a UIListContentView the size of the content view, which it replaces. Apple
+/// archives the configuration's image as nil: only its symbol configuration remains.
+fn list_content_view<'a>(g: &mut G<'a>, cv: &'a El, conf: &'a El) -> R<usize> {
+    g.take(cv);
+    g.a(cv, "key");
+    g.skip(cv, &["opaque", "clipsSubviews", "multipleTouchEnabled", "contentMode", "preservesSuperviewLayoutMargins", "tableViewCell"]);
+    if let Some(m) = g.keyed(cv, "autoresizingMask", "autoresizingMask") {
+        g.skip(m, &[]);
+    }
+    let Some([_, _, w, h]) = g.frame(cv)? else { gen_refuse!("{}: a list content configuration's content view without a frame", g.path) };
+    let o = g.obj("UIListContentView");
+    if let Some(id) = cv.get("id") {
+        g.ids.insert(id.into(), o);
+    }
+    g.geom(o, "UIBounds", &[0.0, 0.0, w, h]);
+    g.geom(o, "UICenter", &[w / 2.0, h / 2.0]);
+    g.flag(o, "UIDeepDrawRect", true);
+    g.flag(o, "UIOpaque", true);
+    g.flag(o, "UIAutoresizeSubviews", true);
+    g.geom(o, "UIViewLayoutMargins", &[11.0, 16.0, 11.0, 8.0]);
+    g.flag(o, "UIViewPreservesSuperviewMargins", true);
+    g.i(o, "UIViewPreservesSpecificSuperviewMargins", 10);
+    g.flag(o, "UIViewLayoutMarginsAreDirectional", true);
+    g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));
+    g.nil(o, "UIViewLargeContentStoredProperties");
+    // the configuration
+    let Some(pad) = g.num(conf, "imageToTextPadding")? else { gen_refuse!("{}: a list content configuration without an image-to-text padding isn't something x86Sim's ibtool compiles yet", g.path) };
+    let Some(img) = g.keyed(conf, "imageReference", "image") else { gen_refuse!("{}: a list content configuration without an image isn't something x86Sim's ibtool compiles yet", g.path) };
+    g.skip(img, &["image", "catalog"]);
+    let scale = match g.a(img, "symbolScale") {
+        Some("small") => 1,
+        Some("medium") => 2,
+        Some("large") => 3,
+        v => gen_refuse!("{}: a list content image's symbol scale {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    };
+    let clear = g.system("clearColor")?;
+    let label = g.system("labelColor")?;
+    let c = g.obj("UIListContentConfiguration");
+    let ip = g.obj("UIListContentImageProperties");
+    g.nil(ip, "image");
+    let sc = g.obj("UIImageSymbolConfiguration");
+    g.i(sc, "UISymbolScale", scale);
+    g.s(sc, "UITextStyle", "UICTFontTextStyleBody");
+    g.r(ip, "preferredSymbolConfiguration", sc);
+    g.flag(ip, "hasCustomized-preferredSymbolConfiguration", false);
+    g.nil(ip, "tintColor");
+    for k in ["tintColor", "tintColorTransformerIdentifier", "cornerRadius", "reservedLayoutSize", "maximumSize", "accessibilityIgnoresInvertColors", "strokeColor", "strokeColorTransformerIdentifier", "strokeWidth"] {
+        g.flag(ip, &format!("hasCustomized-{k}"), false);
+    }
+    g.i(ip, "tintColorTransformerIdentifier", 0);
+    g.f64(ip, "cornerRadius", 0.0);
+    g.geom(ip, "reservedLayoutSize", &[0.0, 0.0]);
+    g.geom(ip, "maximumSize", &[0.0, 0.0]);
+    g.flag(ip, "accessibilityIgnoresInvertColors", false);
+    g.r(ip, "strokeColor", clear);
+    g.i(ip, "strokeColorTransformerIdentifier", 0);
+    g.f64(ip, "strokeWidth", 0.0);
+    g.r(c, "imageProperties", ip);
+    let text = g.a(conf, "text");
+    for (key, style, t) in [("textProperties", "UICTFontTextStyleBody", text), ("secondaryTextProperties", "UICTFontTextStyleCaption1", None)] {
+        let tp = g.obj("UIListContentTextProperties");
+        match t {
+            Some(t) => {
+                let s = g.string(t);
+                g.r(tp, "text", s);
+            }
+            None => g.nil(tp, "text"),
+        }
+        let f = g.resolved_style_font(style)?;
+        g.r(tp, "font", f);
+        g.r(tp, "color", label);
+        for k in ["font", "color", "colorTransformerIdentifier", "alignment", "lineBreakMode", "numberOfLines", "adjustsFontSizeToFitWidth", "minimumScaleFactor", "allowsDefaultTighteningForTruncation", "adjustsFontForContentSizeCategory", "showsExpansionTextWhenTruncated", "transform", "marqueeWhenAncestorFocused"] {
+            g.flag(tp, &format!("hasCustomized-{k}"), false);
+        }
+        g.i(tp, "colorTransformerIdentifier", 0);
+        g.i(tp, "alignment", 0);
+        g.i(tp, "lineBreakMode", 4);
+        g.nil(tp, "attributedText");
+        g.i(tp, "numberOfLines", 0);
+        g.flag(tp, "adjustsFontSizeToFitWidth", false);
+        g.f64(tp, "minimumScaleFactor", 0.0);
+        g.flag(tp, "allowsDefaultTighteningForTruncation", false);
+        g.flag(tp, "adjustsFontForContentSizeCategory", true);
+        g.flag(tp, "showsExpansionTextWhenTruncated", true);
+        g.i(tp, "transform", 0);
+        g.flag(tp, "marqueeWhenAncestorFocused", false);
+        g.r(c, key, tp);
+    }
+    g.i(c, "axesPreservingSuperviewLayoutMargins", 1);
+    g.s(c, "directionalLayoutMargins", "{11, 16, 11, 8}");
+    g.flag(c, "prefersSideBySideTextAndSecondaryText", false);
+    g.f64(c, "imageToTextPadding", pad);
+    g.f64(c, "textToSecondaryTextHorizontalPadding", 0.0);
+    g.f64(c, "textToSecondaryTextVerticalPadding", 0.0);
+    g.flag(c, "enforcesMinimumHeight", true);
+    for (k, v) in [("axesPreservingSuperviewLayoutMargins", false), ("directionalLayoutMargins", false), ("prefersSideBySideTextAndSecondaryText", true), ("imageToTextPadding", true), ("textToSecondaryTextHorizontalPadding", true), ("textToSecondaryTextVerticalPadding", true), ("enforcesMinimumHeight", false)] {
+        g.flag(c, &format!("hasCustomized-{k}"), v);
+    }
+    g.f64(c, "alpha", 1.0);
+    g.i(c, "defaultStyle", 0);
+    g.i(c, "defaultStyle_v2", 0);
+    g.flag(c, "isSidebarStyle", false);
+    g.r(o, "configuration", c);
+    Ok(o)
 }
 
 /// A static table's sections: a UITableViewDataSource of sections of rows, each row a cell (the cells are no
@@ -1654,7 +1782,12 @@ fn static_sections<'a>(g: &mut G<'a>, el: &'a El) -> R<()> {
             let t = g.text(t, &format!("{id}.headerTitle"));
             g.r(sec, "UITableSectionHeaderTitle", t);
         }
-        if let Some(t) = g.a(s, "footerTitle") {
+        // (a title with line breaks is a <string> element)
+        let footer = match g.keyed(s, "string", "footerTitle") {
+            Some(e) => Some(e.text.as_deref().unwrap_or("")),
+            None => g.a(s, "footerTitle"),
+        };
+        if let Some(t) = footer {
             let t = g.text(t, &format!("{id}.footerTitle"));
             g.r(sec, "UITableSectionFooterTitle", t);
         }
@@ -1820,7 +1953,8 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     // a cell without a background color whose selection style isn't the default (or a custom cell that is no
     // subclass) gets the system background
     let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
-    if !own_bg && (el.get("selectionStyle") != Some("default") || !el.has("customClass") && !el.has("style")) {
+    let list = g.b.cls(cv) == "UIListContentView";
+    if !own_bg && !list && (el.get("selectionStyle") != Some("default") || !el.has("customClass") && !el.has("style")) {
         let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
         let plain = g.system("tableCellPlainBackgroundColor")?;
         let v = g.obj("_UISystemBackgroundView");
@@ -1842,7 +1976,12 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
         }
         g.nil(o, "UISystemBackgroundView");
     }
-    g.nil(o, "UIContentConfigurationView");
+    if list {
+        g.s(o, "UIContentConfigurationIdentifier", "UIListContentConfiguration");
+        g.r(o, "UIContentConfigurationView", cv);
+    } else {
+        g.nil(o, "UIContentConfigurationView");
+    }
     g.r(o, "UIContentView", cv);
     for (key, attr) in [("UITextLabel", "textLabel"), ("UIDetailTextLabel", "detailTextLabel"), ("UIImageView", "imageView")] {
         match g.a(el, attr).and_then(|id| g.ids.get(id).copied()) {

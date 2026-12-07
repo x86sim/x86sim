@@ -155,6 +155,8 @@ pub struct G<'a> {
     pub ref_items: HashMap<usize, Vec<(&'static str, usize)>>,
     /// a static table's data source (a top-level object of the view nib, the controller's staticDataSource)
     pub static_ds: Option<usize>,
+    /// a contained controller's scene objects: top-level objects after the container
+    pub extra_late: Vec<usize>,
     /// table and collection view cells (their segues are selection segues)
     pub cells: Vec<usize>,
 }
@@ -206,6 +208,7 @@ impl<'a> G<'a> {
             constant_copies: 2,
             ref_items: HashMap::new(),
             static_ds: None,
+            extra_late: vec![],
             cells: vec![],
         }
     }

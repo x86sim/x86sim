@@ -392,6 +392,7 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
     top.extend([fo, fr, sb]);
     top.extend(std::mem::take(&mut g.extra_top));
     top.push(c);
+    top.extend(std::mem::take(&mut g.extra_late));
     g.resolve_items()?;
     let (mut conns, mut late) = (vec![], vec![]);
     for cn in std::mem::take(&mut g.conns) {
@@ -464,8 +465,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
         g.s(o, "UINibName", &vn);
         g.pending_ext.push((d, up, vc));
     }
-    // the scene's extra top-level objects: kept alive by the controller, in this nib
+    // the scene's extra top-level objects: kept alive by the controller, in this nib (their connections after the
+    // controller's outlets; a contained controller's after its container in the top-level objects)
     let extras = board.extras.get(id).cloned().unwrap_or_default();
+    let n0 = g.conns.len();
     if !extras.is_empty() {
         let mut objs = vec![];
         for e in extras {
@@ -473,8 +476,9 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
         }
         let a = g.array("NSArray", &objs);
         g.r(o, "UITopLevelObjectsToKeepAliveFromStoryboard", a);
-        g.extra_top.extend(objs);
+        if parent.is_some() { g.extra_late.extend(objs) } else { g.extra_top.extend(objs) }
     }
+    let extra_conns: Vec<Conn> = g.conns.drain(n0..).collect();
     if let Some(si) = g.a(vc, "storyboardIdentifier") {
         g.s(o, "UIStoryboardIdentifier", si);
         if g.yes(vc, "useStoryboardIdentifierAsRestorationIdentifier") {
@@ -519,6 +523,14 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     }
     if g.no(vc, "clearsSelectionOnViewWillAppear") {
         g.flag(o, "UIClearsSelectionOnViewWillAppear", false);
+    }
+    // a popover's content size: the preferred content size
+    if let Some(v) = g.keyed(vc, "value", "contentSizeForViewInPopover") {
+        if g.a(v, "type") != Some("size") {
+            gen_refuse!("{}: a contentSizeForViewInPopover that is no size", g.path);
+        }
+        let (w, h) = (g.num(v, "width")?.unwrap_or(0.0), g.num(v, "height")?.unwrap_or(0.0));
+        g.geom(o, "UIPreferredContentSize", &[w, h]);
     }
     if let Some(sz) = g.keyed(vc, "size", "freeformSize") {
         g.skip(sz, &["width", "height"]);
@@ -659,6 +671,7 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
             }
         }
     }
+    g.conns.extend(extra_conns);
     let sbo = g.outlet("storyboard", o, sb);
     g.conns.insert(0, Conn::Made(sbo));
     if vc.find("userDefinedRuntimeAttributes").is_some() {
@@ -843,6 +856,13 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         g.geom(o, "UIViewLayoutMargins", &[0.0; 4]);
         g.flag(o, "UIViewLayoutMarginsAreDirectional", true);
     }
+    if g.yes(el, "preservesSuperviewLayoutMargins") {
+        g.flag(o, "UIViewPreservesSuperviewMargins", true);
+        g.i(o, "UIViewPreservesSpecificSuperviewMargins", 15);
+    }
+    if g.yes(el, "largeTitles") {
+        g.flag(o, "UIBarPrefersLargeTitles", true);
+    }
     if g.no(el, "insetsLayoutMarginsFromSafeArea") {
         g.i(o, "UIViewInsetsLayoutMarginsFromSafeArea", 0);
     }
@@ -873,7 +893,7 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
     }
     if let Some(ta) = g.keyed(el, "textAttributes", "largeTitleTextAttributes") {
         let d = text_attributes(g, ta)?;
-        g.r(o, "UILargeTitleTextAttributes", d);
+        g.r(o, "UIBarLargeTitleTextAttributes", d);
     }
     g.i(o, "UIBarPosition", 2);
     g.i(o, "UIBarTranslucence", if g.no(el, "translucent") { 2 } else { 1 });

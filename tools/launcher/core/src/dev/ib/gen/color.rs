@@ -440,6 +440,27 @@ impl<'a> G<'a> {
         self.f64(f, "NSSize", size);
     }
 
+    /// A text style's font as UIKit resolves it at the default content size (a list content configuration's): the
+    /// style's face at UIKit's size, its descriptor naming the size category, the style and the size
+    pub fn resolved_style_font(&mut self, style: &str) -> R<usize> {
+        let (Some(&(_, name, traits, ns)), Some(size)) = (TEXT_STYLES.iter().find(|s| s.0 == style), text_style_size(style)) else {
+            gen_refuse!("{}: the text style {style} isn't one x86Sim's ibtool knows", self.path)
+        };
+        let f = self.obj("UIFont");
+        self.s(f, "UIFontName", name);
+        let desc = self.obj("UIFontDescriptor");
+        let (kc, vc) = (self.string("NSCTFontSizeCategoryAttribute"), self.number_i(3));
+        let (ku, vu) = (self.string("NSCTFontUIUsageAttribute"), self.string(style));
+        let (ks, vs) = (self.string("NSFontSizeAttribute"), self.number_f(size));
+        let attrs = self.dict("NSDictionary", &[(kc, vc), (ku, vu), (ks, vs)]);
+        self.r(desc, "UIFontDescriptorAttributes", attrs);
+        self.i(desc, "UIFontDescriptorOptions", 2147517444);
+        self.r(f, "UIFontDescriptor", desc);
+        self.f64(f, "UIFontPointSize", size);
+        self.font_tail(f, name, ns, traits, true);
+        Ok(f)
+    }
+
     /// The regular system font at `size`, pooled like a document's
     pub fn default_font(&mut self, size: f64) -> R<usize> {
         let el: &'static El = Box::leak(Box::new(El { tag: "fontDescription".into(), attrs: vec![("type".into(), "system".into()), ("pointSize".into(), crate::dev::py::fmt_g(size, 6))], ..Default::default() }));
