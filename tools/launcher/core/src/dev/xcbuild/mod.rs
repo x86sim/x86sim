@@ -452,6 +452,82 @@ impl Build {
         }
         d
     }
+
+    /// A Mac's disk ignores case: there <openssl/bio.h> is OpenSSL.framework's bio.h (clang looks for
+    /// openssl.framework in each -F dir) and <endian.h> the SDK's Endian.h (React Native's quick-crypto includes both
+    /// so). A directory of lowercase-named links, searched last (-idirafter): to the Headers of the mixed-case
+    /// frameworks in the target's framework search paths (an xcframework's slice for this platform) and to the SDK's
+    /// mixed-case usr/include entries that have no lowercase twin. None when there are none
+    fn case_aliases(&self, s: &Settings) -> Option<String> {
+        let mut links = std::collections::BTreeMap::new();
+        for v in s.list("FRAMEWORK_SEARCH_PATHS") {
+            let d = path::join(&s.get("SRCROOT"), v.trim_end_matches("/**"));
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let (stem, ext) = path::splitext(&name);
+                let headers = match ext {
+                    ".framework" => Some(path::join(&path::join(&d, &name), "Headers")),
+                    ".xcframework" => self.xcframework_slice(&path::join(&d, &name)).map(|f| path::join(&f, "Headers")),
+                    _ => None,
+                };
+                if let Some(h) = headers.filter(|h| stem.to_lowercase() != stem && Path::new(h).is_dir()) {
+                    links.entry(stem.to_lowercase()).or_insert(h);
+                }
+            }
+        }
+        let inc = path::join(&self.sdkroot, "usr/include");
+        for e in std::fs::read_dir(&inc).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lower = name.to_lowercase();
+            if lower != name && (name.ends_with(".h") || e.path().is_dir()) && !Path::new(&inc).join(&lower).exists() {
+                links.entry(lower).or_insert_with(|| path::join(&inc, &name));
+            }
+        }
+        if links.is_empty() {
+            return None;
+        }
+        let dir = path::join(&s.get("TARGET_TEMP_DIR"), "case-aliases");
+        std::fs::create_dir_all(&dir).ok()?;
+        for (n, h) in links {
+            let l = Path::new(&dir).join(n);
+            if std::fs::read_link(&l).ok().as_deref() != Some(Path::new(&h)) {
+                let _ = std::fs::remove_file(&l);
+                std::os::unix::fs::symlink(&h, &l).ok()?;
+            }
+        }
+        Some(dir)
+    }
+
+    /// The framework of an .xcframework for this platform (Info.plist's AvailableLibraries)
+    fn xcframework_slice(&self, xcf: &str) -> Option<String> {
+        let info = plist::Value::from_file(path::join(xcf, "Info.plist")).ok()?;
+        let libs = info.as_dictionary()?.get("AvailableLibraries")?.as_array()?.clone();
+        libs.iter().filter_map(plist::Value::as_dictionary).find_map(|l| {
+            let get = |k: &str| l.get(k).and_then(plist::Value::as_string).unwrap_or("");
+            (get("SupportedPlatform") == self.os && get("SupportedPlatformVariant") == self.env)
+                .then(|| path::join(&path::join(xcf, get("LibraryIdentifier")), get("LibraryPath")))
+        })
+    }
+
+    /// A directory with swiftToCxx/_SwiftCxxInteroperability.h, found before the toolchain's by the header a Swift
+    /// module writes for C++ (<swiftToCxx/...> first): the toolchain's, its Debug-only `used` on inline thunks taken
+    /// off. Apple's clang does not instantiate a class template's used member functions with the class; the Linux
+    /// clang does (upstream LLVM, PR17480), and swift::Optional<T>'s thunks then instantiate Optional<Optional<T>>
+    /// without end ("recursive template instantiation exceeded maximum depth": React Native Nitro modules). None when
+    /// the toolchain has no such header
+    fn cxx_interop_include(&self) -> Option<String> {
+        let real = path::join(&self.toolchain, "usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h");
+        if !Path::new(&real).is_file() {
+            return None;
+        }
+        let d = path::join(&self.dd, "xcbuild/swift-cxx-interop");
+        let text = format!(
+            "// x86Sim: {real} for a clang that instantiates used members of class templates\n#pragma once\n#pragma clang system_header\n#include \"{real}\"\n#undef SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n#define SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n"
+        );
+        std::fs::create_dir_all(path::join(&d, "swiftToCxx")).ok()?;
+        gen::write_if_changed(&path::join(&d, "swiftToCxx/_SwiftCxxInteroperability.h"), text.as_bytes()).ok()?;
+        Some(d)
+    }
 }
 
 // Xcode's own settings: KEY=VALUE;... with {name}s filled in by defaults()

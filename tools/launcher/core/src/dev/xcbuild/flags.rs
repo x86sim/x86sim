@@ -87,6 +87,29 @@ impl Build {
         if s.yes("GCC_GENERATE_DEBUGGING_SYMBOLS", true) && opt == "0" {
             add("-g");
         }
+        // Xcode's implicit-conversion warnings (Clang.xcspec): -Wno-conversion unless asked for, then each kind as its
+        // setting says (by default as the suspicious-conversion one). A kind so named is a warning, not clang's
+        // default error: C's int <-> pointer conversions build in Xcode (React Native's push-notification-ios)
+        if lang != "assembler" {
+            let suspicious = Some(s.get("CLANG_WARN_SUSPICIOUS_IMPLICIT_CONVERSION")).filter(|v| !v.is_empty()).unwrap_or_else(|| "NO".into());
+            for (key, w) in [
+                ("SUSPICIOUS_IMPLICIT", "conversion"),
+                ("CONSTANT", "constant-conversion"),
+                ("INT", "int-conversion"),
+                ("BOOL", "bool-conversion"),
+                ("ENUM", "enum-conversion"),
+                ("FLOAT", "float-conversion"),
+                ("NON_LITERAL_NULL", "non-literal-null-conversion"),
+                ("OBJC_LITERAL", "objc-literal-conversion"),
+            ] {
+                let v = Some(s.get(&format!("CLANG_WARN_{key}_CONVERSION"))).filter(|v| !v.is_empty()).unwrap_or_else(|| suspicious.clone());
+                add(&match v.as_str() {
+                    "YES" => format!("-W{w}"),
+                    "YES_ERROR" => format!("-Werror={w}"),
+                    _ => format!("-Wno-{w}"),
+                });
+            }
+        }
         let yes = |k: &str, d: bool| s.yes(k, d);
         for (on, flag) in [
             (yes("GCC_NO_COMMON_BLOCKS", false), "-fno-common"),
@@ -110,6 +133,7 @@ impl Build {
         f.extend(hmaps.iter().cloned());
         f.extend(["-I".into(), format!("{}/include", s.get("BUILT_PRODUCTS_DIR"))]);
         if cxx {
+            f.extend(self.cxx_interop_include().into_iter().flat_map(|d| ["-isystem".into(), d]));
             f.extend(["-isystem".into(), self.toolchain_include()]);
         }
         f.extend(self.search(s, "SYSTEM_HEADER_SEARCH_PATHS", "-isystem"));
@@ -119,6 +143,7 @@ impl Build {
         f.extend(["-I".into(), format!("{derived}/{}", self.arch), "-I".into(), derived, "-F".into(), s.get("BUILT_PRODUCTS_DIR")]);
         f.extend(self.search(s, "SYSTEM_FRAMEWORK_SEARCH_PATHS", "-iframework"));
         f.extend(self.search(s, "FRAMEWORK_SEARCH_PATHS", "-F"));
+        f.extend(self.case_aliases(s).into_iter().flat_map(|d| ["-idirafter".into(), d]));
         let pch = s.get("GCC_PREFIX_HEADER");
         if !pch.is_empty() && lang != "assembler" {
             f.extend(["-include".into(), path::join(&s.get("SRCROOT"), &pch)]);
@@ -193,6 +218,10 @@ impl Build {
         // Swift / C++ interoperability (React Native Nitro modules), its clang in the target's C++ standard, as Xcode's
         if s.get("SWIFT_OBJC_INTEROP_MODE") == "objcxx" {
             add(&["-cxx-interoperability-mode=default"]);
+            // -I: the importer's own -isystem <resource dir> comes before any -Xcc -isystem
+            if let Some(d) = self.cxx_interop_include() {
+                add(&["-Xcc", "-I", "-Xcc", &d]);
+            }
             let std = s.get("CLANG_CXX_LANGUAGE_STANDARD");
             if !std.is_empty() && std != "compiler-default" {
                 add(&["-Xcc", &format!("-std={}", std.replace("c++0x", "c++11").replace("gnu++0x", "gnu++11"))]);

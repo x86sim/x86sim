@@ -2058,8 +2058,7 @@
    ],
    "extensions": [
     "com.apple.share-services"
-   ],
-   "toolchain": "react-native-nitro-modules: the C++ interop header the swift.org compiler writes (NitroModules-Swift.h) recurses without end in swift::Optional<String.Index> templates; react-native-rsa-native's bridging header includes \"RCTBridgeModule.h\", not found with React Native 0.86's prebuilt core"
+   ]
   }
  ]
 }
