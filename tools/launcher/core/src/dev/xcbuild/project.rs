@@ -135,6 +135,22 @@ impl Project {
         }
     }
 
+    /// The paths of the project's file references in its group tree's order (depth first, as the navigator lists
+    /// them), those in no target included
+    pub fn file_paths(&self, built_products: &str, sdkroot: &str) -> Vec<String> {
+        fn walk(p: &Project, id: &str, bp: &str, sdk: &str, out: &mut Vec<String>) {
+            let o = p.obj(id);
+            match s(o, "isa") {
+                "PBXGroup" => ids(o, "children").for_each(|c| walk(p, c, bp, sdk, out)),
+                "PBXFileReference" => out.extend(p.ref_path(id, Some(bp), Some(sdk))),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        walk(self, s(self.root(), "mainGroup"), built_products, sdkroot, &mut out);
+        out
+    }
+
     /// A configuration list's configuration NAME (else its default, else the first)
     pub fn config(&self, list: &str, name: &str) -> &Dictionary {
         let cl = self.obj(list);

@@ -402,6 +402,8 @@ impl Gen {
         }
         let proj = b.ws.targets[t].proj;
         let (mut all, mut project) = (BTreeMap::new(), BTreeMap::new());
+        // a framework's Public / Private header: Framework/Header.h in the project map
+        let (mut framework_names, mut phase_headers) = (HashMap::new(), vec![]);
         for o in (0..b.ws.targets.len()).filter(|&o| b.ws.targets[o].proj == proj) {
             let omod = b.ws.targets[o].s.get("PRODUCT_MODULE_NAME");
             let framework = b.ws.targets[o].kind == Kind::Framework;
@@ -409,7 +411,10 @@ impl Gen {
                 for (p, fs, ..) in b.phase_files(o, ph).into_iter().filter(|f| header(&f.0)) {
                     let base = path::basename(&p).to_string();
                     let role = header_role(fs);
-                    project.entry(base.clone()).or_insert_with(|| if framework && role != "Project" { in_framework(&omod, &base) } else { entry(&p) });
+                    if framework && role != "Project" {
+                        framework_names.entry(p.clone()).or_insert_with(|| in_framework(&omod, &base));
+                    }
+                    phase_headers.push(p.clone());
                     if role == "Project" || self.through_vfs(b, o, role) {
                         continue;
                     }
@@ -419,6 +424,14 @@ impl Gen {
                     }
                 }
             }
+        }
+        // project-headers, as Xcode 27.2's: every header file reference of the project by name, in the group tree's
+        // order (the first of a name wins), those in no target's phase too (CocoaPods lists React Native's
+        // prebuilt core headers so: a pod's #import "RCTBridgeModule.h" finds it only this way)
+        let refs = b.ws.projects[proj].file_paths(&s.get("BUILT_PRODUCTS_DIR"), &b.sdkroot);
+        for p in refs.into_iter().filter(|p| header(p)).chain(phase_headers) {
+            let base = path::basename(&p).to_string();
+            project.entry(base).or_insert_with(|| framework_names.get(&p).cloned().unwrap_or_else(|| entry(&p)));
         }
         let tmp = s.get("TARGET_TEMP_DIR");
         let name = s.get("PRODUCT_NAME"); // Xcode's <PRODUCT_NAME>-own-target-headers.hmap, ...
