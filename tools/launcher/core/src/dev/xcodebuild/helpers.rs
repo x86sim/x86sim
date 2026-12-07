@@ -59,7 +59,8 @@ const PER_RUN: [&str; 4] = ["X86SIM_SWBUILD_EVENTS", "X86SIM_SWBUILD_REAL", "X86
 ///   that reads `\d` as BSD grep does and /usr/libexec/PlistBuddy;
 /// - macOS executables run, under Darling (macos.rs): the namespace's own binfmt_misc (`x86sim tool binfmt`, root there
 ///   with CAP_SYS_ADMIN, runs sweetpad as the user in a namespace below) hands them to `x86sim tool macho`.
-/// - Swift Build's universal platform (the first dir on script phases' PATH) is a tmp overlay with x86Sim's `swift`.
+/// - Swift Build's universal platform (the first dir on script phases' PATH) is a tmp overlay with x86Sim's `swift`;
+/// - /private/tmp, /private/var and /private/etc are the Mac's names for /tmp, /var and /etc.
 /// The wrappers are in DIR, this build's own (macos::wrappers): nothing outside the namespace changes, and builds by
 /// other x86sim binaries never see them. Darling runs rootless inside it. None when bwrap cannot make the namespace
 /// (the build then runs without it, with a line saying why)
@@ -69,8 +70,25 @@ pub fn namespace(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
         eprintln!("x86sim: {e:#}");
         return None;
     }
+    // the host's root entry by entry (its symlinks as they are), and the Mac's /private: tmp, var and etc, which
+    // script phases name (openHAB's SwiftFormat / SwiftLint caches in /private/tmp)
+    let mut a: Vec<String> = vec![];
+    for e in std::fs::read_dir("/").ok()?.flatten() {
+        let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        match std::fs::read_link(&p) {
+            Ok(t) => a.extend(["--symlink".into(), t.display().to_string(), format!("/{name}")]),
+            Err(_) if p.is_dir() => a.extend(["--dev-bind".into(), p.display().to_string(), format!("/{name}")]),
+            Err(_) => {}
+        }
+    }
+    if !std::path::Path::new("/private").exists() {
+        a.extend(["--dir", "/private"].map(String::from));
+        for d in ["tmp", "var", "etc"] {
+            a.extend(["--symlink".into(), format!("/{d}"), format!("/private/{d}")]);
+        }
+    }
     // root in the namespace (binfmt_misc's register file is its root's); `tool binfmt` runs sweetpad as the user again
-    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--uid", "0", "--gid", "0"].map(String::from).to_vec();
+    a.extend(["--uid", "0", "--gid", "0"].map(String::from));
     for (over, binds) in crate::dev::macos::overlays(dir)? {
         let over = over.display().to_string();
         a.extend(["--overlay-src".into(), over.clone(), "--tmp-overlay".into(), over]);
@@ -80,7 +98,7 @@ pub fn namespace(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
     }
     a.extend(["--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SETFCAP", "--die-with-parent", "--"].map(String::from));
     a.extend([tools::exe().display().to_string(), "tool".into(), "binfmt".into(), dir.join("macho").display().to_string()]);
-    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what && test -x /usr/libexec/PlistBuddy && test -e /proc/sys/fs/binfmt_misc/macho-x86_64 && echo 7 | grep -q '^\\d$'"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = Command::new(&bwrap).args(&a).args(["/bin/sh", "-c", "test -x /usr/bin/what && test -x /usr/libexec/PlistBuddy && test -d /private/tmp/ && test -e /proc/sys/fs/binfmt_misc/macho-x86_64 && echo 7 | grep -q '^\\d$'"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
         eprintln!("x86sim: bwrap cannot give Swift Build its namespace here (unprivileged user namespaces with overlayfs and binfmt_misc are needed); Core ML models and macOS programs in script phases will not build");
         return None;
