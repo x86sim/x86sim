@@ -1747,7 +1747,8 @@
     "com.apple.usernotifications.service",
     "com.apple.watchkit",
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "toolchain": "x86Sim's ibtool: Main.storyboard has a navigation root controller with a storyboardIdentifier of its own (Apple writes it a nib of its own too) and table cells whose selection style / system background views the general compiler does not archive as Apple's; sweetpad's fallback ibtool refuses its displayP3 colors"
   },
   {
    "id": "openhab-watch",
@@ -1850,7 +1851,8 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "toolchain": "Xcode 27's project.xcproj format (JSON, no project.pbxproj): sweetpad 0.1.29 and 0.1.36 cannot translate it for Swift Build"
   },
   {
    "id": "bsuir-schedule-watch",
@@ -1877,7 +1879,8 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "toolchain": "Xcode 27's project.xcproj format (JSON, no project.pbxproj): sweetpad 0.1.29 and 0.1.36 cannot translate it for Swift Build"
   },
   {
    "id": "house-control",
@@ -1925,6 +1928,9 @@
    "scheme": "Clendar",
    "device": "iphone",
    "tier": 2,
+   "prep": [
+    "run:pod install"
+   ],
    "frameworks": [
     "ClockKit",
     "Combine",
@@ -1985,7 +1991,8 @@
     "UniformTypeIdentifiers",
     "os"
    ],
-   "extensions": []
+   "extensions": [],
+   "toolchain": "Core Data mapping models (Delta/Database/Model/Migrations, 15 .xcmappingmodel): sweetpad's mapc refuses entities with uniqueness constraints (SaveState); a Linux mapc needs Core Data's entity version hash with constraints"
   },
   {
    "id": "trio",
@@ -2034,7 +2041,8 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ]
+   ],
+   "toolchain": "Core Data mapping model LoopKit Modelv5ToModelv6.xcmappingmodel: sweetpad's mapc refuses entities with uniqueness constraints (PumpEvent); a Linux mapc needs Core Data's entity version hash with constraints"
   },
   {
    "id": "joplin",
@@ -2053,7 +2061,8 @@
    ],
    "extensions": [
     "com.apple.share-services"
-   ]
+   ],
+   "toolchain": "react-native-nitro-modules: the C++ interop header the swift.org compiler writes (NitroModules-Swift.h) recurses without end in swift::Optional<String.Index> templates; react-native-rsa-native's bridging header includes \"RCTBridgeModule.h\", not found with React Native 0.86's prebuilt core"
   }
  ]
 }
