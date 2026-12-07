@@ -39,6 +39,7 @@ pub mod flutter;
 pub mod ib;
 pub mod macos;
 pub mod intentbuilder;
+pub mod mapc;
 pub mod momc;
 pub mod nosdk;
 pub mod pbxproj;

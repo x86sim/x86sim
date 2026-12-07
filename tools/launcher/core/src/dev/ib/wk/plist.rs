@@ -1,5 +1,5 @@
 //! Binary property lists laid out byte for byte as Foundation writes the ones ibtool's WatchKit compiler makes
-//! (CFBinaryPlistWrite over NSMutableDictionaries).
+//! (CFBinaryPlistWrite over NSMutableDictionaries), and NSKeyedArchiver's archives (mapc).
 //!
 //! Key order: each dictionary iterates in its hash table's order. The table is CFBasicHash's (CFStringHash % size,
 //! linear probing, sizes 3, 7, 13, 23, ... with capacities 3, 6, 11, 19, ...); a table that grows is rebuilt from the
@@ -10,7 +10,7 @@
 //! own object, and a constant is never the tagged string with its contents. Integers and integral doubles made at
 //! run time are tagged NSNumbers (shared by value); constant numbers are one object each; other doubles are their
 //! own. Booleans and the empty array (singletons the writer doesn't unique) append an object every time they come
-//! up, and every reference points at the first.
+//! up, and every reference points at the first; so do a keyed archive's UIDs, per value.
 use crate::dev::ib::keyorder::cf_str_hash;
 
 /// Which object a string or double is, for the writer's uniquing
@@ -37,6 +37,13 @@ pub enum V {
     Dict(Vec<(V, V)>, bool),
     /// a dictionary entry's value when the key was removed right after it was set (written nowhere)
     Gone,
+    Data(Vec<u8>),
+    /// a keyed archive's object number (CFKeyedArchiverUID)
+    Uid(u64),
+    /// an integer of a keyed archive, with its CFNumber's width: one object per width and value
+    Num(i64, u8),
+    /// a dictionary written in the order given (NSKeyedArchiver's top level)
+    Fixed(Vec<(V, V)>),
 }
 
 impl V {
@@ -163,6 +170,8 @@ enum Id<'a> {
     Bool(bool),
     EmptyArray,
     Obj(usize),
+    Uid(u64),
+    Width(u8, i64),
 }
 
 struct Walk<'a> {
@@ -185,6 +194,8 @@ impl<'a> Walk<'a> {
             V::Real(f, _) if f.fract() == 0.0 && f.abs() < (1u64 << 55) as f64 => Some(Id::Num(f.to_bits())),
             V::Str(_, Who::Obj(n)) | V::Real(_, Who::Obj(n)) => Some(Id::Obj(*n)),
             V::Bool(b) => Some(Id::Bool(*b)),
+            V::Uid(u) => Some(Id::Uid(*u)),
+            V::Num(i, w) => Some(Id::Width(*w, *i)),
             V::Array(a) if a.is_empty() => Some(Id::EmptyArray),
             _ => None,
         }
@@ -194,7 +205,7 @@ impl<'a> Walk<'a> {
         let n = self.objs.len();
         match Self::id(v) {
             // singletons are appended every time; references go to the first
-            Some(id @ (Id::Bool(_) | Id::EmptyArray)) => {
+            Some(id @ (Id::Bool(_) | Id::EmptyArray | Id::Uid(_))) => {
                 let first = *self.shared.entry(id).or_insert(n);
                 self.refs.insert(v, first);
                 self.objs.push(v);
@@ -219,6 +230,10 @@ impl<'a> Walk<'a> {
                 order.iter().for_each(|&i| self.flatten(&d[i].0));
                 order.iter().for_each(|&i| self.flatten(&d[i].1));
                 self.orders.insert(v, order);
+            }
+            V::Fixed(d) => {
+                d.iter().for_each(|(k, _)| self.flatten(k));
+                d.iter().for_each(|(_, x)| self.flatten(x));
             }
             _ => {}
         }
@@ -270,11 +285,11 @@ pub fn binary(v: &V) -> Vec<u8> {
                 u.iter().for_each(|c| out.extend(c.to_be_bytes()));
             }
             V::Bool(b) => out.push(if *b { 9 } else { 8 }),
-            V::Int(i) if *i < 0 => {
+            V::Int(i) | V::Num(i, _) if *i < 0 => {
                 out.push(0x13);
                 out.extend(i.to_be_bytes());
             }
-            V::Int(i) => {
+            V::Int(i) | V::Num(i, _) => {
                 let s = size_of(*i as u64);
                 out.push(0x10 | s.trailing_zeros() as u8);
                 out.extend(be(*i as u64, s));
@@ -289,6 +304,20 @@ pub fn binary(v: &V) -> Vec<u8> {
             }
             // removed entries are left out of the order, so never flattened
             V::Gone => unreachable!(),
+            V::Data(b) => {
+                write_size(&mut out, 0x40, b.len());
+                out.extend(b);
+            }
+            V::Uid(u) => {
+                let s = size_of(*u);
+                out.push(0x80 | (s - 1) as u8);
+                out.extend(be(*u, s));
+            }
+            V::Fixed(d) => {
+                write_size(&mut out, 0xD0, d.len());
+                d.iter().for_each(|(k, _)| out.extend(r(k)));
+                d.iter().for_each(|(_, x)| out.extend(r(x)));
+            }
             V::Dict(d, _) => {
                 let order = &w.orders[&(*obj as *const V)];
                 write_size(&mut out, 0xD0, order.len());

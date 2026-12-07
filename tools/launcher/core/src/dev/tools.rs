@@ -114,6 +114,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "libtool", places: &[], run: super::build::shells::libtool },
     Tool { name: "ibtool", places: &[Place::SdkPlatforms], run: super::ib::run },
     Tool { name: "momc", places: &[Place::SdkPlatforms], run: super::momc::run },
+    Tool { name: "mapc", places: &[Place::SdkPlatforms], run: super::mapc::run },
     Tool { name: "metal", places: &[Place::SdkDeveloper, Place::SdkPlatforms], run: super::shims::metal },
     Tool { name: "metallib", places: &[Place::SdkDeveloper, Place::SdkPlatforms], run: super::shims::metallib },
     Tool { name: "coremlc", places: &[Place::SdkPlatforms], run: super::coremlc::run },
@@ -121,6 +122,22 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "what", places: &[], run: super::what::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
 ];
+
+/// sweetpad's `tool` run on `argv` (input ours refuses, `note` said why), when Swift Build is installed: its exit status
+pub fn sweetpad(tool: &str, argv: &[String], note: &str) -> Option<i32> {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    // Swift Build runs build tasks with its own environment (no swiftbuild dir of its own): setup leaves a `sweetpad` link
+    // next to the SDK's tool wrappers
+    let mut cands: Vec<PathBuf> = dirs(Place::SdkPlatforms).into_iter().map(|d| d.join("sweetpad")).collect();
+    cands.push(super::setup::swiftbuild::swiftbuild_dir().join("current/sweetpad"));
+    let exec = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+    let sp = cands.into_iter().find(exec)?;
+    eprintln!("{note}");
+    // sweetpad is one binary for its tools: it acts as the one argv[0] names
+    let real = std::fs::canonicalize(&sp).unwrap_or(sp);
+    let st = std::process::Command::new(real).arg0(tool).args(argv).status().ok()?;
+    Some(st.code().unwrap_or_else(|| 256 - st.signal().unwrap_or(0)) & 0xff)
+}
 
 /// A tool's arguments as text
 pub fn strings(argv: Vec<OsString>) -> Vec<String> {
