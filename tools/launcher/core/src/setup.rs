@@ -160,7 +160,7 @@ pub fn checks() -> Vec<Check> {
     } else {
         check("Processor", if cores >= 4 { Level::Ok } else { Level::Warn }, format!("{model}, {cores} threads"), if cores >= 4 { "" } else { "4 or more threads recommended." })
     });
-    // kernel: overlayfs (Darling's container), PROCMAP_QUERY (6.11+, faster darlingserver)
+    // kernel: overlayfs (Darling's container), PROCMAP_QUERY (6.11+, or a backport: faster darlingserver)
     let rel = read("/proc/sys/kernel/osrelease").trim().to_string();
     let mut it = rel.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse::<u32>().ok());
     let (maj, min) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
@@ -169,8 +169,13 @@ pub fn checks() -> Vec<Check> {
         check("Linux kernel", Level::Fail, format!("{rel}: no overlayfs"), "Darling mounts each device's system with overlayfs: use a kernel with CONFIG_OVERLAY_FS.")
     } else if (maj, min) < (5, 15) {
         check("Linux kernel", Level::Warn, rel, "Linux 5.15 or newer recommended (developed on 6.x and 7.x).")
-    } else if (maj, min) < (6, 11) {
-        check("Linux kernel", Level::Ok, format!("{rel} (6.11+ is a little faster)"), "")
+    } else if !procmap_query() {
+        check(
+            "Linux kernel",
+            Level::Warn,
+            format!("{rel}: no PROCMAP_QUERY"),
+            "darlingserver reads /proc/<pid>/maps for every memory lookup, which slows boots: Linux 6.11 or newer recommended (Ubuntu 24.04: linux-generic-hwe-24.04).",
+        )
     } else {
         check("Linux kernel", Level::Ok, rel, "")
     });
@@ -312,6 +317,21 @@ pub fn checks() -> Vec<Check> {
         }
     });
     v
+}
+
+/// The kernel answers PROCMAP_QUERY (Linux 6.11+) on a `/proc/<pid>/maps` descriptor: darlingserver looks up a
+/// process's memory regions with it, and otherwise reads the whole maps text each time
+fn procmap_query() -> bool {
+    use std::os::fd::AsRawFd;
+    // _IOWR('f', 17, struct procmap_query), 104 bytes: size, query_flags, query_addr, then what the kernel fills in
+    const PROCMAP_QUERY: libc::c_ulong = 0xc068_6611;
+    let Ok(f) = std::fs::File::open("/proc/self/maps") else { return false };
+    let mut q = [0u64; 13];
+    q[0] = std::mem::size_of_val(&q) as u64;
+    q[2] = procmap_query as fn() -> bool as usize as u64;
+    // SAFETY: q is the size the request names, and the kernel writes only within it (no name or build-id buffers)
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), PROCMAP_QUERY, q.as_mut_ptr()) };
+    r == 0 || !matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOTTY | libc::EINVAL))
 }
 
 /// overlayfs (Darling's container): registered, or built as a module (a mount loads it, also in a user namespace; #35).

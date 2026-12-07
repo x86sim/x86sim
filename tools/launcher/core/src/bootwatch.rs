@@ -1,7 +1,10 @@
 //! A boot that stalls before its home screen (`guard`, run by every boot: crate::boot; A64_BOOTWATCH=0: off): the phone
 //! is restarted once. A boot counts as stalled when, its launchd_sim up and no home screen yet,
 //!   - no frame with anything on it came within `A64_STALL_NOFRAME` s (default 180: a boot takes 8-20 s, a fresh
-//!     device's first one up to a few minutes, with frames all along), or
+//!     device's first one up to a few minutes, with frames all along) and no process it had not run yet started in
+//!     the last `A64_STALL_NOPROGRESS` s (default 60): a first boot rendered on the CPU (no GPU) takes about 5 min
+//!     and starts new daemons all along, a hung one (every process waiting on a deadlocked darlingserver, spinning)
+//!     starts none, or
 //!   - the phone's processes used no CPU (under `A64_STALL_IDLE_CPU` %, default 5) for `A64_STALL_IDLE` s in a row
 //!     (default 30) after the first GRACE s: a slow boot is a busy one; a hung one sits in its run loops (a lost Mach
 //!     message or wakeup, a fresh device's LaunchServices database).
@@ -79,12 +82,12 @@ pub enum Verdict {
 }
 
 /// What the stall rules make of one moment of a boot: `uptime` s since launchd_sim started, a lit frame seen this boot,
-/// `idle_for` s without CPU in a row
-fn judge(uptime: f64, framed: bool, idle_for: f64, no_frame_s: f64, idle_s: f64) -> Option<String> {
-    if !framed && uptime >= no_frame_s {
-        return Some(format!("no frame {uptime:.0} s into the boot"));
+/// `idle_for` s without CPU in a row, `still_for` s since a process it had not run yet started
+fn judge(uptime: f64, framed: bool, idle_for: f64, still_for: f64, lim: &Limits) -> Option<String> {
+    if !framed && uptime >= lim.no_frame_s && still_for >= lim.no_progress_s {
+        return Some(format!("no frame {uptime:.0} s into the boot, no new process for {still_for:.0} s"));
     }
-    if uptime >= GRACE_S && idle_for >= idle_s {
+    if uptime >= GRACE_S && idle_for >= lim.idle_s {
         return Some(format!("no CPU for {idle_for:.0} s, {uptime:.0} s into the boot, before its home screen"));
     }
     None
@@ -98,12 +101,21 @@ fn home_input(inst: &Instance) -> Verdict {
     }
 }
 
+struct Limits {
+    no_frame_s: f64,
+    no_progress_s: f64,
+    idle_s: f64,
+}
+
 /// Watches a boot until it reaches home, stops, or stalls. `test` (A64_STALL_TEST=1): home never counts.
 pub fn watch(inst: &Instance, test: bool) -> Verdict {
-    let (no_frame_s, idle_s, idle_cpu) = (env_s("A64_STALL_NOFRAME", 180.0), env_s("A64_STALL_IDLE", 30.0), env_s("A64_STALL_IDLE_CPU", IDLE_CPU));
+    let lim = Limits { no_frame_s: env_s("A64_STALL_NOFRAME", 180.0), no_progress_s: env_s("A64_STALL_NOPROGRESS", 60.0), idle_s: env_s("A64_STALL_IDLE", 30.0) };
+    let idle_cpu = env_s("A64_STALL_IDLE_CPU", IDLE_CPU);
     let mut mon = instance::Monitor::default();
     let t0 = Instant::now();
     let (mut framed, mut idle_since): (bool, Option<Instant>) = (false, None);
+    // the names of the processes this boot has run (a respawning one is no progress), and when the last new one came
+    let (mut seen, mut new_at) = (std::collections::HashSet::new(), Instant::now());
     let mut boot = None;
     loop {
         let Some(st) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
@@ -117,18 +129,24 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
                 // another boot (restarted by someone else): start over
                 framed = false;
                 idle_since = None;
+                seen.clear();
             }
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
             // the first poll has no CPU figure yet (sampled between polls)
             let now = Instant::now();
+            for p in &st.procs {
+                if seen.insert(p.comm.clone()) {
+                    new_at = now;
+                }
+            }
             if st.cpu_pct < idle_cpu && t0.elapsed() > POLL / 2 {
                 idle_since.get_or_insert(now);
             } else {
                 idle_since = None;
             }
             let idle_for = idle_since.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-            if let Some(why) = judge(up, framed, idle_for, no_frame_s, idle_s) {
+            if let Some(why) = judge(up, framed, idle_for, now.duration_since(new_at).as_secs_f64(), &lim) {
                 // a shell that answers its reader is up: its home frame is only not recognised
                 if !test && crate::liveness::check(inst, b).responsive == Some(true) {
                     return home_input(inst);
@@ -225,15 +243,18 @@ mod tests {
 
     #[test]
     fn stall_rules() {
+        let lim = Limits { no_frame_s: 180.0, no_progress_s: 60.0, idle_s: 30.0 };
         // a busy boot with frames: never
-        assert_eq!(judge(400.0, true, 0.0, 180.0, 30.0), None);
-        // no frame: only after the limit
-        assert_eq!(judge(170.0, false, 0.0, 180.0, 30.0), None);
-        assert!(judge(181.0, false, 0.0, 180.0, 30.0).unwrap().starts_with("no frame"));
+        assert_eq!(judge(400.0, true, 0.0, 999.0, &lim), None);
+        // no frame: only after the limit, and once no new process has started for a while
+        assert_eq!(judge(170.0, false, 0.0, 170.0, &lim), None);
+        assert!(judge(181.0, false, 0.0, 60.0, &lim).unwrap().starts_with("no frame"));
+        // a slow boot (rendered on the CPU) still starting daemons: not yet
+        assert_eq!(judge(300.0, false, 0.0, 10.0, &lim), None);
         // idle: 30 s in a row, after the grace
-        assert_eq!(judge(40.0, true, 29.0, 180.0, 30.0), None);
-        assert!(judge(40.0, true, 30.0, 180.0, 30.0).unwrap().starts_with("no CPU for 30 s"));
-        assert_eq!(judge(15.0, true, 30.0, 180.0, 30.0), None);
+        assert_eq!(judge(40.0, true, 29.0, 0.0, &lim), None);
+        assert!(judge(40.0, true, 30.0, 0.0, &lim).unwrap().starts_with("no CPU for 30 s"));
+        assert_eq!(judge(15.0, true, 30.0, 0.0, &lim), None);
         let d = std::env::temp_dir().join(format!("bootwatch-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert!(!restarted_recently(&d));

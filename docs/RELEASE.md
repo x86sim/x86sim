@@ -23,7 +23,7 @@ runtime from Apple, pre-translates it and creates the first device.
 | Maps seed | the boot writes `runtimes/geo-seed` (geod's seed manifest; geod downloads Apple's resources itself) | no | nothing to ship |
 | AOT image | x86sim aot / Pre-translate page: built from the runtime, keyed by the translator's codegen version (read from libarm64jit.so's `g_build`, core/src/key.rs) | no | derived from Apple's code: local only |
 | First phone | `x86sim device create` / the hub's Add device; a fresh phone's first boot can stall once (the hub restarts it automatically) | no | |
-| Kernel | overlayfs (Darling's container), 6.11+ for PROCMAP_QUERY (faster darlingserver; older kernels fall back), no binfmt, no kernel module, no ptrace needs for normal use | - | |
+| Kernel | overlayfs (Darling's container), 6.11+ for PROCMAP_QUERY (faster darlingserver; older kernels fall back to `/proc/<pid>/maps`, slower, and `x86sim check` warns), no binfmt, no kernel module, no ptrace needs for normal use | - | |
 | GPU | Vulkan driver (NVIDIA proprietary, Mesa RADV/ANV) + loader; without one, software rendering. AMD (RADV): read-write access to `/dev/udmabuf`, else buffers are copied ([METAL.md](METAL.md)) | - | yes |
 
 ## 2. What goes where
@@ -144,7 +144,7 @@ as root) and check `DARLING_ID`.
 From the AppImage the hub opens on **Setup** until it was finished once (or while Darling / iOS are missing);
 it stays in the sidebar afterwards. The same steps from a terminal: `x86sim.AppImage aot setup check|install-darling|link-runtime DIR|done`.
 
-1. **This computer**: CPU (x86-64 with SSE4.1/POPCNT/CX16), kernel (overlayfs; 6.11+ noted), memory (16 GB
+1. **This computer**: CPU (x86-64 with SSE4.1/POPCNT/CX16), kernel (overlayfs; a warning without PROCMAP_QUERY, probed), memory (16 GB
    recommended, 8 minimum), disk (45 GB free for a download, 10 GB with a runtime), Vulkan (loader, a driver JSON,
    a GPU node; else a warning: software rendering), GPU buffers on AMD (`/dev/udmabuf` readable and writable; else a
    warning: buffers are copied), programs (curl, openssl, setsid, ip, ipsw, 7z), shared libraries,

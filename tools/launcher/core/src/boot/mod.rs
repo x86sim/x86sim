@@ -442,7 +442,7 @@ impl Boot {
         if prefetch {
             watches.push(self.prefetch_record(&root, &st, &jc));
         }
-        // a boot that stalls before home (no frame in 3 min, or no CPU for 30 s): diagnostics + one restart
+        // a boot that stalls before home (no frame in 3 min with no new process for 1 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
             info!(component = "bootwatch", "this boot restarts one that stalled: {why}");
         }
