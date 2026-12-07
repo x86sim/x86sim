@@ -222,9 +222,9 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
         g.i(c, "NSSecondAttributeV2", v2);
         g.i(c, "NSSecondAttribute", v1);
     }
-    // the margin's size at design time: the content view of a cell in a table view that is a controller's root view
-    // has 16 pt margins (the root view's), other views (a xib's top-level cell's, a cell in a table inside another
-    // view) 8
+    // the margin's size at design time: the content view of a prototype cell in a table view that is a controller's
+    // root view has 16 pt margins (the root view's), other views (a xib's top-level cell's, a cell in a table inside
+    // another view, a static table's cell) 8
     let top_cells: Vec<&str> = g.doc.find("objects").map_or(vec![], |o| o.kids.iter().filter_map(|k| k.get("id")).collect());
     let margin_of = |id: Option<&str>| {
         let item = id.and_then(|i| g.els.get(i).copied());
@@ -232,7 +232,7 @@ fn constraint<'a>(g: &mut G<'a>, el: &'a El, owner: usize) -> R<usize> {
             None | Some("") => g.els.get(owner_id(g, owner)).copied(),
             _ => item,
         };
-        let root_table = |cell: &str| g.doc.iter().into_iter().any(|t| t.tag == "tableView" && t.get("key") == Some("view") && t.iter().iter().any(|e| e.get("id") == Some(cell)));
+        let root_table = |cell: &str| g.doc.iter().into_iter().any(|t| t.tag == "tableView" && t.get("key") == Some("view") && t.get("dataMode") != Some("static") && t.iter().iter().any(|e| e.get("id") == Some(cell)));
         if item.is_some_and(|e| e.tag == "tableViewCellContentView" && e.get("tableViewCell").is_some_and(|c| !top_cells.contains(&c) && root_table(c))) {
             16.0
         } else {

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23727" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="rob-aa-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23721"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--The entry, without an identifier; it shows a scene of Refs.storyboard by reference-->
+        <scene sceneID="ros-aa-001">
+            <objects>
+                <viewController id="rob-aa-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="rov-aa-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="roa-aa-001"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <connections>
+                        <segue destination="rop-aa-001" kind="show" identifier="back" id="rog-aa-001"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="rof-aa-001" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ros-aa-002">
+            <objects>
+                <viewControllerPlaceholder storyboardName="Refs" referencedIdentifier="home" id="rop-aa-001" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="rof-aa-002" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ros-aa-003">
+            <objects>
+                <viewController storyboardIdentifier="detail" id="rob-aa-002" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="rov-aa-002">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="roa-aa-002"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="rof-aa-003" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ros-aa-004">
+            <objects>
+                <viewController storyboardIdentifier="embedded" id="rob-aa-003" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="rov-aa-003">
+                        <rect key="frame" x="0.0" y="0.0" width="361" height="200"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="roa-aa-003"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="rof-aa-004" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ros-aa-005">
+            <objects>
+                <viewController storyboardIdentifier="settings" id="rob-aa-004" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="rov-aa-004">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="roa-aa-004"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="rof-aa-005" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

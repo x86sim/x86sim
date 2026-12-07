@@ -2241,7 +2241,7 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         Some(e) => doc.find(&format!("scenes/scene/objects/*[@id='{e}']")).is_some_and(|el| el.has("storyboardIdentifier")),
         None => false,
     };
-    let order = keyorder::key_order(&identifiers);
+    let order = keyorder::dict_order(&identifiers);
     let entry = entry_id.map(|e| opt_get(&id_to_name, Some(e)).cloned());
     // the file is opened before its bytes are made: a refused plist leaves it empty
     let p = std::path::Path::new(&sbc).join("Info.plist");

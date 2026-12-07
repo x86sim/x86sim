@@ -38,12 +38,16 @@ pub fn bar_item<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
             g.flag(o, "UIIsSystemItem", true);
             g.i(o, "UISystemItem", n as i64);
         }
+        // (no style: Interface Builder's default, bordered; an explicit plain one is UIKit's default, not archived)
         let st = match g.a(el, "style") {
             Some("done") => 2,
-            Some("plain") | None => 1,
+            None => 1,
+            Some("plain") => 0,
             Some(v) => gen_refuse!("{}: barButtonItem style {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
         };
-        g.i(o, "UIStyle", st);
+        if st != 0 {
+            g.i(o, "UIStyle", st);
+        }
         if let Some(c) = g.color_key(el, "tintColor")? {
             g.r(o, "UITintColor", c);
         }

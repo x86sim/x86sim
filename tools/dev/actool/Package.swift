@@ -24,7 +24,8 @@ let package = Package(
         // tvOS image stacks with JPEG/HEIC layers get their flattened image (PineBoard aborts without one), standalone
         // .imagestacks compile under their own names.
         // A JPEG under a .png name is drawn as a bitmap (Productivity Pro), as actool 27.2.
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "53cf4cccceea0b593b51545a6816db1ebac8946c"),
+        // Icon Composer layers named by image-name-specializations (Delta's alternate icon), as actool 27.2.
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "171ecb22b222cc4efb151e925a9dfd1539813808"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [
