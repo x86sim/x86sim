@@ -228,7 +228,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     if let Some(conf) = list {
         let cv = el.kids.iter().find(|k| k.tag == "tableViewCellContentView" && k.get("key") == Some("contentView"));
         let Some(cv) = cv else { gen_refuse!("{}: a list content configuration without a content view", g.path) };
-        let c = list_content_view(g, cv, conf)?;
+        let c = list_content_view(g, cv, conf, fr)?;
         content_obj = Some(c);
         subs.push(c);
     } else if let Some((tag, cls)) = content {
@@ -324,6 +324,11 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Some(c) => g.r(o, "UIBackgroundColor", c),
         None if kind == Kind::ArScn => {
             let c = g.system("whiteColor")?;
+            g.r(o, "UIBackgroundColor", c);
+        }
+        // a grouped table without a color: the grouped background
+        None if kind == Kind::Table && !plain => {
+            let c = g.system("systemGroupedBackgroundColor")?;
             g.r(o, "UIBackgroundColor", c);
         }
         None => {}
@@ -485,7 +490,9 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
         g.f32(o, "UIAlpha", a);
     }
     // a fixed frame (Interface Builder's autoresizing layout) translates its mask whatever the attribute says
-    if g.no(el, "translatesAutoresizingMaskIntoConstraints") && el.get("fixedFrame") != Some("YES") {
+    // (a fixed frame, or a view Interface Builder gave an autoresizing mask of some flexibility, keeps translating it)
+    let masked = el.kids.iter().any(|k| k.tag == "autoresizingMask" && k.get("key") == Some("autoresizingMask") && k.attrs.iter().any(|(n, v)| n != "key" && v == "YES"));
+    if g.no(el, "translatesAutoresizingMaskIntoConstraints") && el.get("fixedFrame") != Some("YES") && !masked {
         g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
     }
     let pri = |g: &G<'a>, h: &str, v: &str, d: f64| -> R<Option<String>> {
@@ -851,8 +858,8 @@ fn button<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             let f = g.font(fd)?;
             g.r(o, "UIFont", f);
         }
-        // a configured button has no font of its own
-        None if configured => {}
+        // a configured button or a close button has no font of its own
+        None if configured || bt == 7 => {}
         None => {
             let f = g.default_font(if bt == 1 { 15.0 } else { 18.0 })?;
             g.r(o, "UIFont", f);
@@ -1660,16 +1667,18 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 }
 
 /// A cell's <listContentConfiguration> (UIListContentConfiguration.cellConfiguration with a text, an image's symbol
-/// scale and an image-to-text padding) in a UIListContentView the size of the content view, which it replaces. Apple
+/// scale and an image-to-text padding) in a UIListContentView the size of the cell, in place of the content view. Apple
 /// archives the configuration's image as nil: only its symbol configuration remains.
-fn list_content_view<'a>(g: &mut G<'a>, cv: &'a El, conf: &'a El) -> R<usize> {
+fn list_content_view<'a>(g: &mut G<'a>, cv: &'a El, conf: &'a El, cell: Option<[f64; 4]>) -> R<usize> {
     g.take(cv);
     g.a(cv, "key");
     g.skip(cv, &["opaque", "clipsSubviews", "multipleTouchEnabled", "contentMode", "preservesSuperviewLayoutMargins", "tableViewCell"]);
     if let Some(m) = g.keyed(cv, "autoresizingMask", "autoresizingMask") {
         g.skip(m, &[]);
     }
-    let Some([_, _, w, h]) = g.frame(cv)? else { gen_refuse!("{}: a list content configuration's content view without a frame", g.path) };
+    // (the cell's size: an accessory doesn't narrow it)
+    g.frame(cv)?;
+    let Some([_, _, w, h]) = cell else { gen_refuse!("{}: a list content configuration's cell without a frame", g.path) };
     let o = g.obj("UIListContentView");
     if let Some(id) = cv.get("id") {
         g.ids.insert(id.into(), o);
@@ -1950,11 +1959,13 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     g.a(el, "hidesAccessoryWhenEditing");
     g.a(el, "showsReorderControl");
     g.a(el, "focusStyle");
-    // a cell without a background color whose selection style isn't the default (or a custom cell that is no
-    // subclass) gets the system background
+    // a cell without a background color whose selection style isn't the default (or a prototype custom cell that is
+    // no subclass, without a content configuration) gets the system background
     let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
     let list = g.b.cls(cv) == "UIListContentView";
-    if !own_bg && !list && (el.get("selectionStyle") != Some("default") || !el.has("customClass") && !el.has("style")) {
+    let id = el.get("id");
+    let in_static = id.is_some() && g.doc.iter().into_iter().any(|s| s.tag == "tableViewSection" && s.iter().iter().any(|c| c.tag == "tableViewCell" && c.get("id") == id));
+    if !own_bg && (el.get("selectionStyle") != Some("default") || !in_static && !list && !el.has("customClass") && !el.has("style")) {
         let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
         let plain = g.system("tableCellPlainBackgroundColor")?;
         let v = g.obj("_UISystemBackgroundView");
@@ -2440,15 +2451,25 @@ fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     let align = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?;
     let ta = align.unwrap_or(0);
     // the text as an attributed string with the view's font, color and alignment
-    let text = match g.keyed(el, "string", "text") {
+    let element = g.keyed(el, "string", "text");
+    let text = match element {
         Some(t) => Some(t.text.as_deref().unwrap_or("")),
         None => g.a(el, "text"),
     };
     if let Some(t) = text {
-        let s = g.text(t, &format!("{}.text", el.get("id").unwrap_or("")));
+        // (a storyboard's text written as a <string> element: a mutable string, and another for the attributed text)
+        let mutable = |g: &mut G<'a>| {
+            let m = g.obj("NSMutableString");
+            g.set(m, "NS.bytes", Val::Data(t.as_bytes().to_vec()));
+            m
+        };
+        let storyboard = g.doc.get("type").is_some_and(|t| t.contains("Storyboard"));
+        let two = element.is_some() && storyboard && !g.ctx.localize;
+        let s = if two { mutable(g) } else { g.text(t, &format!("{}.text", el.get("id").unwrap_or(""))) };
         g.r(o, "UIText", s);
         let at = g.obj("NSAttributedString");
-        g.r(at, "NSString", s);
+        let s2 = if two { mutable(g) } else { s };
+        g.r(at, "NSString", s2);
         let mut pairs = vec![];
         if let Some(c) = color {
             let k = g.string("NSColor");

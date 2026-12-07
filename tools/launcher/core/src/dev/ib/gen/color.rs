@@ -10,6 +10,8 @@ pub enum C {
     Rgba(f64, f64, f64, f64),
     /// converted by ColorSync: float32 components, no document doubles
     Conv(f64, f64, f64, f64),
+    /// a gray converted to the sRGB gray curve: float32 white, no document double
+    WhiteConv(f64, f64),
 }
 
 /// UIKit's system colors in the light appearance, as Apple's ibtool 27.2 archives them when the document lists no
@@ -161,7 +163,13 @@ impl<'a> G<'a> {
             let (w, a) = (n("white")?, n("alpha")?);
             return Ok(match space {
                 "genericGamma22GrayColorSpace" | "deviceWhite" => C::White(t10(w), t10(a)),
-                // the plain calibratedWhite space (not "custom"): a gray as the document says it
+                // the plain calibratedWhite space (not "custom"): in a color-matched document, the gamma 1.8 gray
+                // on the sRGB curve (0.5 -> 0.5723); else a gray as the document says it
+                "calibratedWhite" if cs == "calibratedWhite" && self.doc.get("colorMatched") == Some("YES") => {
+                    let l = w.powf(1.8);
+                    let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+                    C::WhiteConv(s, a)
+                }
                 "calibratedWhite" if cs == "calibratedWhite" => C::White(w, a),
                 // calibrated (gamma 1.8) gray: Apple archives an RGB color with the white repeated
                 "calibratedWhite" => {
@@ -185,7 +193,8 @@ impl<'a> G<'a> {
     /// The component keys of a UIColor
     fn put_components(&mut self, c: usize, spec: C) {
         match spec {
-            C::White(w, al) => {
+            C::White(w, al) | C::WhiteConv(w, al) => {
+                let w = if matches!(spec, C::WhiteConv(..)) { f32_of(w) } else { w };
                 self.i(c, "UIColorComponentCount", 2);
                 self.f32(c, "UIWhite", w);
                 if f32_of(w) != w {
@@ -217,6 +226,18 @@ impl<'a> G<'a> {
     }
 
     fn system_spec(&self, name: &str) -> R<C> {
+        // UIKit's own value wins over the one the document lists (an older Xcode's: separatorColor's alpha was 0.29)
+        if let Some((_, c)) = SYSTEM.iter().find(|(n, _)| *n == name) {
+            if let Some(el) = self.res_color("systemColor", name) {
+                self.take(el);
+                self.skip(el, &el.attrs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+                for k in &el.kids {
+                    self.take(k);
+                    self.skip(k, &k.attrs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+                }
+            }
+            return Ok(*c);
+        }
         if let Some(el) = self.res_color("systemColor", name) {
             let c = self.components(el)?;
             self.take(el);

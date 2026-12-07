@@ -394,15 +394,23 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
     top.push(c);
     top.extend(std::mem::take(&mut g.extra_late));
     g.resolve_items()?;
-    let (mut conns, mut late) = (vec![], vec![]);
+    let (mut conns, mut templates, mut actions) = (vec![], vec![], vec![]);
     for cn in std::mem::take(&mut g.conns) {
         let c = g.connection(&cn)?;
-        // segue templates' and the scene's other objects' (gesture recognizers') connections after the scene's
-        if matches!(cn, Conn::Template(_) | Conn::Action { .. }) { late.push(c) } else { conns.push(c) }
+        // segue templates' and then the actions' (bar items', gesture recognizers') connections after the scene's
+        match cn {
+            Conn::Template(_) => templates.push(c),
+            Conn::Action { .. } => actions.push(c),
+            _ => conns.push(c),
+        }
     }
     let so = g.outlet("sceneViewController", fo, c);
     conns.push(so);
-    conns.extend(late);
+    conns.extend(templates);
+    // (the actions by label, as a view nib's are)
+    let label = |g: &G, c: usize| g.b.objs[c].values.iter().find(|(k, _)| k == "UILabel").and_then(|(_, v)| if let Val::Ref(r) = v { g.b.objs[*r].values.first().map(|(_, v)| format!("{v:?}")) } else { None }).unwrap_or_default();
+    actions.sort_by_cached_key(|&c| label(&g, c));
+    conns.extend(actions);
     let objects = g.object_list(&top);
     let access = view::accessibility(&mut g)?;
     let kv = view::runtime_attributes(&mut g)?;
