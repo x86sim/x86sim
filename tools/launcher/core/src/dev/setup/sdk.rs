@@ -347,7 +347,7 @@ pub fn binary_sdk_settings(bundle: &Path, say: Say) -> Result<()> {
 }
 
 /// The SDK tools where Swift Build and xtool look for them: each platform's Developer/usr/bin. actool is built from
-/// tools/dev/actool (Swift); ibtool, momc and xcstringstool are `x86sim tool` wrappers (tools.rs).
+/// tools/dev/actool (Swift); ibtool, momc, mapc and xcstringstool are `x86sim tool` wrappers (tools.rs).
 pub fn sdk_tools(bundle: &Path) -> Result<()> {
     let actool = actool_bin();
     let platforms = bundle.join("Developer/Platforms");
@@ -421,7 +421,7 @@ pub fn install_darwin_tools(say: Say) -> Result<()> {
     for w in patch_toolchain(&toolchain_root()?)? {
         say(&w);
     }
-    say(&format!("Installed actool, xcstringstool, momc and ibtool into {}", bundle.join("Developer/Platforms/*.platform/Developer/usr/bin").display()));
+    say(&format!("Installed actool, xcstringstool, momc, mapc and ibtool into {}", bundle.join("Developer/Platforms/*.platform/Developer/usr/bin").display()));
     Ok(())
 }
 

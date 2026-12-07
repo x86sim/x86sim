@@ -1990,7 +1990,7 @@
     "os"
    ],
    "extensions": [],
-   "toolchain": "Core Data mapping models (Delta/Database/Model/Migrations, 15 .xcmappingmodel): sweetpad's mapc refuses entities with uniqueness constraints (SaveState); a Linux mapc needs Core Data's entity version hash with constraints"
+   "toolchain": "ibtool: Main / Settings / PauseMenu storyboards (displayP3 colors, <label> in a <tableView>, navigation bar <textAttributes>) that neither x86Sim's ibtool nor sweetpad's compiles; the mapping models compile (x86Sim's mapc)"
   },
   {
    "id": "trio",
@@ -2040,7 +2040,7 @@
    "extensions": [
     "com.apple.widgetkit-extension"
    ],
-   "toolchain": "Core Data mapping model LoopKit Modelv5ToModelv6.xcmappingmodel: sweetpad's mapc refuses entities with uniqueness constraints (PumpEvent); a Linux mapc needs Core Data's entity version hash with constraints"
+   "toolchain": "ibtool: LoopKitUI table view cell xibs (GlucoseRange, GlucoseRangeOverride, InsulinSensitivityScaling): x86Sim's ibtool has no <pickerView>, sweetpad's fails on system color secondaryLabelColor without a fallback; the mapping models compile (x86Sim's mapc)"
   },
   {
    "id": "joplin",

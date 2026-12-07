@@ -11,7 +11,7 @@ mod keyorder;
 mod mac;
 pub mod nib;
 pub(crate) mod storyboard;
-mod wk;
+pub(crate) mod wk;
 pub(crate) mod xib;
 
 use super::py::{repr_opt, repr_str};
@@ -485,21 +485,11 @@ const BARE_FLAGS: [&str; 6] = ["--errors", "--warnings", "--notices", "--auto-ac
 
 /// What sweetpad's ibtool makes of a refused compile, when Swift Build is installed (not in strict mode)
 fn fallback(argv: &[String], err: &str) -> Option<i32> {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
     if std::env::var("X86SIM_IBTOOL_STRICT").as_deref() == Ok("1") {
         return None;
     }
-    // Swift Build runs build tasks with its own environment (no swiftbuild dir of its own): setup leaves a `sweetpad` link
-    // next to the SDK's ibtool wrappers
-    let mut cands: Vec<PathBuf> = super::tools::dirs(super::tools::Place::SdkPlatforms).into_iter().map(|d| d.join("sweetpad")).collect();
-    cands.push(super::setup::swiftbuild::swiftbuild_dir().join("current/sweetpad"));
-    let exec = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
-    let sp = cands.into_iter().find(exec)?;
-    eprintln!("warning: ibtool: {err}; compiled with sweetpad's ibtool instead (loads in UIKit, not byte-identical to Apple's ibtool)");
-    // sweetpad is one binary for its tools: it acts as the one argv[0] names
-    let real = std::fs::canonicalize(&sp).unwrap_or(sp);
-    let st = std::process::Command::new(real).arg0("ibtool").args(argv).status().ok()?;
-    Some(st.code().unwrap_or_else(|| 256 - st.signal().unwrap_or(0)) & 0xff)
+    let note = format!("warning: ibtool: {err}; compiled with sweetpad's ibtool instead (loads in UIKit, not byte-identical to Apple's ibtool)");
+    super::tools::sweetpad("ibtool", argv, &note)
 }
 
 fn failed(argv: &[String], e: Fail) -> i32 {
