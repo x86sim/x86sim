@@ -41,7 +41,7 @@ def main():
     os.environ.update({"A64_STALL_TEST": "1", "A64_STALL_IDLE": "10", "A64_STALL_IDLE_CPU": "60"})
     m = Mcp(a.mcp, a.phone, open(os.path.join(a.out, "mcp-%s.log" % a.phone), "w"))
     try:
-        dev = [p for p in json.loads(m.call("phones_list")[0])["phones"] if p.get("name") == a.phone]
+        dev = [p for p in m.call("phones_list")[1]["phones"] if p.get("name") == a.phone]
         if not dev or dev[0].get("state") != "off":
             check("restart: the phone is off to begin with", False, json.dumps(dev)[:200])
             return
@@ -67,7 +67,7 @@ def main():
         check("restart: a second stall within the cooldown is left as it is", any("stalled again" in l and "left as it is" in l for l in lines), " | ".join(lines)[-300:])
         boot = open(os.path.expanduser("~/scratch/x86sim/launcher-boot-%s.log" % dev[0]["id"])).read() if os.path.exists(os.path.expanduser("~/scratch/x86sim/launcher-boot-%s.log" % dev[0]["id"])) else ""
         check("restart: the new boot's log says it restarts a stalled one", "this boot restarts one that stalled" in boot)
-        p = [x for x in json.loads(m.call("phones_list")[0])["phones"] if x.get("name") == a.phone]
+        p = [x for x in m.call("phones_list")[1]["phones"] if x.get("name") == a.phone]
         check("restart: the phone is up after it", p and p[0].get("state") == "running", json.dumps(p)[:200])
     finally:
         m.call("sim_stop", phone=a.phone)

@@ -183,7 +183,7 @@ def run_app(app, a, work, phone, log):
         if err:
             stage = "run-failed" if "BUILD SUCCEEDED" in text or "== install" in text else "build-failed"
             return dict(res, status=stage, detail=text.strip()[-2500:])
-        r = json.loads(text)
+        r = m.data()
         t = r.get("result", {})
         run = t.get("run", {})
         res.update(bundle_id=run.get("bundle_id"), app=run.get("app"), build_run_s=run.get("secs"), pid=t.get("pid"),

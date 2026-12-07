@@ -490,7 +490,7 @@ def main():
     servers = serve(ports)
     only = set(filter(None, a.only.split(",")))
     model = ""
-    for p in json.loads(m.call("phones_list")[0])["phones"]:
+    for p in m.call("phones_list")[1]["phones"]:
         if a.phone in (p.get("name"), p.get("id")):
             model = p.get("model", "")
     want = lambda n: (not only or n in only)
