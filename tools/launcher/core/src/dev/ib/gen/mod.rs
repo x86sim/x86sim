@@ -373,9 +373,9 @@ impl<'a> G<'a> {
         d
     }
 
-    /// An integer NSNumber, pooled (Apple shares equal numbers across a nib)
+    /// An integer NSNumber, pooled (Apple shares equal numbers across a nib, by value: 0 and 0.0 are one)
     pub fn number_i(&mut self, v: i64) -> usize {
-        if let Some(&n) = self.numbers.get(&v) {
+        if let Some(&n) = self.numbers.get(&v).or_else(|| self.fnumbers.get(&(v as f64).to_bits())) {
             return n;
         }
         let n = self.obj("NSNumber");
@@ -385,7 +385,8 @@ impl<'a> G<'a> {
     }
 
     pub fn number_f(&mut self, v: f64) -> usize {
-        if let Some(&n) = self.fnumbers.get(&v.to_bits()) {
+        let int = (v.fract() == 0.0 && v.abs() < 9.0e15).then(|| self.numbers.get(&(v as i64))).flatten();
+        if let Some(&n) = self.fnumbers.get(&v.to_bits()).or(int) {
             return n;
         }
         let n = self.obj("NSNumber");

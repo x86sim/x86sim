@@ -69,6 +69,12 @@ impl<'a> Board<'a> {
         }
     }
 
+    /// Whether a controller has a nib of its own: top-level ones, and contained ones with a storyboard identifier
+    fn own_nib(&self, vc: &El) -> bool {
+        let id = vc.get("id").unwrap_or("");
+        self.top(id) == id || vc.get("storyboardIdentifier").is_some_and(|s| !s.is_empty())
+    }
+
     /// The top-level controller that holds `id` (itself when it is no child)
     fn top(&self, mut id: &'a str) -> &'a str {
         while let Some(p) = self.parent.get(id) {
@@ -130,17 +136,12 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         let Some(vc) = objs.kids.iter().find(|o| base_class(&o.tag).is_some()) else {
             gen_refuse!("{path}: a scene without a view controller isn't something x86Sim's ibtool compiles yet")
         };
-        let id = vc.get("id").unwrap_or("");
-        let top = board.top(id);
-        if top == id {
-            let ident = board.ident(vc);
+        // a top-level controller's nib; a container's child with an identifier of its own gets one too (as well as its
+        // place in the container's nib), so it can be instantiated by that identifier
+        if board.own_nib(vc) {
             let (bytes, g) = controller_nib(ctx, &board, vc, path)?;
             checked.push(g);
-            nibs.push((ident, bytes));
-        } else if vc.get("storyboardIdentifier").is_some_and(|s| !s.is_empty()) {
-            // Apple's ibtool also gives a container's child with an identifier of its own a nib by that name (openHAB's
-            // navigation root, instantiated by identifier too); without it instantiateViewController fails
-            gen_refuse!("{path}: a container's child controller with a storyboardIdentifier of its own isn't something x86Sim's ibtool compiles yet");
+            nibs.push((board.ident(vc), bytes));
         }
         // every controller with a view gets a view nib; a navigation or tab controller's bar is in its own nib
         if let Some(vn) = view_nib_name(vc) {
@@ -194,7 +195,7 @@ fn info_order(board: &Board, scenes: &[&El]) -> Vec<String> {
     fn visit<'a>(board: &Board<'a>, id: &'a str, seen: &mut Vec<&'a str>, out: &mut Vec<String>) {
         let Some(vc) = board.vcs.get(id).filter(|_| !seen.contains(&id)) else { return };
         seen.push(id);
-        if board.top(id) == id {
+        if board.own_nib(vc) {
             out.push(board.ident(vc));
         }
         for s in vc.iter().into_iter().filter(|e| e.tag == "segue") {
@@ -423,10 +424,13 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     }
     match vc.tag.as_str() {
         "navigationController" => {
-            let ch = g.array("NSMutableArray", &kids);
-            g.r(o, "UIChildViewControllers", ch);
-            let vcs = g.array("NSMutableArray", &kids);
-            g.r(o, "UIViewControllers", vcs);
+            // (a navigation controller without a root: no controller lists)
+            if !kids.is_empty() {
+                let ch = g.array("NSMutableArray", &kids);
+                g.r(o, "UIChildViewControllers", ch);
+                let vcs = g.array("NSMutableArray", &kids);
+                g.r(o, "UIViewControllers", vcs);
+            }
             if let Some(bar) = vc.kids.iter().find(|k| k.tag == "navigationBar" && k.get("key") == Some("navigationBar")) {
                 let b = nav_bar(g, bar, o, &kids)?;
                 g.r(o, "UINavigationBar", b);
@@ -510,8 +514,9 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     }
     tree.extend(kids.iter().copied());
     tree.extend(templates.iter().copied());
-    // a contained controller's legacy top / bottom layout guides: a stand-in guide in the object list
-    if !top && vc.find("layoutGuides").is_some() {
+    // a contained controller's legacy top / bottom layout guides in a document with safe areas: a stand-in guide in
+    // the object list
+    if !top && vc.find("layoutGuides").is_some() && g.doc.get("useSafeAreas") == Some("YES") {
         tree.push(guide_stand_in(g));
     }
     g.tree.push((o, tree));
@@ -665,8 +670,10 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
     for &i in &items {
         g.r(i, "UINavigationBar", o);
     }
-    let a = g.array("NSMutableArray", &items);
-    g.r(o, "UIItems", a);
+    if !items.is_empty() {
+        let a = g.array("NSMutableArray", &items);
+        g.r(o, "UIItems", a);
+    }
     g.r(o, "UIDelegate", nav);
     if let Some(ta) = g.keyed(el, "textAttributes", "titleTextAttributes") {
         let d = text_attributes(g, ta)?;
@@ -848,8 +855,8 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     let _ = objs;
     if let Some(lg) = vc.find("layoutGuides") {
         g.take(lg);
-        // a contained controller's legacy guides: a stand-in in the object list
-        if board.parent.contains_key(vc_id) {
+        // a contained controller's legacy guides in a document with safe areas: a stand-in in the object list
+        if board.parent.contains_key(vc_id) && board.doc.get("useSafeAreas") == Some("YES") {
             let ph = guide_stand_in(&mut g);
             if let Some(t) = g.tree.iter_mut().find(|(o, _)| *o == v) {
                 t.1.push(ph);
