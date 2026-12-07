@@ -156,10 +156,12 @@ const HOST_FOUNDATION: &str = "X86SimHostFoundation";
 /// loaded, so its extension members are visible as on a Mac, while its names are not imported. It declares stdin,
 /// stdout and stderr as Darwin's overlay does, read-only: they shadow Glibc's mutable globals (a module's declarations
 /// shadow those of the modules it imports), which Swift 6 refuses to read ("reference to var 'stderr' is not
-/// concurrency-safe": Provenance's PackageBuildInfo plugin tool). Built by the host swiftc once per compiler version
+/// concurrency-safe": Provenance's PackageBuildInfo plugin tool), emitted into their clients. Built by the host swiftc once per compiler version
 /// and source into dev_home/cache/host-foundation; None without a swiftc
 fn host_foundation() -> Result<Option<PathBuf>> {
-    const SOURCE: &str = "import Foundation\n#if canImport(Glibc)\nimport Glibc\npublic var stdin: UnsafeMutablePointer<FILE> { Glibc.stdin! }\npublic var stdout: UnsafeMutablePointer<FILE> { Glibc.stdout! }\npublic var stderr: UnsafeMutablePointer<FILE> { Glibc.stderr! }\n#endif\n";
+    // (emitted into each client: the module is a .swiftmodule alone, with no object for a getter symbol to come from;
+    // a Debug build's call to one failed to link: IssueReporting's printError in Swiftfin's StatefulMacros macro)
+    const SOURCE: &str = "import Foundation\n#if canImport(Glibc)\nimport Glibc\n@_alwaysEmitIntoClient public var stdin: UnsafeMutablePointer<FILE> { Glibc.stdin! }\n@_alwaysEmitIntoClient public var stdout: UnsafeMutablePointer<FILE> { Glibc.stdout! }\n@_alwaysEmitIntoClient public var stderr: UnsafeMutablePointer<FILE> { Glibc.stderr! }\n#endif\n";
     let Some(swiftc) = crate::dev::which("swiftc") else { return Ok(None) };
     let v = Command::new(&swiftc).arg("--version").stdin(Stdio::null()).output().context("swiftc --version")?;
     let id: String = <sha2::Sha256 as sha2::Digest>::digest([v.stdout, v.stderr, SOURCE.as_bytes().to_vec()].concat())[..8].iter().map(|b| format!("{b:02x}")).collect();
