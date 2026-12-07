@@ -244,6 +244,9 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     }
     if let Some(d) = a.opt("-derivedDataPath") {
         out.extend(["-derivedDataPath".into(), d.into()]);
+    } else if let Some((_, p)) = a.container()?.filter(|(k, p)| *k == super::args::Kind::Project && crate::dev::xcproj::holds(Path::new(p))) {
+        // a project.xcproj's builds in the project's own DerivedData folder, as Xcode's (not the generated copy's)
+        out.extend(["-derivedDataPath".into(), crate::dev::project::container_derived_data(Path::new(&p)).display().to_string()]);
     }
     if let (Some(p), true) = (a.opt("-testPlan"), a.has_action(&["test", "build-for-testing"])) {
         // Swift Build writes that plan's .xctestrun (not the scheme's default plan's)
@@ -265,7 +268,7 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
     let a = x.a.clone();
     let mut full: Vec<String> = vec!["-o".into(), "ndjson".into()];
     full.extend(cmd.iter().map(|c| c.to_string()));
-    if let Some((k, p)) = a.container()? {
+    if let Some((k, p)) = a.readable_container()? {
         full.extend([k.opt().into(), p]);
     }
     for (o, f) in [("-scheme", "--scheme"), ("-configuration", "--configuration")] {
@@ -417,7 +420,7 @@ fn deployment_retry(x: &Ctx, diags: &str) -> Option<Vec<String>> {
         return None;
     }
     let ver = |s: &str| s.split('.').filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit())).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let res: Vec<(&String, &String, Regex)> = fixes.iter().map(|(k, mn)| (k, mn, Regex::new(&format!(r#"{}\s*=\s*"?([\d.]+)"#, regex_lite::escape(k))).unwrap())).collect();
+    let res: Vec<(&String, &String, Regex)> = fixes.iter().map(|(k, mn)| (k, mn, Regex::new(&format!(r#"{}"?\s*[=:]\s*"?([\d.]+)"#, regex_lite::escape(k))).unwrap())).collect();
     for f in x.a.project_files() {
         let Ok(b) = std::fs::read(&f) else { continue };
         let text = String::from_utf8_lossy(&b);
@@ -625,7 +628,7 @@ fn header_case_overlay(files: &std::collections::BTreeMap<PathBuf, PathBuf>) -> 
 fn settings_show(x: &Ctx, target: Option<&str>) -> Result<std::result::Result<Vec<J>, String>> {
     let a = &x.a;
     let mut full: Vec<String> = vec!["-o".into(), "json".into(), "settings".into(), "show".into()];
-    if let Some((k, p)) = a.container()? {
+    if let Some((k, p)) = a.readable_container()? {
         full.extend([k.opt().into(), p]);
     }
     if let Some(t) = target {
@@ -716,7 +719,8 @@ pub fn show_build_settings(x: &Ctx) -> Result<i32> {
 pub fn list_project(x: &Ctx) -> Result<i32> {
     let a = &x.a;
     let Some((kind, path)) = a.container()? else { return die("the directory does not contain an Xcode project or workspace", 66) };
-    let o = Command::new(sweetpad()?).args(["-o", "json", "scheme", "list", kind.opt(), &path]).envs(build_env()?).stdin(Stdio::null()).output()?;
+    let read = a.readable_container()?.map(|c| c.1).unwrap_or_else(|| path.clone());
+    let o = Command::new(sweetpad()?).args(["-o", "json", "scheme", "list", kind.opt(), &read]).envs(build_env()?).stdin(Stdio::null()).output()?;
     let text = String::from_utf8_lossy(&o.stdout);
     let schemes: Vec<String> = match serde_json::from_str::<J>(&text) {
         Ok(j) => j["data"]["schemes"].as_array().into_iter().flatten().map(|s| s.get("name").and_then(J::as_str).map(String::from).unwrap_or_else(|| super::py_str(s))).collect(),
@@ -725,7 +729,7 @@ pub fn list_project(x: &Ctx) -> Result<i32> {
     let name = super::args::stem(&path);
     let (mut targets, mut configs) = (vec![], vec![]);
     if kind == super::args::Kind::Project {
-        let p = crate::dev::pbxproj::read(&Path::new(&path).join("project.pbxproj"))?;
+        let p = crate::dev::pbxproj::read(&Path::new(&read).join("project.pbxproj"))?;
         let root = p.root().ok_or_else(|| anyhow::anyhow!("{path}: no rootObject"))?;
         let ids: Vec<&str> = root.get("targets").and_then(plist::Value::as_array).into_iter().flatten().filter_map(plist::Value::as_string).collect();
         targets = ids.iter().map(|id| p.object(id).and_then(|t| crate::dev::pbxproj::str(t, "name")).unwrap_or(id).to_string()).collect();

@@ -188,6 +188,15 @@ impl Args {
         Ok(pj.first().map(|p| (Kind::Project, p.to_string())))
     }
 
+    /// The container as sweetpad reads it: a project kept as project.xcproj (Xcode 27) as its generated copy with a
+    /// project.pbxproj (dev/xcproj.rs)
+    pub fn readable_container(&self) -> Result<Option<(Kind, String)>> {
+        Ok(match self.container()? {
+            Some((Kind::Project, p)) => Some((Kind::Project, crate::dev::xcproj::readable(Path::new(&p))?.display().to_string())),
+            c => c,
+        })
+    }
+
     /// The container's name (App for App.xcodeproj) and kind; ("", Workspace) without one
     pub fn container_name(&self) -> (String, Kind) {
         match self.container().ok().flatten() {
@@ -216,7 +225,8 @@ impl Args {
         GENERIC.iter().find(|(k, _)| *k == s).map_or("generic/platform=iOS Simulator", |(_, d)| d)
     }
 
-    /// The project files: each project's project.pbxproj (a workspace's projects from its contents.xcworkspacedata)
+    /// The project files: each project's project.pbxproj or project.xcproj (a workspace's projects from its
+    /// contents.xcworkspacedata)
     /// and the .xcconfig files under each project's folder
     pub fn project_files(&self) -> Vec<PathBuf> {
         let Some((kind, path)) = self.container().ok().flatten() else { return vec![] };
@@ -236,7 +246,7 @@ impl Args {
         };
         let mut files = vec![];
         for p in projs {
-            files.push(p.join("project.pbxproj"));
+            files.push(p.join(if crate::dev::xcproj::holds(&p) { crate::dev::xcproj::FILE } else { "project.pbxproj" }));
             files.extend(glob_tree(&parent_abs(&p), &|n| n.ends_with(".xcconfig")));
         }
         files
@@ -247,7 +257,7 @@ impl Args {
         let mut out: Vec<PathBuf> = vec![];
         for f in self.project_files() {
             let mut p = std::path::absolute(&f).unwrap_or(f);
-            while p.parent().is_some() && (p.extension().is_some_and(|e| e == "pbxproj" || e == "xcodeproj")) {
+            while p.parent().is_some() && (p.extension().is_some_and(|e| e == "pbxproj" || e == "xcproj" || e == "xcodeproj")) {
                 p = p.parent().unwrap().to_path_buf();
             }
             if !out.contains(&p) {
@@ -265,7 +275,7 @@ impl Args {
     pub fn scheme_text(&self) -> Option<String> {
         let name = self.scheme()?;
         let mut dirs: Vec<PathBuf> = self.container().ok().flatten().map(|(_, p)| PathBuf::from(p)).into_iter().collect();
-        dirs.extend(self.project_files().iter().filter(|f| f.extension().is_some_and(|e| e == "pbxproj")).filter_map(|f| f.parent().map(Path::to_path_buf)));
+        dirs.extend(self.project_files().iter().filter(|f| f.extension().is_some_and(|e| e == "pbxproj" || e == "xcproj")).filter_map(|f| f.parent().map(Path::to_path_buf)));
         let file = format!("{name}.xcscheme");
         for d in dirs {
             let shared = d.join("xcshareddata/xcschemes").join(&file);
