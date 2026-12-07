@@ -58,7 +58,7 @@ class Run:
             self.fails.append(name)
 
     def phone(self):
-        for p in json.loads(self.m.call("phones_list")[0])["phones"]:
+        for p in self.m.call("phones_list")[1]["phones"]:
             if p.get("name") == self.m.phone:
                 return p
         return {}
