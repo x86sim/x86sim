@@ -104,6 +104,19 @@ fn rgb_xyz(p: [(f64, f64); 3], w: (f64, f64)) -> [[f64; 3]; 3] {
     [0, 1, 2].map(|row| [0, 1, 2].map(|c| m[row][c] * s[c]))
 }
 
+/// Linear Display P3 -> linear sRGB as Xcode 27.2's ibtool (ColorSync) converts: measured from its output for 40
+/// colors (within 2e-7 of it there; the matrix from the primaries is up to 6e-5 off, ColorSync's own derivation and
+/// float rounding are not known, so its last bits still differ)
+const DISPLAY_P3: [[f64; 3]; 3] = [
+    [1.225002990, -0.224975542, -0.000027233],
+    [-0.042092207, 1.042070998, 0.000021465],
+    [-0.019624920, -0.078609955, 1.098235250],
+];
+
+fn mul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
 fn inv3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let d = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     let c = |a: usize, b: usize, c_: usize, d_: usize| m[a][b] * m[c_][d_] - m[a][d_] * m[c_][b];
@@ -118,10 +131,9 @@ fn inv3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 pub(crate) fn to_srgb(space: &str, rgb: [f64; 3]) -> Option<[f64; 3]> {
     let (m, lin) = to_xyz(space)?;
     let l = rgb.map(|v| v.signum() * lin(v.abs()));
-    let xyz = [0, 1, 2].map(|i| m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]);
     let (s, _) = to_xyz("sRGB").unwrap();
-    let inv = inv3(s);
-    let lin_s = [0, 1, 2].map(|i| inv[i][0] * xyz[0] + inv[i][1] * xyz[1] + inv[i][2] * xyz[2]);
+    let m = if space == "displayP3" { DISPLAY_P3 } else { mul3(inv3(s), m) };
+    let lin_s = [0, 1, 2].map(|i| m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]);
     let enc = |v: f64| {
         let a = v.abs();
         v.signum() * if a <= 0.0031308 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 }

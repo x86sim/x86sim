@@ -147,6 +147,9 @@ pub struct G<'a> {
     /// size-class trait storages, and the shared default trait collection
     pub storages: Vec<layout::Storage>,
     pub default_traits: Option<usize>,
+    /// how many times Apple's ibtool writes a constraint's size-class constants: twice, four times in a prototype
+    /// cell's nib (each copy with records of its own)
+    pub constant_copies: usize,
 }
 
 impl<'a> G<'a> {
@@ -193,6 +196,7 @@ impl<'a> G<'a> {
             alias: HashMap::new(),
             storages: vec![],
             default_traits: None,
+            constant_copies: 2,
         }
     }
 
@@ -373,9 +377,9 @@ impl<'a> G<'a> {
         d
     }
 
-    /// An integer NSNumber, pooled (Apple shares equal numbers across a nib)
+    /// An integer NSNumber, pooled (Apple shares equal numbers across a nib, by value: 0 and 0.0 are one)
     pub fn number_i(&mut self, v: i64) -> usize {
-        if let Some(&n) = self.numbers.get(&v) {
+        if let Some(&n) = self.numbers.get(&v).or_else(|| self.fnumbers.get(&(v as f64).to_bits())) {
             return n;
         }
         let n = self.obj("NSNumber");
@@ -385,7 +389,8 @@ impl<'a> G<'a> {
     }
 
     pub fn number_f(&mut self, v: f64) -> usize {
-        if let Some(&n) = self.fnumbers.get(&v.to_bits()) {
+        let int = (v.fract() == 0.0 && v.abs() < 9.0e15).then(|| self.numbers.get(&(v as i64))).flatten();
+        if let Some(&n) = self.fnumbers.get(&v.to_bits()).or(int) {
             return n;
         }
         let n = self.obj("NSNumber");
@@ -562,7 +567,13 @@ pub fn order(mut objs: Vec<Obj>) -> (Vec<Obj>, Vec<usize>) {
                 }
             }
         };
-        o.values.sort_by_key(|(k, _)| rank(k));
+        // UIKit encodes a cell's blue or gray selection style before its accessory type, none after it
+        let before_accessory = |k: &str, v: &Val| k == "UISelectionStyle" && !matches!(v, Val::I8(0));
+        let accessory = table.and_then(|t| t.get("UIAccessoryType")).copied();
+        o.values.sort_by_key(|(k, v)| match accessory {
+            Some(p) if before_accessory(k, v) => (p * 1000 - 1, 0),
+            _ => rank(k),
+        });
     }
     // renumber: depth-first from the root, each object at its first reference (a navigation item's bar where its
     // controller encodes it, as keyorder.rs's first-use walk)
@@ -673,6 +684,7 @@ impl<'a> G<'a> {
     /// Queues an element's <connections> (outlets, actions, outlet collections; segues belong to storyboards)
     pub fn connections(&mut self, el: &'a El, src: usize) {
         let Some(c) = self.kid(el, "connections") else { return };
+        let start = self.conns.len();
         for k in &c.kids {
             match k.tag.as_str() {
                 "outlet" => self.conns.push(Conn::Outlet { src, el: k }),
@@ -683,6 +695,17 @@ impl<'a> G<'a> {
                 _ => continue,
             }
             self.take(k);
+        }
+        // a control's actions in event order (touch down before touch up inside before value changed)
+        let mask = |c: &Conn| match c {
+            Conn::Action { el, .. } => el.get("eventType").and_then(|e| EVENTS.iter().find(|(n, _)| *n == e)).map_or(0, |(_, m)| *m),
+            _ => 0,
+        };
+        let slots: Vec<usize> = (start..self.conns.len()).filter(|&i| matches!(self.conns[i], Conn::Action { .. })).collect();
+        let mut acts: Vec<Conn<'a>> = slots.iter().map(|&i| std::mem::replace(&mut self.conns[i], Conn::Made(0))).collect();
+        acts.sort_by_key(|c| mask(c));
+        for (i, a) in slots.into_iter().zip(acts) {
+            self.conns[i] = a;
         }
     }
 
@@ -703,6 +726,7 @@ impl<'a> G<'a> {
                 let label = self.a(el, "property").unwrap_or("").to_string();
                 let dst = self.dest(el)?;
                 self.a(el, "collectionClass");
+                self.a(el, "appends");
                 if let Some((_, arr)) = groups.iter().find(|(k, _)| *k == (src, label.clone())) {
                     let arr = *arr;
                     self.b.push(arr, dst);
@@ -715,7 +739,9 @@ impl<'a> G<'a> {
                 self.r(o, "UIDestination", arr);
                 let cc = self.a(el, "collectionClass").unwrap_or("NSArray").to_string();
                 self.s(o, "runtimeCollectionClassName", &cc);
-                self.flag(o, "addsContentToExistingCollection", false);
+                // appends="YES": the outlet's own collection (a view's gestureRecognizers) gets these added
+                let appends = self.yes(el, "appends");
+                self.flag(o, "addsContentToExistingCollection", appends);
                 groups.push(((src, label), arr));
                 out.push(o);
                 continue;
@@ -760,6 +786,7 @@ impl<'a> G<'a> {
                 self.r(o, "UIDestination", dst);
                 let cc = self.a(el, "collectionClass").unwrap_or("NSArray");
                 let cc = if cc == "NSMutableArray" { "NSArray" } else { cc };
+                self.a(el, "appends");
                 self.s(o, "runtimeCollectionClassName", cc);
                 self.flag(o, "addsContentToExistingCollection", true);
                 o

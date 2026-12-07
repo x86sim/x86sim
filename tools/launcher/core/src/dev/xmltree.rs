@@ -2,7 +2,7 @@
 //! ElementTree's find paths (`a/b`, `*`, `.`, `[@key='v']`) and expat's parse error wording
 use quick_xml::events::Event;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct El {
     pub tag: String,
     pub attrs: Vec<(String, String)>,

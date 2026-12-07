@@ -1058,6 +1058,10 @@ fn item(id_map: &Ids, id: &str) -> R<usize> {
 }
 
 fn build_constraint(b: &mut B, el: &El, owner: usize, id_map: &Ids, where_: &str) -> R<usize> {
+    // a priority or a placeholder: the general compiler's (this one archives neither as Apple does)
+    if el.get("priority").is_some_and(|p| p != "1000") || el.get("placeholder") == Some("YES") {
+        refuse!("<constraint> with a priority or as a placeholder ({where_})");
+    }
     let o = b.new_obj("NSLayoutConstraint");
     let first = match el.get("firstItem").filter(|f| !f.is_empty()) {
         Some(f) => item(id_map, f)?,
@@ -1120,10 +1124,10 @@ fn relation(el: &El) -> Option<i64> {
 /// Apple's order of a view's constraints (ibtool 27.0 probes). Each constraint belongs to its first item, or to its
 /// second when the first is the owner view. Layout-guide groups come first, then view groups by the distance of the
 /// item's frame origin from (0, 0), then by x. Inside a group: constraints to the owner view first (by the item's
-/// attribute), then the rest by the group item's attribute; ties by relation (<=, >=, =), then by the other item's
-/// subview index.
-const OWNER_ORDER: [&str; 8] = ["width", "height", "centerX", "centerY", "trailing", "leading", "bottom", "top"];
-const OTHER_ORDER: [&str; 8] = ["centerX", "trailing", "leading", "centerY", "bottom", "top", "width", "height"];
+/// attribute), then the rest by the group item's attribute; ties by priority (lower first), relation (<=, >=, =), then
+/// by the other item's subview index (orders and ties rechecked with ibtool 27.2).
+const OWNER_ORDER: [&str; 9] = ["centerX", "centerY", "trailing", "leading", "width", "bottom", "top", "firstBaseline", "height"];
+const OTHER_ORDER: [&str; 10] = ["lastBaseline", "centerX", "trailing", "leading", "centerY", "bottom", "top", "firstBaseline", "width", "height"];
 
 fn rel_order(c: &El) -> R<f64> {
     match c.get("relation").unwrap_or("equal") {
@@ -1200,19 +1204,21 @@ pub fn constraint_order<'e>(view: &'e El, cons: Vec<&'e El>, where_: &str) -> R<
             sa
         };
         let rel = rel_order(c)?;
+        // ties: lower priority first, then by relation
+        let prio = c.get("priority").and_then(|p| p.parse::<f64>().ok()).unwrap_or(1000.0);
         // a constraint to the owner view sorts with the owner constraints, by the item's attribute
         let key = if other == owner {
             let Some(p) = attr.and_then(|a| OWNER_ORDER.iter().position(|o| *o == a)) else {
                 refuse!("constraint {}: {}/{} to the owner view; Apple's order unknown ({where_})", c.get("id").unwrap_or("None"), attr.unwrap_or("None"), oattr.unwrap_or("None"))
             };
-            [gkey[0], gkey[1], gkey[2], 0.0, p as f64, 0.0, 0.0]
+            [gkey[0], gkey[1], gkey[2], 0.0, p as f64, prio, rel, 0.0]
         } else {
             let pos = |a: Option<&str>| a.and_then(|a| OTHER_ORDER.iter().position(|o| *o == a));
             let (Some(p), true) = (pos(attr), oattr.is_none() || pos(oattr).is_some()) else {
                 refuse!("constraint {}: attribute {}/{}; Apple's order unknown ({where_})", c.get("id").unwrap_or("None"), attr.unwrap_or("None"), oattr.unwrap_or("None"))
             };
             let other_idx = if guide_item { 0.0 } else { idx(other).unwrap_or(-1.0) };
-            [gkey[0], gkey[1], gkey[2], 1.0, p as f64, rel, other_idx]
+            [gkey[0], gkey[1], gkey[2], 1.0, p as f64, prio, rel, other_idx]
         };
         keyed.push((key, c));
     }

@@ -154,7 +154,7 @@ fn refusals() {
     for (doc, want) in [
         (xib(ph, "AppleTV.CocoaTouch"), Some("T.xib: targetRuntime \"AppleTV.CocoaTouch\" is not iOS or tvOS")),
         (xib(&format!("{ph}<button id=\"b\" frobnicate=\"YES\"/>"), "iOS.CocoaTouch"), Some("T.xib: <button> frobnicate=\"YES\" isn't something x86Sim's ibtool compiles yet")),
-        (xib(&format!("{ph}<pickerView id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pickerView> isn't an object x86Sim's ibtool compiles yet")),
+        (xib(&format!("{ph}<pageControl id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pageControl> isn't an object x86Sim's ibtool compiles yet")),
         ("<document targetRuntime=\"iOS.CocoaTouch\"/>".into(), Some("T.xib: no <objects>")),
         ("<document".into(), Some("unclosed token: line 1, column 0")),
         // the general compiler's: placeholders only, a bare button
@@ -252,29 +252,40 @@ fn gen_probes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The general compiler, byte for byte, on date pickers (compact, inline and automatic styles, the time mode, a minute
-/// interval, alignments), a momentary segmented control and a symbol configuration of a weight alone
-/// (tests/dev/fixtures/ibtool/gen/src/Pickers.xib; golden: Apple's ibtool 27.2, --module Probe, iOS 16.0)
+/// The general compiler, byte for byte (tests/dev/fixtures/ibtool/gen/src; golden: Apple's ibtool 27.2, --module Probe,
+/// iOS 16.0): Pickers.xib, date pickers (compact, inline and automatic styles, the time mode, a minute interval,
+/// alignments), a momentary segmented control and a symbol configuration of a weight alone; Wheels.xib, picker views
+/// (in a table cell with a priority constraint and data source / delegate outlets, and a top-level one)
 #[test]
 fn gen_pickers() {
     let base = fixtures().join("gen");
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    let ours = compile_xib(&c, base.join("src/Pickers.xib").to_str().unwrap()).unwrap_or_else(|e| panic!("Pickers: {e:?}"));
-    assert_eq!(ours, std::fs::read(base.join("golden/Pickers.nib")).unwrap());
+    for name in ["Pickers", "Wheels"] {
+        let ours = compile_xib(&c, base.join(format!("src/{name}.xib")).to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(ours == std::fs::read(base.join(format!("golden/{name}.nib"))).unwrap(), "{name} differs from Apple's");
+    }
 }
 
 /// The general compiler, byte for byte, on two probe storyboards in the shapes of an older app's (tests/dev/fixtures/
 /// ibtool/gen/src/{Legacy,TV}.storyboard; golden: Apple's ibtool 27.2, --module Probe): an iPad document without safe
 /// areas (push and custom segues, a bare navigation controller, an old-form collection cell, fixed-frame controls,
-/// segmented controls, a slider) and a tvOS one (an untranslucent bar, tvOS activity indicators). The Info.plists are
-/// compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
+/// segmented controls, a slider) and a tvOS one (an untranslucent bar, tvOS activity indicators); and Cells.storyboard:
+/// a navigation root and a rootless navigation controller with identifiers of their own, legacy layout guides without
+/// safe areas, runtime attributes NO and 0.0, prototype cells in a table inside a view (each selection style, outlets,
+/// actions out of event order, a placeholder constraint, a size-class constant, baseline and priority constraints);
+/// Gestures.storyboard: long press and tap gesture recognizers of a scene, attached to its views and handled by its
+/// controller, with a safe area; Strip.storyboard: a horizontal collection view (always bouncing, flow layout with
+/// header and footer sizes) with an old-form cell and section header and footer views; Unwind.storyboard: unwind
+/// segues to a scene's exit, from a button and from the controller (one with a segue class of its own); Bars.storyboard:
+/// a navigation item with left and right bar button item lists (an action, an outlet).
+/// The Info.plists are compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
 #[test]
 fn gen_storyboards_byte_identical() {
     let base = fixtures().join("gen");
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    for name in ["Legacy", "TV"] {
+    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars"] {
         let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");

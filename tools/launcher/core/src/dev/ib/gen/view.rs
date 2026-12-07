@@ -85,6 +85,7 @@ pub enum Kind {
     CardView,
     Refresh,
     DatePicker,
+    Picker,
 }
 
 fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
@@ -116,14 +117,46 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
         "tvCardView" => ("TVCardView", Kind::CardView),
         "refreshControl" => ("UIRefreshControl", Kind::Refresh),
         "datePicker" => ("UIDatePicker", Kind::DatePicker),
+        "pickerView" => ("UIPickerView", Kind::Picker),
         _ => return None,
     })
+}
+
+/// A tap or long press gesture recognizer (a scene's extra object): its recognizer and the touch types it allows
+fn gesture<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
+    g.take(el);
+    let long = el.tag == "pongPressGestureRecognizer";
+    let cls = if long { "UILongPressGestureRecognizer" } else { "UITapGestureRecognizer" };
+    let o = g.obj(cls);
+    if let Some(id) = el.get("id") {
+        g.ids.insert(id.into(), o);
+    }
+    g.i(o, "UIGestureRecognizer.allowedTouchTypes", 15);
+    g.flag(o, "UIGestureRecognizer.requiresExclusiveTouchType", true);
+    let imp = g.obj("UITapRecognizer");
+    g.r(o, &format!("{cls}._imp"), imp);
+    if long {
+        // a long press counts no taps; the movement Interface Builder writes is the default
+        g.i(imp, "UITapRecognizer.numberOfTapsRequired", 0);
+        match g.num(el, "allowableMovement")? {
+            None | Some(10.0) => {}
+            Some(v) => gen_refuse!("{}: a long press allowableMovement of {v} isn't something x86Sim's ibtool compiles yet", g.path),
+        }
+        if let Some(d) = g.num(el, "minimumPressDuration")? {
+            g.f32(o, "UILongPressGestureRecognizer.minimumPressDuration", d);
+        }
+    }
+    g.connections(el, o);
+    // (the recognizer's own object is no entry of the nib's object list)
+    g.tree.push((o, vec![]));
+    Ok(o)
 }
 
 /// A top-level object of a xib (or a storyboard scene's view)
 pub fn object<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     match el.tag.as_str() {
         t if kind_of(t).is_some() => view(g, el, None),
+        "tapGestureRecognizer" | "pongPressGestureRecognizer" => gesture(g, el),
         t => gen_refuse!("{}: <{t}> isn't an object x86Sim's ibtool compiles yet", g.path),
     }
 }
@@ -288,15 +321,15 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
     let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
-    // Interface Builder's order: constraints and guides, then subviews (a table cell and its content view: subviews
-    // first)
-    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView");
+    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view, an
+    // old-form collection cell: subviews before the constraints)
+    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView") || old_cell;
     let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
+    children.extend(guides);
     if subs_first {
         children.extend(kids.iter().copied());
     }
     children.extend(cons);
-    children.extend(guides);
     children.extend(legacy_guides.iter().copied());
     if let (Some(c), Kind::Effect) = (content_obj, kind) {
         children.push(c);
@@ -308,6 +341,9 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     if old_cell {
         if let Some(c) = content_obj {
             let inner = g.tree.iter().find(|(o, _)| *o == c).map(|(_, k)| k.clone()).unwrap_or_default();
+            // (its subviews before the constraints that pin them, as a table cell's)
+            let (cons, rest): (Vec<usize>, Vec<usize>) = inner.into_iter().partition(|&x| g.b.cls(x) == "NSLayoutConstraint");
+            let inner: Vec<usize> = rest.into_iter().chain(cons).collect();
             if let Some(i) = children.iter().position(|&x| x == c) {
                 children.splice(i..=i, inner);
             }
@@ -349,6 +385,8 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
             control(g, el, o)?;
             g.i(o, "UIRefreshControlStyle", 2);
         }
+        // a picker's rows come from its data source: Apple archives cell selection on
+        Kind::Picker => g.flag(o, "UIAllowSelectingCells", true),
         _ => gen_refuse!("{}: <{}> isn't a view x86Sim's ibtool compiles yet", g.path, el.tag),
     }
     if let Some(c) = swap {
@@ -365,9 +403,11 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     for (_, c) in g.appearance_copies.iter().filter(|(v, _)| *v == o) {
         children.push(*c);
     }
-    // a collection view's layout is an object of the nib too
+    // a collection view's layout is an object of the nib too, its first
     if kind == Kind::Collection {
-        children.extend(g.b.objs[o].values.iter().find(|(k, _)| k == "UICollectionLayout").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None }));
+        if let Some(l) = g.b.objs[o].values.iter().find(|(k, _)| k == "UICollectionLayout").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None }) {
+            children.insert(0, l);
+        }
     }
     g.tree.push((o, children));
     Ok(o)
@@ -440,7 +480,7 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     // Interface Builder's defaults per class: bars, sliders and segmented controls always archive theirs
     let (dh, always) = match kind {
         Kind::Switch | Kind::Activity | Kind::Progress => (750.0, false),
-        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar => (250.0, true),
+        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar | Kind::Picker => (250.0, true),
         _ => (250.0, false),
     };
     match pri(g, "horizontalHuggingPriority", "verticalHuggingPriority", dh)? {
@@ -1023,6 +1063,9 @@ pub fn scroll_keys<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.yes(el, "alwaysBounceVertical") {
         g.flag(o, "UIAlwaysBounceVertical", true);
     }
+    if g.yes(el, "alwaysBounceHorizontal") {
+        g.flag(o, "UIAlwaysBounceHorizontal", true);
+    }
     if g.no(el, "canCancelContentTouches") {
         g.flag(o, "UICanCancelContentTouches", false);
     }
@@ -1585,14 +1628,20 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 /// Storyboard prototype cells: each its own nib ([files owner, first responder, upstream placeholders, cell]) embedded
 /// by reuse identifier, with the objects outside the cell it connects to as external objects
 fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext_key: &str) -> R<()> {
+    let keyed: Vec<(&'a El, String)> = cells.iter().map(|c| (*c, c.get("reuseIdentifier").unwrap_or("").to_string())).collect();
+    prototypes_keyed(g, o, keyed, nibs_key, ext_key)
+}
+
+/// prototypes(), each nib by the key given (a collection's supplementary views: "<element kind>/<reuse identifier>")
+fn prototypes_keyed<'a>(g: &mut G<'a>, o: usize, cells: Vec<(&'a El, String)>, nibs_key: &str, ext_key: &str) -> R<()> {
     let mut nibs = vec![];
     let mut exts = vec![];
-    // by reuse identifier, as Apple's dictionaries are
-    let mut cells = cells.to_vec();
-    cells.sort_by_key(|c| c.get("reuseIdentifier").unwrap_or(""));
-    for cell in cells {
-        let reuse = cell.get("reuseIdentifier").unwrap_or("");
+    // by key, as Apple's dictionaries are
+    let mut cells = cells;
+    cells.sort_by(|a, b| a.1.cmp(&b.1));
+    for (cell, key) in cells {
         let mut c = G::new(&g.ctx, &g.path, g.doc);
+        c.constant_copies = 4;
         let root = c.obj("NSObject");
         debug_assert_eq!(root, 0);
         let fo = c.proxy("IBFilesOwner");
@@ -1616,6 +1665,9 @@ fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext
         }
         top.push(cobj);
         c.resolve_items()?;
+        // the cell's own outlets first, then its views' connections
+        let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut c.conns).into_iter().partition(|cn| matches!(cn, super::Conn::Outlet { src, .. } | super::Conn::Collection { src, .. } if *src == cobj));
+        c.conns = own.into_iter().chain(rest).collect();
         let conns = c.resolve_connections()?;
         let objects = c.object_list(&top);
         let access = accessibility(&mut c)?;
@@ -1624,7 +1676,7 @@ fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext
         c.root(&top, objects, conns, access, traits, kv)?;
         let bytes = c.finish_keep()?;
         g.absorb(&c);
-        let k = g.string(reuse);
+        let k = g.string(&key);
         let nib = g.obj("UINib");
         g.flag(nib, "captureEnclosingNIBBundleOnDecode", true);
         let data = g.obj("NSData");
@@ -1669,8 +1721,10 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
         }
     }
     match g.a(el, "selectionStyle") {
-        None | Some("default" | "blue") => {}
+        // (Interface Builder writes no attribute for blue, its default; "default" is UIKit's)
+        Some("default") => {}
         Some("none") => g.i(o, "UISelectionStyle", 0),
+        None | Some("blue") => g.i(o, "UISelectionStyle", 1),
         Some("gray") => g.i(o, "UISelectionStyle", 2),
         Some(v) => gen_refuse!("{}: <tableViewCell> selectionStyle={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     }
@@ -1684,9 +1738,10 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     g.a(el, "hidesAccessoryWhenEditing");
     g.a(el, "showsReorderControl");
     g.a(el, "focusStyle");
-    // a cell without a background color whose selection is none (or that is no subclass) gets the system background
+    // a cell without a background color whose selection style isn't the default (or that is no subclass) gets the
+    // system background
     let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
-    if !own_bg && (el.get("selectionStyle") == Some("none") || !el.has("customClass")) {
+    if !own_bg && (el.get("selectionStyle") != Some("default") || !el.has("customClass")) {
         let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
         let plain = g.system("tableCellPlainBackgroundColor")?;
         let v = g.obj("_UISystemBackgroundView");
@@ -1727,6 +1782,18 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             prototypes(g, o, &cells, "UICollectionViewCellNibDict", "UICollectionViewCellPrototypeNibExternalObjects")?;
         }
     }
+    // section header and footer prototypes
+    let mut sup = vec![];
+    for (key, kind) in [("sectionHeaderView", "UICollectionElementKindSectionHeader"), ("sectionFooterView", "UICollectionElementKindSectionFooter")] {
+        if let Some(v) = el.kids.iter().find(|k| k.tag == "collectionReusableView" && k.get("key") == Some(key)) {
+            g.take(v);
+            g.a(v, "key");
+            sup.push((v, format!("{kind}/{}", v.get("reuseIdentifier").unwrap_or(""))));
+        }
+    }
+    if !sup.is_empty() {
+        prototypes_keyed(g, o, sup, "UICollectionViewSupplementaryViewNibDict", "UICollectionViewSupplementaryViewPrototypeNibExternalObjects")?;
+    }
     if g.a(el, "dataMode") == Some("prototypes") {
         g.nil(o, "UIDelegate");
     }
@@ -1743,8 +1810,11 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
                 }
             }
             if let Some(sz) = g.keyed(l, "size", "itemSize") {
+                // (50 x 50 is the layout's default: not archived)
                 let (w, h) = (g.num(sz, "width")?.unwrap_or(50.0), g.num(sz, "height")?.unwrap_or(50.0));
-                g.geom(f, "UIItemSize", &[w, h]);
+                if (w, h) != (50.0, 50.0) {
+                    g.geom(f, "UIItemSize", &[w, h]);
+                }
             }
             for (key, nk) in [("headerReferenceSize", "UIHeaderReferenceSize"), ("footerReferenceSize", "UIFooterReferenceSize"), ("estimatedItemSize", "UIEstimatedItemSize")] {
                 if let Some(sz) = g.keyed(l, "size", key) {
