@@ -192,7 +192,8 @@ fn present(set: &serde_json::Value, list: &str, key: &str, t: &Target) -> Option
     for e in set[list].as_array().into_iter().flatten().filter(|e| !e[key].is_null()) {
         let idiom = e["idiom"].as_str().unwrap_or("universal");
         let image = list == "images";
-        let at1x = image && e["scale"].as_str().is_none_or(|s| s == "1x");
+        // an explicit 1x (an image without a scale is single-scale and counts: openHAB's watch complication icon)
+        let at1x = image && e["scale"].as_str() == Some("1x");
         let has = |k: &str| !e[k].is_null();
         let ok = match idiom {
             "universal" => true,
@@ -839,6 +840,25 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Xcode 27.2's actool on the Mac (symbols for watchsimulator / iphonesimulator / xrsimulator): a watch, CarPlay or
+    /// Vision Pro image at an explicit 1x gets no symbol, one without a scale (single-scale) does
+    #[test]
+    fn single_scale_images_count() {
+        let t = |platform: &str, device: &str| Target { platform: platform.into(), devices: vec![device.into()] };
+        let set = |idiom: &str, scale: Option<&str>| {
+            let mut e = serde_json::json!({"filename": "a.png", "idiom": idiom});
+            if let Some(s) = scale {
+                e["scale"] = s.into();
+            }
+            serde_json::json!({"images": [e]})
+        };
+        for (target, idiom) in [(t("watch", "watch"), "watch"), (t("iphone", "iphone"), "car"), (t("xr", "vision"), "vision")] {
+            assert!(present(&set(idiom, None), "images", "filename", &target).is_some(), "{idiom} without a scale");
+            assert!(present(&set(idiom, Some("1x")), "images", "filename", &target).is_none(), "{idiom} at 1x");
+        }
+        assert!(present(&set("watch", Some("2x")), "images", "filename", &t("watch", "watch")).is_some());
+    }
 
     #[test]
     fn names() {
