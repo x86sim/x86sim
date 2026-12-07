@@ -276,7 +276,8 @@ fn gen_pickers() {
 /// Gestures.storyboard: long press and tap gesture recognizers of a scene, attached to its views and handled by its
 /// controller, with a safe area; Strip.storyboard: a horizontal collection view (always bouncing, flow layout with
 /// header and footer sizes) with an old-form cell and section header and footer views; Unwind.storyboard: unwind
-/// segues to a scene's exit, from a button and from the controller (one with a segue class of its own).
+/// segues to a scene's exit, from a button and from the controller (one with a segue class of its own); Bars.storyboard:
+/// a navigation item with left and right bar button item lists (an action, an outlet).
 /// The Info.plists are compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
 #[test]
 fn gen_storyboards_byte_identical() {
@@ -284,7 +285,7 @@ fn gen_storyboards_byte_identical() {
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind"] {
+    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars"] {
         let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");

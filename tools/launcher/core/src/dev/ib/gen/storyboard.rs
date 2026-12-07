@@ -573,12 +573,15 @@ fn nav_item<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     if let Some(r) = el.kids.iter().find(|k| k.tag == "barButtonItem" && k.get("key") == Some("rightBarButtonItem")) {
         right.push(super::controller::bar_item(g, r)?);
     }
-    if let Some(rs) = g.keyed(el, "rightBarButtonItems", "rightBarButtonItems") {
+    // (Interface Builder writes these lists without a key)
+    if let Some(rs) = g.kid(el, "rightBarButtonItems") {
+        g.a(rs, "key");
         for r in g.kids(rs, "barButtonItem") {
             right.push(super::controller::bar_item(g, r)?);
         }
     }
-    if let Some(ls) = g.keyed(el, "leftBarButtonItems", "leftBarButtonItems") {
+    if let Some(ls) = g.kid(el, "leftBarButtonItems") {
+        g.a(ls, "key");
         let mut left = vec![];
         for l in g.kids(ls, "barButtonItem") {
             left.push(super::controller::bar_item(g, l)?);
