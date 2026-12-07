@@ -5,6 +5,17 @@ use crate::dev::xmltree::El;
 
 const RELATIONS: [(&str, i64); 3] = [("lessThanOrEqual", -1), ("equal", 0), ("greaterThanOrEqual", 1)];
 
+/// The layout guide stand-in an object list holds for a view's safe area guide
+pub fn guide_stand_in(g: &mut G) -> usize {
+    let ph = g.obj("UILayoutGuide");
+    g.nil(ph, "UILayoutGuideOwningView");
+    g.s(ph, "UILayoutGuideIdentifier", "");
+    g.set(ph, "UILayoutGuideOwningViewIsLocked", NO);
+    g.set(ph, "UILayoutGuideShouldBeArchived", NO);
+    g.set(ph, "UILayoutGuideAllowsNegativeDimensions", NO);
+    ph
+}
+
 /// A view's <constraints> and <viewLayoutGuide>s: (constraint objects, guide objects for the object list)
 pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]) -> R<(Vec<usize>, Vec<usize>)> {
     let mut list_guides = vec![];
@@ -31,13 +42,12 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
             gen_refuse!("{}: <viewLayoutGuide key={key:?}> isn't something x86Sim's ibtool compiles yet", g.path);
         }
         // the object list holds a stand-in for the safe area guide, not the guide itself
-        let ph = g.obj("UILayoutGuide");
-        g.nil(ph, "UILayoutGuideOwningView");
-        g.s(ph, "UILayoutGuideIdentifier", "");
-        g.set(ph, "UILayoutGuideOwningViewIsLocked", NO);
-        g.set(ph, "UILayoutGuideShouldBeArchived", NO);
-        g.set(ph, "UILayoutGuideAllowsNegativeDimensions", NO);
-        list_guides.push(ph);
+        list_guides.push(guide_stand_in(g));
+    }
+    // a collection's header or footer view in a document with safe areas has a safe area guide Interface Builder
+    // does not write
+    if el.tag == "collectionReusableView" && g.doc.get("useSafeAreas") == Some("YES") && !el.kids.iter().any(|k| k.tag == "viewLayoutGuide" && k.get("key") == Some("safeArea")) {
+        list_guides.insert(0, guide_stand_in(g));
     }
     if !guides.is_empty() {
         let a = g.array("NSMutableArray", &guides);
@@ -51,7 +61,17 @@ pub fn view_constraints<'a>(g: &mut G<'a>, el: &'a El, o: usize, first: &[usize]
         if let Some(c) = els.iter().find(|c| c.tag != "constraint") {
             gen_refuse!("{}: <{}> in <constraints> isn't something x86Sim's ibtool compiles yet", g.path, c.tag);
         }
-        let ordered = crate::dev::ib::xib::constraint_order(el, els.clone(), &g.path).unwrap_or(els);
+        // (an old-form cell's subviews are its unnamed content view's: ordered as the cell's own)
+        let ordered = match el.kids.iter().find(|k| k.get("key") == Some("contentView") && !k.has("id")).and_then(|cv| cv.find("subviews")) {
+            Some(subs) => {
+                let mut tmp = el.clone();
+                tmp.kids.push(subs.clone());
+                let at = |c: &El| els.iter().position(|e| std::ptr::eq(*e, c));
+                let idx: Option<Vec<usize>> = crate::dev::ib::xib::constraint_order(&tmp, els.clone(), &g.path).ok().map(|o| o.into_iter().filter_map(at).collect());
+                idx.map(|ix| ix.into_iter().map(|i| els[i]).collect()).unwrap_or(els)
+            }
+            None => crate::dev::ib::xib::constraint_order(el, els.clone(), &g.path).unwrap_or(els),
+        };
         for c in ordered {
             // placeholder constraints are Interface Builder's alone: not archived
             if c.get("placeholder") == Some("YES") {

@@ -1,6 +1,6 @@
 //! Storyboards: a nib per top-level controller (containers hold their children), a nib per controller view, and the
 //! .storyboardc's Info.plist
-use super::{gen_refuse, view, Conn, Val, G, NO, R};
+use super::{gen_refuse, view, Conn, Val, G, R};
 use crate::dev::ib::{keyorder, Ctx, Fail};
 use crate::dev::xmltree::El;
 use std::collections::HashMap;
@@ -779,7 +779,7 @@ pub enum Up {
 
 /// The upstream placeholders of a controller's view nib, in Apple's numbering: the controller, the segues its views
 /// trigger and the scene's other objects they connect to, in the order they first take part in the view nib's
-/// connections as Apple sorts them (outlets by label, then actions by selector; see view_nib); segues triggered
+/// connections as Apple sorts them (outlet collections, outlets, actions, each by label; see view_nib); segues triggered
 /// elsewhere in the view (its prototype cells) after those
 fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
     let id = vc.get("id").unwrap_or("");
@@ -794,13 +794,13 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
     // the view nib's connections (event?, label, source id, destination id), in the order the nib is built: the
     // controller's outlets into the view, then each object's own after its subviews' (prototype cells have nibs of
     // their own)
-    let mut conns: Vec<(bool, &str, &str, &str)> = vec![];
+    let mut conns: Vec<(u8, &str, &str, &str)> = vec![];
     for o in vc.findall("connections/outlet").into_iter().chain(vc.findall("connections/outletCollection")) {
         if o.get("property") != Some("view") && o.get("destination").is_some_and(|d| in_view(d)) {
-            conns.push((false, o.get("property").unwrap_or(""), id, o.get("destination").unwrap_or("")));
+            conns.push((if o.tag == "outlet" { 1 } else { 0 }, o.get("property").unwrap_or(""), id, o.get("destination").unwrap_or("")));
         }
     }
-    fn walk<'e>(e: &'e El, out: &mut Vec<(bool, &'e str, &'e str, &'e str)>) {
+    fn walk<'e>(e: &'e El, out: &mut Vec<(u8, &'e str, &'e str, &'e str)>) {
         for k in e.kids.iter().filter(|k| !matches!(k.tag.as_str(), "connections" | "prototypes" | "cells")) {
             walk(k, out);
         }
@@ -808,10 +808,11 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
         for c in e.kids.iter().filter(|k| k.tag == "connections").flat_map(|c| c.kids.iter()) {
             let (p, d) = (c.get("property").unwrap_or(""), c.get("destination").unwrap_or(""));
             match c.tag.as_str() {
-                "outlet" | "outletCollection" => out.push((false, p, src, d)),
-                "action" => out.push((true, c.get("selector").unwrap_or(""), src, d)),
-                "segue" if c.get("kind") == Some("embed") => out.push((false, "containerView", c.get("id").unwrap_or(""), src)),
-                "segue" if c.get("kind") != Some("relationship") => out.push((true, "perform:", src, c.get("id").unwrap_or(""))),
+                "outletCollection" => out.push((0, p, src, d)),
+                "outlet" => out.push((1, p, src, d)),
+                "action" => out.push((2, c.get("selector").unwrap_or(""), src, d)),
+                "segue" if c.get("kind") == Some("embed") => out.push((1, "containerView", c.get("id").unwrap_or(""), src)),
+                "segue" if c.get("kind") != Some("relationship") => out.push((2, "perform:", src, c.get("id").unwrap_or(""))),
                 _ => {}
             }
         }
@@ -929,7 +930,7 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     g.conns = first.into_iter().chain(rest).collect();
     let mut conns = g.resolve_connections()?;
     conns.push(view_outlet.unwrap_or_else(|| g.outlet("view", fo, v)));
-    // Apple's order: outlets by label (a static table's data source first), then actions by selector
+    // Apple's order: outlet collections, outlets (a static table's data source first), then actions, each by label
     let key = |g: &G, c: usize| {
         let o = &g.b.objs[c];
         let label = o.values.iter().find(|(k, _)| k == "UILabel").and_then(|(_, v)| if let Val::Ref(r) = v { g.b.objs[*r].values.first() } else { None });
@@ -937,7 +938,12 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
             Some((_, Val::Data(d))) => d.clone(),
             _ => vec![],
         };
-        (o.cls == "UIRuntimeEventConnection", label != b"staticDataSource", label)
+        let rank = match o.cls {
+            "UIRuntimeOutletCollectionConnection" => 0,
+            "UIRuntimeEventConnection" => 2,
+            _ => 1,
+        };
+        (rank, label != b"staticDataSource", label)
     };
     let mut keyed: Vec<_> = conns.iter().map(|&c| (key(&g, c), c)).collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -952,11 +958,5 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
 
 /// The layout guide stand-in Apple lists among a scene's objects for its legacy layout guides
 fn guide_stand_in(g: &mut G) -> usize {
-    let ph = g.obj("UILayoutGuide");
-    g.nil(ph, "UILayoutGuideOwningView");
-    g.s(ph, "UILayoutGuideIdentifier", "");
-    g.set(ph, "UILayoutGuideOwningViewIsLocked", NO);
-    g.set(ph, "UILayoutGuideShouldBeArchived", NO);
-    g.set(ph, "UILayoutGuideAllowsNegativeDimensions", NO);
-    ph
+    super::layout::guide_stand_in(g)
 }

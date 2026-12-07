@@ -321,9 +321,9 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
     let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
-    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view:
-    // subviews before the constraints)
-    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView");
+    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view, an
+    // old-form collection cell: subviews before the constraints)
+    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView") || old_cell;
     let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
     children.extend(guides);
     if subs_first {
@@ -341,6 +341,9 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     if old_cell {
         if let Some(c) = content_obj {
             let inner = g.tree.iter().find(|(o, _)| *o == c).map(|(_, k)| k.clone()).unwrap_or_default();
+            // (its subviews before the constraints that pin them, as a table cell's)
+            let (cons, rest): (Vec<usize>, Vec<usize>) = inner.into_iter().partition(|&x| g.b.cls(x) == "NSLayoutConstraint");
+            let inner: Vec<usize> = rest.into_iter().chain(cons).collect();
             if let Some(i) = children.iter().position(|&x| x == c) {
                 children.splice(i..=i, inner);
             }
@@ -400,9 +403,11 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     for (_, c) in g.appearance_copies.iter().filter(|(v, _)| *v == o) {
         children.push(*c);
     }
-    // a collection view's layout is an object of the nib too
+    // a collection view's layout is an object of the nib too, its first
     if kind == Kind::Collection {
-        children.extend(g.b.objs[o].values.iter().find(|(k, _)| k == "UICollectionLayout").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None }));
+        if let Some(l) = g.b.objs[o].values.iter().find(|(k, _)| k == "UICollectionLayout").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None }) {
+            children.insert(0, l);
+        }
     }
     g.tree.push((o, children));
     Ok(o)
@@ -1058,6 +1063,9 @@ pub fn scroll_keys<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if g.yes(el, "alwaysBounceVertical") {
         g.flag(o, "UIAlwaysBounceVertical", true);
     }
+    if g.yes(el, "alwaysBounceHorizontal") {
+        g.flag(o, "UIAlwaysBounceHorizontal", true);
+    }
     if g.no(el, "canCancelContentTouches") {
         g.flag(o, "UICanCancelContentTouches", false);
     }
@@ -1620,13 +1628,18 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 /// Storyboard prototype cells: each its own nib ([files owner, first responder, upstream placeholders, cell]) embedded
 /// by reuse identifier, with the objects outside the cell it connects to as external objects
 fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext_key: &str) -> R<()> {
+    let keyed: Vec<(&'a El, String)> = cells.iter().map(|c| (*c, c.get("reuseIdentifier").unwrap_or("").to_string())).collect();
+    prototypes_keyed(g, o, keyed, nibs_key, ext_key)
+}
+
+/// prototypes(), each nib by the key given (a collection's supplementary views: "<element kind>/<reuse identifier>")
+fn prototypes_keyed<'a>(g: &mut G<'a>, o: usize, cells: Vec<(&'a El, String)>, nibs_key: &str, ext_key: &str) -> R<()> {
     let mut nibs = vec![];
     let mut exts = vec![];
-    // by reuse identifier, as Apple's dictionaries are
-    let mut cells = cells.to_vec();
-    cells.sort_by_key(|c| c.get("reuseIdentifier").unwrap_or(""));
-    for cell in cells {
-        let reuse = cell.get("reuseIdentifier").unwrap_or("");
+    // by key, as Apple's dictionaries are
+    let mut cells = cells;
+    cells.sort_by(|a, b| a.1.cmp(&b.1));
+    for (cell, key) in cells {
         let mut c = G::new(&g.ctx, &g.path, g.doc);
         c.constant_copies = 4;
         let root = c.obj("NSObject");
@@ -1663,7 +1676,7 @@ fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext
         c.root(&top, objects, conns, access, traits, kv)?;
         let bytes = c.finish_keep()?;
         g.absorb(&c);
-        let k = g.string(reuse);
+        let k = g.string(&key);
         let nib = g.obj("UINib");
         g.flag(nib, "captureEnclosingNIBBundleOnDecode", true);
         let data = g.obj("NSData");
@@ -1769,6 +1782,18 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             prototypes(g, o, &cells, "UICollectionViewCellNibDict", "UICollectionViewCellPrototypeNibExternalObjects")?;
         }
     }
+    // section header and footer prototypes
+    let mut sup = vec![];
+    for (key, kind) in [("sectionHeaderView", "UICollectionElementKindSectionHeader"), ("sectionFooterView", "UICollectionElementKindSectionFooter")] {
+        if let Some(v) = el.kids.iter().find(|k| k.tag == "collectionReusableView" && k.get("key") == Some(key)) {
+            g.take(v);
+            g.a(v, "key");
+            sup.push((v, format!("{kind}/{}", v.get("reuseIdentifier").unwrap_or(""))));
+        }
+    }
+    if !sup.is_empty() {
+        prototypes_keyed(g, o, sup, "UICollectionViewSupplementaryViewNibDict", "UICollectionViewSupplementaryViewPrototypeNibExternalObjects")?;
+    }
     if g.a(el, "dataMode") == Some("prototypes") {
         g.nil(o, "UIDelegate");
     }
@@ -1785,8 +1810,11 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
                 }
             }
             if let Some(sz) = g.keyed(l, "size", "itemSize") {
+                // (50 x 50 is the layout's default: not archived)
                 let (w, h) = (g.num(sz, "width")?.unwrap_or(50.0), g.num(sz, "height")?.unwrap_or(50.0));
-                g.geom(f, "UIItemSize", &[w, h]);
+                if (w, h) != (50.0, 50.0) {
+                    g.geom(f, "UIItemSize", &[w, h]);
+                }
             }
             for (key, nk) in [("headerReferenceSize", "UIHeaderReferenceSize"), ("footerReferenceSize", "UIFooterReferenceSize"), ("estimatedItemSize", "UIEstimatedItemSize")] {
                 if let Some(sz) = g.keyed(l, "size", key) {
