@@ -143,6 +143,7 @@ impl Build {
         f.extend(["-I".into(), format!("{derived}/{}", self.arch), "-I".into(), derived, "-F".into(), s.get("BUILT_PRODUCTS_DIR")]);
         f.extend(self.search(s, "SYSTEM_FRAMEWORK_SEARCH_PATHS", "-iframework"));
         f.extend(self.search(s, "FRAMEWORK_SEARCH_PATHS", "-F"));
+        f.extend(self.case_aliases(s).into_iter().flat_map(|d| ["-idirafter".into(), d]));
         let pch = s.get("GCC_PREFIX_HEADER");
         if !pch.is_empty() && lang != "assembler" {
             f.extend(["-include".into(), path::join(&s.get("SRCROOT"), &pch)]);
