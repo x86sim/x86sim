@@ -1410,6 +1410,9 @@
    "tier": 3,
    "apple": "builds with Xcode 27.2 (cores via make prepare-azahar prepare-dolphin, EXCLUDED_ARCHS=x86_64) but its simulator refuses to launch it: Library not loaded: @rpath/MoltenVK.framework/MoltenVK (the MoltenVK package product is not embedded)",
    "submodules": true,
+   "prep": [
+    "run:PV_CORE_FETCH=0 make prepare-azahar AZAHAR_SLICE=ios-sim"
+   ],
    "frameworks": [
     "AVFoundation",
     "AVKit",

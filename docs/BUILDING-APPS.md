@@ -79,7 +79,8 @@ Notes per toolchain:
   types, embedding of extensions, watch apps and App Clips, signing, Info.plist processing, Swift packages. x86Sim's
   `xcodebuild` (`x86sim tool xcodebuild`) is the `xcodebuild` command line on top of it (`build`, `test`,
   `build-for-testing`, `test-without-building`, `archive`, `-exportArchive`, `-create-xcframework`,
-  `-showBuildSettings`, `-list`), with `xcrun`, `xcode-select` and `fastlane` beside it, so CI scripts, Makefiles and
+  `-showBuildSettings`, `-list`, `-version [-sdk SDK [ITEM]]`), with `xcrun`, `xcode-select`, `fastlane` and Xcode's
+  `libtool` (LLVM's llvm-libtool-darwin, not GNU libtool) beside it, so CI scripts, Makefiles and
   fastlane lanes run unchanged with x86Sim's dev bin dir (`~/.local/share/x86sim-dev/bin`, written by `x86sim dev
   setup`) first on `PATH`; `x86sim tool --wrappers DIR` writes the same into any dir. `xcodebuild test` runs the tests on an x86Sim device through `x86sim test` (the destination's `name=` or
   `$XCODEBUILD_PHONE` names it). Known gaps: UI-test targets (they need

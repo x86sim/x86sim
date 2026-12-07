@@ -153,18 +153,21 @@ fn sanitizer_settings(a: &Args, out: &[String]) -> Result<Vec<String>> {
 const HOST_FOUNDATION: &str = "X86SimHostFoundation";
 
 /// A module that imports Foundation without re-exporting it, imported implicitly into host targets: Foundation is
-/// loaded, so its extension members are visible as on a Mac, while its names are not imported (a file's own
-/// `@preconcurrency import Foundation` still decides Glibc's `stderr`). Built by the host swiftc once per compiler
-/// version into dev_home/cache/host-foundation; None without a swiftc
+/// loaded, so its extension members are visible as on a Mac, while its names are not imported. It declares stdin,
+/// stdout and stderr as Darwin's overlay does, read-only: they shadow Glibc's mutable globals (a module's declarations
+/// shadow those of the modules it imports), which Swift 6 refuses to read ("reference to var 'stderr' is not
+/// concurrency-safe": Provenance's PackageBuildInfo plugin tool). Built by the host swiftc once per compiler version
+/// and source into dev_home/cache/host-foundation; None without a swiftc
 fn host_foundation() -> Result<Option<PathBuf>> {
+    const SOURCE: &str = "import Foundation\n#if canImport(Glibc)\nimport Glibc\npublic var stdin: UnsafeMutablePointer<FILE> { Glibc.stdin! }\npublic var stdout: UnsafeMutablePointer<FILE> { Glibc.stdout! }\npublic var stderr: UnsafeMutablePointer<FILE> { Glibc.stderr! }\n#endif\n";
     let Some(swiftc) = crate::dev::which("swiftc") else { return Ok(None) };
     let v = Command::new(&swiftc).arg("--version").stdin(Stdio::null()).output().context("swiftc --version")?;
-    let id: String = <sha2::Sha256 as sha2::Digest>::digest([v.stdout, v.stderr].concat())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let id: String = <sha2::Sha256 as sha2::Digest>::digest([v.stdout, v.stderr, SOURCE.as_bytes().to_vec()].concat())[..8].iter().map(|b| format!("{b:02x}")).collect();
     let dir = crate::dev::dev_home().join("cache/host-foundation").join(id);
     if !dir.join(format!("{HOST_FOUNDATION}.swiftmodule")).is_file() {
         let tmp = dir.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::create_dir_all(&tmp)?;
-        std::fs::write(tmp.join("m.swift"), "import Foundation\n")?;
+        std::fs::write(tmp.join("m.swift"), SOURCE)?;
         let st = Command::new(&swiftc).current_dir(&tmp).args(["-parse-as-library", "-emit-module", "-module-name", HOST_FOUNDATION, "m.swift", "-emit-module-path"]).arg(format!("{HOST_FOUNDATION}.swiftmodule")).status().context("swiftc")?;
         anyhow::ensure!(st.success(), "building {HOST_FOUNDATION} with {} failed", swiftc.display());
         std::fs::remove_file(tmp.join("m.swift"))?;
@@ -433,7 +436,16 @@ fn deployment_retry(x: &Ctx, diags: &str) -> Option<Vec<String>> {
 /// for transitive importers. (ok, sweetpad's result data)
 pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) -> Result<(bool, J)> {
     let mut extra: Vec<String> = vec![];
-    for _ in 0..3 {
+    // (the headers an earlier build of this derived data found, from the start)
+    let case_dir = x.a.opt("-derivedDataPath").map(|d| Path::new(d).join("Build/Intermediates.noindex")).unwrap_or_else(|| tmpdir(&[])).join("x86sim-header-case");
+    let (case_overlay, case_forward) = (case_dir.join("overlay.yaml"), case_dir.join("include"));
+    let case_flag = format!("OTHER_CFLAGS=$(inherited) -ivfsoverlay {} -idirafter {}", case_overlay.display(), case_forward.display());
+    let mut case_headers = read_header_case_overlay(&case_overlay);
+    if case_overlay.is_file() {
+        extra.push(case_flag.clone());
+    }
+    // (each retry adds what the one before lacked; headers in another case come one failed compile at a time)
+    for _ in 0..10 {
         if let Some(b) = before {
             b();
         }
@@ -473,12 +485,138 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
             };
             more.push(format!("{base} {}", maps.join(" ")));
         }
-        if more.is_empty() {
+        // a header included in another case than its file's name (Xcode's disk ignores case: Provenance's ProSystem
+        // core includes "ioapi.h", its file is Ioapi.h; Bliss includes "Memory.h", on a Mac the SDK's memory.h), for
+        // C-family compiles: a VFS overlay in the derived data names each project file as it is included, beside the
+        // file that includes it or in a folder above (an include path); an SDK header gets a forwarding header in a
+        // folder searched after the system's (-idirafter), as a Mac finds it there last. (An overlay of the SDK's own
+        // folder makes clang find its module maps twice: "module '_AvailabilityInternal' is defined in both ...")
+        let mut found_new = false;
+        let output = task_not_found(x.last.events.as_deref());
+        let sdk_include: Vec<PathBuf> = super::archive::sdks()
+            .into_iter()
+            .filter(|s| s.platform == x.a.sdk())
+            .map(|s| Path::new(&s.sdk_path).join("usr/include"))
+            .collect();
+        let mut named = vec![];
+        for m in HEADER_NOT_FOUND.captures_iter(&output).chain(HEADER_NOT_FOUND.captures_iter(&r.diags)) {
+            for (as_included, real) in header_case_matches(Path::new(&m[1]), &m[2], &sdk_include) {
+                match sdk_include.iter().find_map(|d| as_included.strip_prefix(d).ok()) {
+                    Some(rel) => {
+                        let fwd = case_forward.join(rel);
+                        if !fwd.is_file() {
+                            std::fs::create_dir_all(fwd.parent().unwrap_or(&case_forward))?;
+                            std::fs::write(&fwd, format!("#include \"{}\"\n", real.display()))?;
+                            found_new = true;
+                        }
+                    }
+                    None => found_new |= case_headers.insert(as_included.clone(), real).is_none(),
+                }
+                named.push(as_included.display().to_string());
+            }
+        }
+        if found_new {
+            std::fs::create_dir_all(&case_forward)?;
+            std::fs::write(&case_overlay, header_case_overlay(&case_headers))?;
+            say(&format!("headers included in another case than their files' (Linux file names are case-sensitive): {}", named.join(", ")));
+            if !extra.contains(&case_flag) {
+                more.push(case_flag.clone());
+            }
+        }
+        let again = found_new;
+        // a package build-tool plugin's tool that is a macOS-only binary artifact (Provenance's cores use SwiftGen's
+        // swiftgen.artifactbundle): SwiftPM on Linux takes no variant for the host. The resolved artifacts get the
+        // Linux triple on their macOS variant, so the tool runs under Darling as in script phases (crate::dev::macos)
+        let artifacts = x.a.opt("-derivedDataPath").map(|d| Path::new(d).join("SourcePackages/artifacts"));
+        let tools = r.diags.contains("is not supported on the target platform")
+            && artifacts.is_some_and(|d| crate::dev::macos::linux_variants(&d).unwrap_or(false));
+        if tools {
+            say("running the macOS-only tools of package plugins under Darling (their artifacts take the Linux host)");
+        } else if more.is_empty() && !again {
             return Ok((false, r.data));
         }
         extra.extend(more);
     }
     Ok((false, json!({})))
+}
+
+/// A compile's "'NAME' file not found" (a diagnostic line: the including file's path, line, column)
+static HEADER_NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(/[^:\n]+):[^:\n]*:[^:\n]*: (?:fatal )?error: '([^'\n]+)' file not found").unwrap());
+
+/// The compilers' "'NAME' file not found" lines in a build's Swift Build events (task output: Swift Build makes no
+/// diagnostic of its own of them)
+fn task_not_found(events: Option<&Path>) -> String {
+    let Some(text) = events.and_then(|p| std::fs::read_to_string(p).ok()) else { return String::new() };
+    fn strings<'a>(v: &'a J, out: &mut Vec<&'a str>) {
+        match v {
+            J::String(s) => out.push(s),
+            J::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            J::Object(o) => o.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let mut lines = vec![];
+    for ev in text.lines().filter(|l| l.contains("file not found")).filter_map(|l| serde_json::from_str::<J>(l).ok()) {
+        let mut ss = vec![];
+        strings(&ev, &mut ss);
+        lines.extend(ss.iter().flat_map(|s| s.lines()).filter(|l| l.ends_with("' file not found")).map(String::from));
+    }
+    lines.join("\n")
+}
+
+/// Where NAME (a relative include, "lib/Ioapi.h") names a file in another case: in the folder of the file INCLUDING it
+/// and each folder above (a quoted include looks beside the file, an include path is often a folder above), and in
+/// SYSTEM's folders; each (the path as included, the file)
+fn header_case_matches(including: &Path, name: &str, system: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    if name.starts_with('/') || name.split('/').any(|c| c == ".." || c.is_empty()) {
+        return vec![];
+    }
+    let dirs = including.ancestors().skip(1).take(8).chain(system.iter().map(PathBuf::as_path));
+    dirs.filter_map(|d| Some((d.join(name), case_resolve(d, name)?))).collect()
+}
+
+/// BASE/REL found ignoring case, when it is not there as written
+fn case_resolve(base: &Path, rel: &str) -> Option<PathBuf> {
+    if base.join(rel).exists() {
+        return None;
+    }
+    let mut at = base.to_path_buf();
+    for c in rel.split('/') {
+        let exact = at.join(c);
+        at = if exact.exists() {
+            exact
+        } else {
+            let hit = std::fs::read_dir(&at).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(c))?;
+            hit.path()
+        };
+    }
+    at.is_file().then_some(at)
+}
+
+/// An overlay header_case_overlay wrote: its files whose targets are still there
+fn read_header_case_overlay(p: &Path) -> std::collections::BTreeMap<PathBuf, PathBuf> {
+    let Some(o) = std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<J>(&b).ok()) else { return Default::default() };
+    let mut m = std::collections::BTreeMap::new();
+    for root in o["roots"].as_array().into_iter().flatten() {
+        let dir = Path::new(root["name"].as_str().unwrap_or(""));
+        for f in root["contents"].as_array().into_iter().flatten() {
+            if let (Some(n), Some(real)) = (f["name"].as_str(), f["external-contents"].as_str().map(PathBuf::from).filter(|r| r.is_file())) {
+                m.insert(dir.join(n), real);
+            }
+        }
+    }
+    m
+}
+
+/// A clang VFS overlay naming each file (as included -> the file)
+fn header_case_overlay(files: &std::collections::BTreeMap<PathBuf, PathBuf>) -> String {
+    let mut dirs: std::collections::BTreeMap<&Path, Vec<J>> = Default::default();
+    for (named, real) in files {
+        let (Some(dir), Some(name)) = (named.parent(), named.file_name()) else { continue };
+        dirs.entry(dir).or_default().push(json!({"type": "file", "name": name.to_string_lossy(), "external-contents": real.display().to_string()}));
+    }
+    let roots: Vec<J> = dirs.into_iter().map(|(d, c)| json!({"type": "directory", "name": d.display().to_string(), "contents": c})).collect();
+    json!({"version": 0, "case-sensitive": "false", "roots": roots}).to_string()
 }
 
 /// `sweetpad settings show` (JSON): the targets' resolved settings, or sweetpad's output when it gave none
@@ -625,5 +763,44 @@ mod typed_allocator_tests {
         let mut out = vec!["CLANG_ENABLE_C_TYPED_ALLOCATOR_SUPPORT=YES".to_string()];
         super::typed_allocator_default(&mut out);
         assert_eq!(out, ["CLANG_ENABLE_C_TYPED_ALLOCATOR_SUPPORT=YES", "CLANG_ENABLE_CPLUSPLUS_TYPED_ALLOCATOR_SUPPORT=compiler-default"]);
+    }
+}
+
+#[cfg(test)]
+mod header_case_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn headers_included_in_another_case() {
+        let t = std::env::temp_dir().join(format!("x86sim-header-case-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("core/lib")).unwrap();
+        std::fs::create_dir_all(t.join("Include/Zip")).unwrap();
+        std::fs::write(t.join("core/lib/Ioapi.h"), "").unwrap();
+        std::fs::write(t.join("core/lib/Zip.h"), "").unwrap();
+        std::fs::write(t.join("Include/Zip/Unzip.h"), "").unwrap();
+        let diags = format!("{0}/core/lib/Zip.h:58:10: error: 'ioapi.h' file not found\n{0}/core/lib/Zip.h:59:10: error: 'zip/unzip.h' file not found\nerror: 'x.h' file not found", t.display());
+        let found: Vec<(PathBuf, PathBuf)> = super::HEADER_NOT_FOUND.captures_iter(&diags).flat_map(|m| super::header_case_matches(Path::new(&m[1]), &m[2], &[])).collect();
+        // beside the including file; zip/unzip.h nowhere (Include/Zip is no folder "zip" above the file)
+        assert_eq!(found, vec![(t.join("core/lib/ioapi.h"), t.join("core/lib/Ioapi.h"))]);
+        // a folder above with zip/ in another case
+        std::fs::create_dir_all(t.join("core/Zip")).unwrap();
+        std::fs::write(t.join("core/Zip/UNZIP.h"), "").unwrap();
+        let m = super::header_case_matches(&t.join("core/lib/Zip.h"), "zip/unzip.h", &[]);
+        assert_eq!(m, vec![(t.join("core/zip/unzip.h"), t.join("core/Zip/UNZIP.h"))]);
+        // a file there as written, or a path out of the folder: nothing
+        assert!(super::header_case_matches(&t.join("core/lib/Zip.h"), "Zip.h", &[]).is_empty());
+        assert!(super::header_case_matches(&t.join("core/lib/Zip.h"), "../lib/ioapi.h", &[]).is_empty());
+        // an SDK header ("Memory.h" is the SDK's memory.h on a Mac)
+        std::fs::create_dir_all(t.join("sdk/usr/include")).unwrap();
+        std::fs::write(t.join("sdk/usr/include/memory.h"), "").unwrap();
+        let m = super::header_case_matches(&t.join("core/lib/Zip.h"), "Memory.h", &[t.join("sdk/usr/include")]);
+        assert_eq!(m, vec![(t.join("sdk/usr/include/Memory.h"), t.join("sdk/usr/include/memory.h"))]);
+        let all: std::collections::BTreeMap<PathBuf, PathBuf> = found.into_iter().chain(m).collect();
+        std::fs::write(t.join("o.yaml"), super::header_case_overlay(&all)).unwrap();
+        assert_eq!(super::read_header_case_overlay(&t.join("o.yaml")), all);
+        let o: serde_json::Value = serde_json::from_str(&super::header_case_overlay(&all)).unwrap();
+        assert_eq!(o["roots"][0]["name"], t.join("core/lib").display().to_string());
+        assert_eq!(o["roots"][0]["contents"][0]["name"], "ioapi.h");
+        std::fs::remove_dir_all(&t).unwrap();
     }
 }

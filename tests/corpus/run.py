@@ -125,21 +125,26 @@ def scene_manifest(src, rel):
         plistlib.dump(d, f)
 
 
-def run_step(src, cmd):
-    """A command of the project's own (its CI setup), run with bash in the checkout"""
-    r = subprocess.run(["bash", "-c", cmd], cwd=src, capture_output=True, text=True, timeout=600)
+def run_step(src, cmd, a):
+    """A command of the project's own (its CI setup), run with bash in the checkout, with Xcode's command line
+    (xcodebuild, xcrun, libtool: x86Sim's, of the binary under test) first on PATH as on a Mac. It may build native
+    libraries (Provenance's cores): the build's timeout"""
+    bin_dir = os.path.join(a.work, "bin")
+    sh([a.mcp, "tool", "--wrappers", bin_dir])
+    env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""))
+    r = subprocess.run(["bash", "-c", cmd], cwd=src, env=env, capture_output=True, text=True, timeout=a.build_timeout)
     if r.returncode:
         raise RuntimeError("%s: %s" % (cmd, (r.stderr or r.stdout).strip()[-600:]))
 
 
-PREP = {"scene-manifest": scene_manifest, "run": run_step}
+PREP = {"scene-manifest": lambda src, arg, a: scene_manifest(src, arg), "run": run_step}
 
 
-def prep(app, src):
+def prep(app, src, a):
     """The entry's prep steps ("NAME:ARG"), each one safe to run again"""
     for step in app.get("prep", []):
         name, _, arg = step.partition(":")
-        PREP[name](src, arg)
+        PREP[name](src, arg, a)
 
 
 def default_mcp():
@@ -155,10 +160,13 @@ def run_app(app, a, work, phone, log):
     except Exception as e:  # noqa: BLE001
         return dict(res, status="fetch-failed", detail=str(e)[-800:])
     res["fetch_s"] = round(time.monotonic() - t0)
+    t0 = time.monotonic()
     try:
-        prep(app, src)
+        prep(app, src, a)
     except Exception as e:  # noqa: BLE001
         return dict(res, status="prep-failed", detail=str(e)[-800:])
+    if app.get("prep"):
+        res["prep_s"] = round(time.monotonic() - t0)
     env = dict(os.environ)
     env.pop("XCODE_SCHEME", None)
     if app.get("scheme"):
