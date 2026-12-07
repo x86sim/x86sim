@@ -110,6 +110,7 @@ impl Build {
         f.extend(hmaps.iter().cloned());
         f.extend(["-I".into(), format!("{}/include", s.get("BUILT_PRODUCTS_DIR"))]);
         if cxx {
+            f.extend(self.cxx_interop_include().into_iter().flat_map(|d| ["-isystem".into(), d]));
             f.extend(["-isystem".into(), self.toolchain_include()]);
         }
         f.extend(self.search(s, "SYSTEM_HEADER_SEARCH_PATHS", "-isystem"));
@@ -193,6 +194,10 @@ impl Build {
         // Swift / C++ interoperability (React Native Nitro modules), its clang in the target's C++ standard, as Xcode's
         if s.get("SWIFT_OBJC_INTEROP_MODE") == "objcxx" {
             add(&["-cxx-interoperability-mode=default"]);
+            // -I: the importer's own -isystem <resource dir> comes before any -Xcc -isystem
+            if let Some(d) = self.cxx_interop_include() {
+                add(&["-Xcc", "-I", "-Xcc", &d]);
+            }
             let std = s.get("CLANG_CXX_LANGUAGE_STANDARD");
             if !std.is_empty() && std != "compiler-default" {
                 add(&["-Xcc", &format!("-std={}", std.replace("c++0x", "c++11").replace("gnu++0x", "gnu++11"))]);

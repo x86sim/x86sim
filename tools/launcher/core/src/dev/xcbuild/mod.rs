@@ -452,6 +452,26 @@ impl Build {
         }
         d
     }
+
+    /// A directory with swiftToCxx/_SwiftCxxInteroperability.h, found before the toolchain's by the header a Swift
+    /// module writes for C++ (<swiftToCxx/...> first): the toolchain's, its Debug-only `used` on inline thunks taken
+    /// off. Apple's clang does not instantiate a class template's used member functions with the class; the Linux
+    /// clang does (upstream LLVM, PR17480), and swift::Optional<T>'s thunks then instantiate Optional<Optional<T>>
+    /// without end ("recursive template instantiation exceeded maximum depth": React Native Nitro modules). None when
+    /// the toolchain has no such header
+    fn cxx_interop_include(&self) -> Option<String> {
+        let real = path::join(&self.toolchain, "usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h");
+        if !Path::new(&real).is_file() {
+            return None;
+        }
+        let d = path::join(&self.dd, "xcbuild/swift-cxx-interop");
+        let text = format!(
+            "// x86Sim: {real} for a clang that instantiates used members of class templates\n#pragma once\n#pragma clang system_header\n#include \"{real}\"\n#undef SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n#define SWIFT_INLINE_THUNK_USED_ATTRIBUTE\n"
+        );
+        std::fs::create_dir_all(path::join(&d, "swiftToCxx")).ok()?;
+        gen::write_if_changed(&path::join(&d, "swiftToCxx/_SwiftCxxInteroperability.h"), text.as_bytes()).ok()?;
+        Some(d)
+    }
 }
 
 // Xcode's own settings: KEY=VALUE;... with {name}s filled in by defaults()
