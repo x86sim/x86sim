@@ -2038,8 +2038,7 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ],
-   "toolchain": "ibtool: LoopKitUI table view cell xibs (GlucoseRange, GlucoseRangeOverride, InsulinSensitivityScaling): x86Sim's ibtool has no <pickerView>, sweetpad's fails on system color secondaryLabelColor without a fallback; the mapping models compile (x86Sim's mapc)"
+   ]
   },
   {
    "id": "joplin",
