@@ -754,6 +754,14 @@ pub fn codesign_lines(argv: Vec<OsString>) -> Result<i32> {
     // the nested code first, innermost first, with the same options but the entitlements (the outer code's), then the
     // code named
     let (nested, args) = deep(&args);
+    // a bundle is signed once its content is final: what a Mac's disk would have made one entry by now is made one
+    if args.iter().any(|a| a == "--sign" || a == "-s") {
+        for code in nested.iter().map(|(c, _)| c.clone()).chain(args.iter().filter(|a| !a.starts_with('-')).map(PathBuf::from)) {
+            if code.is_dir() && !code.is_symlink() {
+                merge_case_twins(&code);
+            }
+        }
+    }
     for (code, opts) in nested {
         let rc = Command::new(&exe).args(&opts).arg(&code).status()?.code().unwrap_or(1);
         if rc != 0 {
@@ -765,6 +773,59 @@ pub fn codesign_lines(argv: Vec<OsString>) -> Result<i32> {
         after.iter().for_each(|l| eprintln!("{l}"));
     }
     Ok(rc)
+}
+
+/// Entries of DIR (and below) whose names differ only in case made one, as a Mac's case-insensitive disk has them:
+/// there a build's second "zh-Hant.lproj" (a string catalog's) is written into the first "zh-hant.lproj" (copied from
+/// a target's sources), here they were two folders, and an install's copy into the simulator stopped at the second
+/// ("File exists"). The entry made first keeps its name (on a Mac the later writes go into it), folders merge, and of
+/// two files the one written last is kept, as the later write replaced the content. Nested code (a bundle with its own
+/// signature) is left alone: it was signed, its twins made one, before the bundle around it
+fn merge_case_twins(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut groups: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
+    for e in rd.flatten() {
+        groups.entry(e.file_name().to_string_lossy().to_lowercase()).or_default().push(e.path());
+    }
+    let born = |p: &Path| p.symlink_metadata().and_then(|m| m.created().or_else(|_| m.modified())).ok();
+    let written = |p: &Path| p.symlink_metadata().and_then(|m| m.modified()).ok();
+    for (_, mut twins) in groups {
+        twins.sort_by_key(|p| (born(p), p.clone()));
+        let keep = twins.remove(0);
+        for t in twins {
+            let (kd, td) = (keep.is_dir() && !keep.is_symlink(), t.is_dir() && !t.is_symlink());
+            if kd && td {
+                merge_into(&t, &keep);
+            } else if !kd && !td {
+                if written(&t) > written(&keep) {
+                    let _ = std::fs::rename(&t, &keep);
+                } else {
+                    let _ = std::fs::remove_file(&t);
+                }
+            }
+        }
+        if keep.is_dir() && !keep.is_symlink() && !keep.join("_CodeSignature").is_dir() {
+            merge_case_twins(&keep);
+        }
+    }
+}
+
+/// FROM's entries moved into the folder INTO (the same name in both: folders merged, the file written last kept),
+/// FROM removed. Names that differ in case land side by side: merge_case_twins makes them one after
+fn merge_into(from: &Path, into: &Path) {
+    let written = |p: &Path| p.symlink_metadata().and_then(|m| m.modified()).ok();
+    for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let (src, to) = (e.path(), into.join(e.file_name()));
+        if to.symlink_metadata().is_err() {
+            let _ = std::fs::rename(&src, &to);
+        } else if src.is_dir() && !src.is_symlink() && to.is_dir() && !to.is_symlink() {
+            merge_into(&src, &to);
+        } else if written(&src) > written(&to) {
+            let _ = std::fs::remove_dir_all(&to).or_else(|_| std::fs::remove_file(&to));
+            let _ = std::fs::rename(&src, &to);
+        }
+    }
+    let _ = std::fs::remove_dir_all(from);
 }
 
 /// codesign's arguments without --deep, and with --deep the nested code of each bundle named, innermost first, each
@@ -1006,6 +1067,58 @@ pub fn fastlane_main(argv: Vec<OsString>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_twins_made_one_as_on_a_mac() {
+        let d = std::env::temp_dir().join(format!("x86sim-twins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let w = |p: &str, s: &str| {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), s).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        // made first: the widget's zh-hant.lproj, then the catalog's zh-Hant.lproj (a later write of the same file)
+        w("A.app/zh-hant.lproj/Intents.strings", "intents");
+        w("A.app/zh-hant.lproj/Same.strings", "old");
+        w("A.app/zh-Hant.lproj/Localizable.strings", "loc");
+        w("A.app/zh-Hant.lproj/Same.strings", "new");
+        w("A.app/Readme.txt", "first");
+        w("A.app/README.txt", "second");
+        // nested code, signed already: left as it is
+        w("A.app/PlugIns/W.appex/_CodeSignature/CodeResources", "");
+        w("A.app/PlugIns/W.appex/x.lproj/a", "1");
+        w("A.app/PlugIns/W.appex/X.lproj/b", "2");
+        merge_case_twins(&d.join("A.app"));
+        let mut names: Vec<String> = walk(&d.join("A.app"));
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "PlugIns/W.appex/X.lproj/b",
+                "PlugIns/W.appex/_CodeSignature/CodeResources",
+                "PlugIns/W.appex/x.lproj/a",
+                "Readme.txt",
+                "zh-hant.lproj/Intents.strings",
+                "zh-hant.lproj/Localizable.strings",
+                "zh-hant.lproj/Same.strings"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(d.join("A.app/zh-hant.lproj/Same.strings")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(d.join("A.app/Readme.txt")).unwrap(), "second");
+        std::fs::remove_dir_all(&d).unwrap();
+
+        fn walk(root: &Path) -> Vec<String> {
+            let mut v = vec![];
+            for e in std::fs::read_dir(root).unwrap().flatten() {
+                if e.path().is_dir() {
+                    v.extend(walk(&e.path()).into_iter().map(|s| format!("{}/{s}", e.file_name().to_string_lossy())));
+                } else {
+                    v.push(e.file_name().to_string_lossy().into_owned());
+                }
+            }
+            v
+        }
+    }
 
     #[test]
     fn provisioning_like_xcode() {
