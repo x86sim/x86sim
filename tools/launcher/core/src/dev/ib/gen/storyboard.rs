@@ -137,6 +137,10 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
             let (bytes, g) = controller_nib(ctx, &board, vc, path)?;
             checked.push(g);
             nibs.push((ident, bytes));
+        } else if vc.get("storyboardIdentifier").is_some_and(|s| !s.is_empty()) {
+            // Apple's ibtool also gives a container's child with an identifier of its own a nib by that name (openHAB's
+            // navigation root, instantiated by identifier too); without it instantiateViewController fails
+            gen_refuse!("{path}: a container's child controller with a storyboardIdentifier of its own isn't something x86Sim's ibtool compiles yet");
         }
         // every controller with a view gets a view nib; a navigation or tab controller's bar is in its own nib
         if let Some(vn) = view_nib_name(vc) {

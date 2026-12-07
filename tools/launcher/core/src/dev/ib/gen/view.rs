@@ -84,6 +84,7 @@ pub enum Kind {
     Container,
     CardView,
     Refresh,
+    DatePicker,
 }
 
 fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
@@ -114,6 +115,7 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
         "containerView" => ("UIView", Kind::Container),
         "tvCardView" => ("TVCardView", Kind::CardView),
         "refreshControl" => ("UIRefreshControl", Kind::Refresh),
+        "datePicker" => ("UIDatePicker", Kind::DatePicker),
         _ => return None,
     })
 }
@@ -322,6 +324,7 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Kind::Scroll => scroll(g, el, o)?,
         Kind::Switch => switch(g, el, o)?,
         Kind::Slider => slider(g, el, o)?,
+        Kind::DatePicker => date_picker(g, el, o)?,
         Kind::Segmented => segmented(g, el, o)?,
         Kind::Activity => activity(g, el, o)?,
         Kind::Progress => progress(g, el, o)?,
@@ -1069,6 +1072,51 @@ fn switch<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     Ok(())
 }
 
+/// A <datePicker> as ibtool 27.2 archives it (probed: each style, alignment and mode): the vertical alignment first, then
+/// the horizontal one, where a compact picker's "center" is trailing (5); the style (wheels 1, compact 2, inline 3,
+/// automatic none), the mode (time 0; dateAndTime is UIKit's default, none) and a minute interval other than 1.
+/// A wheels picker gets a frame ibtool computes itself, and the date, count-down and year-and-month modes archive more
+/// (a count-down duration, ...): those are refused
+fn date_picker<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
+    let style = match g.a(el, "style") {
+        None | Some("automatic") => None,
+        Some("compact") => Some(2),
+        Some("inline") => Some(3),
+        Some(v) => gen_refuse!("{}: <datePicker> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    };
+    let mode = match g.a(el, "datePickerMode") {
+        None | Some("dateAndTime") => None,
+        Some("time") => Some(0),
+        Some(v) => gen_refuse!("{}: <datePicker> datePickerMode={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    };
+    if let Some(v) = g.enum_attr(el, "contentVerticalAlignment", &V_ALIGN)? {
+        if v != 0 {
+            g.i(o, "UIContentVerticalAlignment", v);
+            g.i(o, "UIContentVerticalAlignment2", v);
+        }
+    }
+    let h = g.enum_attr(el, "contentHorizontalAlignment", &H_ALIGN)?.unwrap_or(0);
+    let h = if h == 0 && style == Some(2) { 5 } else { h };
+    if h != 0 {
+        g.i(o, "UIContentHorizontalAlignment", h);
+    }
+    if g.no(el, "enabled") || g.yes(el, "selected") || g.yes(el, "highlighted") || el.get("date").is_some() || el.get("minimumDate").is_some() || el.get("maximumDate").is_some() || el.get("locale").is_some() {
+        gen_refuse!("{}: a <datePicker> with a state, date or locale of its own isn't something x86Sim's ibtool compiles yet", g.path);
+    }
+    if let Some(s) = style {
+        g.i(o, "UIPickerStyle", s);
+    }
+    if let Some(m) = mode {
+        g.i(o, "UIDatePickerMode", m);
+    }
+    match g.num(el, "minuteInterval")? {
+        None => {}
+        Some(v) if v == 1.0 => {}
+        Some(v) => g.i(o, "UIMinuteInterval", v as i64),
+    }
+    Ok(())
+}
+
 fn slider<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
     let v = g.num(el, "value")?.unwrap_or(0.5);
@@ -1092,6 +1140,9 @@ fn slider<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
     g.flag(o, "UIPointerInteractionEnabled", true);
+    if g.yes(el, "momentary") {
+        g.flag(o, "UIMomentary", true);
+    }
     // segments are Interface Builder's 32 pt tall whatever the control's frame
     let h = 32.0;
     g.a(el, "segmentControlStyle");
@@ -1110,6 +1161,10 @@ fn segmented<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             }
             if let Some(im) = g.image_attr(s, "image") {
                 g.r(so, "UISegmentInfo", im);
+            }
+            // a fixed width (0, Interface Builder's automatic, is none), as a float
+            if let Some(w) = g.num(s, "width")?.filter(|w| *w > 0.0) {
+                g.f32(so, "UISegmentWidth", w);
             }
             g.i(so, "UISegmentStyle", 5);
             // Apple's positions, whatever the count: the first none, the second 3, the rest 1
@@ -2010,6 +2065,23 @@ fn old_content_view<'a>(g: &mut G<'a>, cv: &'a El, cell: &'a El) -> R<usize> {
 /// A <preferredSymbolConfiguration>: a text style's (font) or a point size's, with its scale
 fn symbol_configuration<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     let c = g.obj("UIImageSymbolConfiguration");
+    // a weight alone (no configurationType: openHAB's buttons): its weight only, no scale key (ibtool 27.2)
+    if g.a(el, "configurationType").is_none() && g.a(el, "scale").is_none() {
+        let w = match g.a(el, "weight") {
+            Some("ultraLight") => 1,
+            Some("thin") => 2,
+            Some("light") => 3,
+            Some("regular") => 4,
+            Some("medium") => 5,
+            Some("semibold") => 6,
+            Some("bold") => 7,
+            Some("heavy") => 8,
+            Some("black") => 9,
+            v => gen_refuse!("{}: a symbol configuration of weight {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+        };
+        g.i(c, "UISymbolWeight", w);
+        return Ok(c);
+    }
     let scale = match g.a(el, "scale") {
         None | Some("default") => -1,
         Some("unspecified") => 0,

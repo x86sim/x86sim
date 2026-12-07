@@ -252,6 +252,17 @@ fn gen_probes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The general compiler, byte for byte, on date pickers (compact, inline and automatic styles, the time mode, a minute
+/// interval, alignments), a momentary segmented control and a symbol configuration of a weight alone
+/// (tests/dev/fixtures/ibtool/gen/src/Pickers.xib; golden: Apple's ibtool 27.2, --module Probe, iOS 16.0)
+#[test]
+fn gen_pickers() {
+    let base = fixtures().join("gen");
+    let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
+    let ours = compile_xib(&c, base.join("src/Pickers.xib").to_str().unwrap()).unwrap_or_else(|e| panic!("Pickers: {e:?}"));
+    assert_eq!(ours, std::fs::read(base.join("golden/Pickers.nib")).unwrap());
+}
+
 /// The general compiler, byte for byte, on two probe storyboards in the shapes of an older app's (tests/dev/fixtures/
 /// ibtool/gen/src/{Legacy,TV}.storyboard; golden: Apple's ibtool 27.2, --module Probe): an iPad document without safe
 /// areas (push and custom segues, a bare navigation controller, an old-form collection cell, fixed-frame controls,
