@@ -1059,9 +1059,11 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
         }
     }
     fn walk<'e>(e: &'e El, out: &mut Vec<(u8, &'e str, &'e str, &'e str)>) {
-        for k in e.kids.iter().filter(|k| !matches!(k.tag.as_str(), "connections" | "prototypes" | "cells")) {
+        // (a static table section's cells are in the view nib; prototype cells have nibs of their own)
+        for k in e.kids.iter().filter(|k| !matches!(k.tag.as_str(), "connections" | "prototypes") && (k.tag != "cells" || e.tag == "tableViewSection")) {
             walk(k, out);
         }
+        let cell = matches!(e.tag.as_str(), "tableViewCell" | "collectionViewCell");
         let src = e.get("id").unwrap_or("");
         for c in e.kids.iter().filter(|k| k.tag == "connections").flat_map(|c| c.kids.iter()) {
             let (p, d) = (c.get("property").unwrap_or(""), c.get("destination").unwrap_or(""));
@@ -1072,6 +1074,7 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
                 // (an embed segue's placeholder is numbered with the actions', in document order, though its
                 // connection is the container view outlet)
                 "segue" if c.get("kind") == Some("embed") => out.push((2, "perform:", c.get("id").unwrap_or(""), src)),
+                "segue" if cell && c.get("kind") != Some("relationship") => out.push((1, "selectionSegueTemplate", src, c.get("id").unwrap_or(""))),
                 "segue" if c.get("kind") != Some("relationship") => out.push((2, "perform:", src, c.get("id").unwrap_or(""))),
                 _ => {}
             }
@@ -1149,6 +1152,11 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     g.legacy = legacy.iter().map(|e| (*e, 0)).collect();
     let v = view::view(&mut g, view_el, size)?;
     top.push(v);
+    // a static table's data source: a top-level object the controller holds
+    let static_ds = g.static_ds.take();
+    if let Some(ds) = static_ds {
+        top.push(ds);
+    }
     // a table view controller's refresh control lives on its table
     if let Some(rc) = vc.kids.iter().find(|k| k.tag == "refreshControl" && k.get("key") == Some("refreshControl")) {
         let r = view::view(&mut g, rc, None)?;
@@ -1185,6 +1193,10 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
             }
             first.push(if k.tag == "outlet" { Conn::Outlet { src: vc_proxy, el: k } } else { Conn::Collection { src: vc_proxy, el: k } });
         }
+    }
+    if let Some(ds) = static_ds {
+        let c = g.outlet("staticDataSource", fo, ds);
+        first.insert(0, Conn::Made(c));
     }
     let rest = std::mem::take(&mut g.conns);
     g.conns = first.into_iter().chain(rest).collect();

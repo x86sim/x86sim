@@ -171,10 +171,16 @@ pub fn view<'a>(g: &mut G<'a>, el: &'a El, size: Option<(f64, f64)>) -> R<usize>
 pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, size: Option<(f64, f64)>) -> R<usize> {
     g.take(el);
     g.a(el, "key");
+    // a styled table cell's own labels are UITableViewLabels
+    let cell_label = base == "UILabel" && el.get("id").is_some_and(|id| g.doc.iter().into_iter().any(|c| c.tag == "tableViewCell" && (c.get("textLabel") == Some(id) || c.get("detailTextLabel") == Some(id))));
+    let base = if cell_label { "UITableViewLabel" } else { base };
     let swap = g.class_of(el, base);
     let o = g.obj(if swap.is_some() { "UIClassSwapper" } else { base });
     if let Some(id) = el.get("id") {
         g.ids.insert(id.into(), o);
+    }
+    if matches!(kind, Kind::TableCell | Kind::CollectionCell) {
+        g.cells.push(o);
     }
     let mut children: Vec<usize> = vec![];
     // the frame (a cell without one: the table's default width and its row height)
@@ -1567,7 +1573,8 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         Some(v) => gen_refuse!("{}: <tableView> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
     };
     g.i(o, "UITableViewStyle", style);
-    g.i(o, "UIStyle", style);
+    // (an inset grouped table is a grouped one to the older key)
+    g.i(o, "UIStyle", style.min(1));
     let sep = g.enum_attr(el, "separatorStyle", &SEPARATOR)?.unwrap_or(1);
     match sep {
         0 => g.i(o, "UISeparatorStyleIOS9AndLater", 0),
@@ -1621,11 +1628,77 @@ fn table<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         g.geom(o, "UISeparatorInset", &v);
     }
     g.i(o, "UISeparatorInsetReference", 0);
-    g.a(el, "dataMode");
+    if g.a(el, "dataMode") == Some("static") {
+        static_sections(g, el)?;
+    }
     if let Some(p) = g.kid(el, "prototypes") {
         let cells: Vec<&El> = p.kids.iter().collect();
         prototypes(g, o, &cells, "UITableViewCellPrototypeNibs", "UITableViewCellPrototypeNibExternalObjects")?;
     }
+    Ok(())
+}
+
+/// A static table's sections: a UITableViewDataSource of sections of rows, each row a cell (the cells are no
+/// subviews of the table). The view nib lists the sections, the cells, each cell's content view and views, then
+/// their constraints.
+fn static_sections<'a>(g: &mut G<'a>, el: &'a El) -> R<()> {
+    let Some(secs) = g.kid(el, "sections") else { return Ok(()) };
+    let ds = g.obj("UITableViewDataSource");
+    let mut sections = vec![];
+    let mut cells = vec![];
+    for s in g.kids(secs, "tableViewSection") {
+        let sec = g.obj("UITableViewSection");
+        let id = s.get("id").unwrap_or("");
+        g.a(s, "userLabel");
+        if let Some(t) = g.a(s, "headerTitle") {
+            let t = g.text(t, &format!("{id}.headerTitle"));
+            g.r(sec, "UITableSectionHeaderTitle", t);
+        }
+        if let Some(t) = g.a(s, "footerTitle") {
+            let t = g.text(t, &format!("{id}.footerTitle"));
+            g.r(sec, "UITableSectionFooterTitle", t);
+        }
+        let mut rows = vec![];
+        if let Some(cs) = g.kid(s, "cells") {
+            for c in g.kids(cs, "tableViewCell") {
+                let cell = view(g, c, None)?;
+                let row = g.obj("UITableViewRow");
+                g.r(row, "UITableRowCell", cell);
+                let h = g.num(c, "rowHeight")?.unwrap_or(-1.0);
+                g.f32(row, "UITableRowHeight", h);
+                rows.push(row);
+                cells.push((c, cell));
+            }
+        }
+        let r = g.array("NSArray", &rows);
+        g.r(sec, "UITableSectionRows", r);
+        sections.push(sec);
+    }
+    let a = g.array("NSArray", &sections);
+    g.r(ds, "UITableSections", a);
+    // the object list's order, under the data source
+    let mut list = sections.clone();
+    list.extend(cells.iter().map(|(_, c)| *c));
+    let mut cons = vec![];
+    for (el, c) in &cells {
+        let mut sub: Vec<usize> = g.object_list(&[*c]).into_iter().skip(1).filter(|&o| g.b.cls(o) != "_UITableViewCellSeparatorView").collect();
+        // a styled cell's labels: the detail label first
+        let label = |k: &str| el.get(k).and_then(|id| g.ids.get(id)).copied();
+        if let (Some(t), Some(d)) = (label("textLabel"), label("detailTextLabel")) {
+            if let (Some(ti), Some(di)) = (sub.iter().position(|&o| o == t), sub.iter().position(|&o| o == d)) {
+                if ti < di {
+                    sub.remove(di);
+                    sub.insert(ti, d);
+                }
+            }
+        }
+        let (c2, v): (Vec<usize>, Vec<usize>) = sub.into_iter().partition(|&o| g.b.cls(o).contains("Constraint"));
+        list.extend(v);
+        cons.extend(c2);
+    }
+    list.extend(cons);
+    g.tree.push((ds, list));
+    g.static_ds = Some(ds);
     Ok(())
 }
 
@@ -1654,8 +1727,10 @@ fn prototypes_keyed<'a>(g: &mut G<'a>, o: usize, cells: Vec<(&'a El, String)>, n
         let cobj = view(&mut c, cell, None)?;
         // destinations outside the cell come through upstream placeholders
         let mut ups: Vec<(String, String)> = vec![];
+        // (a segue's: the template, by the segue's id)
         let dests: Vec<String> = c.conns.iter().filter_map(|cn| match cn {
             super::Conn::Outlet { el, .. } | super::Conn::Action { el, .. } | super::Conn::Collection { el, .. } => el.get("destination").map(String::from),
+            super::Conn::Segue { el, .. } => el.get("id").map(String::from),
             _ => None,
         }).collect();
         for d in dests {
@@ -1742,10 +1817,10 @@ fn table_cell<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -
     g.a(el, "hidesAccessoryWhenEditing");
     g.a(el, "showsReorderControl");
     g.a(el, "focusStyle");
-    // a cell without a background color whose selection style isn't the default (or that is no subclass) gets the
-    // system background
+    // a cell without a background color whose selection style isn't the default (or a custom cell that is no
+    // subclass) gets the system background
     let own_bg = el.kids.iter().any(|k| k.tag == "color" && k.get("key") == Some("backgroundColor"));
-    if !own_bg && (el.get("selectionStyle") != Some("default") || !el.has("customClass")) {
+    if !own_bg && (el.get("selectionStyle") != Some("default") || !el.has("customClass") && !el.has("style")) {
         let [_, _, w, h] = g.frame_of(el).unwrap_or([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
         let plain = g.system("tableCellPlainBackgroundColor")?;
         let v = g.obj("_UISystemBackgroundView");
@@ -2222,7 +2297,9 @@ fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         None => None,
     };
     let color = g.color_key(el, "textColor")?;
-    let ta = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?.unwrap_or(4);
+    // (without an alignment: UIKit's left, and the paragraph style's own natural alignment)
+    let align = g.enum_attr(el, "textAlignment", &TEXT_ALIGN)?;
+    let ta = align.unwrap_or(0);
     // the text as an attributed string with the view's font, color and alignment
     let text = match g.keyed(el, "string", "text") {
         Some(t) => Some(t.text.as_deref().unwrap_or("")),
@@ -2243,7 +2320,9 @@ fn text_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             pairs.push((k, f));
         }
         let p = g.obj("NSMutableParagraphStyle");
-        g.i(p, "NSAlignment", ta);
+        if let Some(a) = align {
+            g.i(p, "NSAlignment", a);
+        }
         g.nil(p, "NSTabStops");
         let k = g.string("NSParagraphStyle");
         pairs.push((k, p));

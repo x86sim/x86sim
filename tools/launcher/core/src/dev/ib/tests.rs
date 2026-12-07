@@ -279,15 +279,16 @@ fn gen_pickers() {
 /// segues to a scene's exit, from a button and from the controller (one with a segue class of its own); Bars.storyboard:
 /// a navigation item with left and right bar button item lists (an action, an outlet); Shapes.storyboard: a blur view
 /// holding vibrancy views, SF Symbol image references with and without a scale, a flow layout whose items size
-/// themselves, scrolling and page-curl page view controllers, a navigation controller's hidden toolbar. The Info.plists
-/// too.
+/// themselves, scrolling and page-curl page view controllers, a navigation controller's hidden toolbar; Static.storyboard:
+/// a static inset grouped table (titled sections, a switch and a text view the controller holds, styled cells, a cell
+/// whose segue shows a scene) and a prototype cell whose segue shows another storyboard's scene. The Info.plists too.
 #[test]
 fn gen_storyboards_byte_identical() {
     let base = fixtures().join("gen");
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars", "Shapes"] {
+    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars", "Shapes", "Static"] {
         let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");

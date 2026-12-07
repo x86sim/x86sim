@@ -153,6 +153,10 @@ pub struct G<'a> {
     /// a storyboard reference's navigation and tab bar items (its container's bars list them; the placeholder
     /// itself does not hold them)
     pub ref_items: HashMap<usize, Vec<(&'static str, usize)>>,
+    /// a static table's data source (a top-level object of the view nib, the controller's staticDataSource)
+    pub static_ds: Option<usize>,
+    /// table and collection view cells (their segues are selection segues)
+    pub cells: Vec<usize>,
 }
 
 impl<'a> G<'a> {
@@ -201,6 +205,8 @@ impl<'a> G<'a> {
             default_traits: None,
             constant_copies: 2,
             ref_items: HashMap::new(),
+            static_ds: None,
+            cells: vec![],
         }
     }
 
@@ -765,6 +771,10 @@ impl<'a> G<'a> {
                 // an embed segue: its template learns the container view
                 if el.get("kind") == Some("embed") {
                     return Ok(self.outlet("containerView", dst, src));
+                }
+                // a cell's segue: performed when the cell is selected
+                if self.cells.contains(&src) {
+                    return Ok(self.outlet("selectionSegueTemplate", src, dst));
                 }
                 let o = self.obj("UIRuntimeEventConnection");
                 self.s(o, "UILabel", "perform:");
