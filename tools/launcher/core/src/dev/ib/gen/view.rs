@@ -85,6 +85,7 @@ pub enum Kind {
     CardView,
     Refresh,
     DatePicker,
+    Picker,
 }
 
 fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
@@ -116,6 +117,7 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
         "tvCardView" => ("TVCardView", Kind::CardView),
         "refreshControl" => ("UIRefreshControl", Kind::Refresh),
         "datePicker" => ("UIDatePicker", Kind::DatePicker),
+        "pickerView" => ("UIPickerView", Kind::Picker),
         _ => return None,
     })
 }
@@ -349,6 +351,8 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
             control(g, el, o)?;
             g.i(o, "UIRefreshControlStyle", 2);
         }
+        // a picker's rows come from its data source: Apple archives cell selection on
+        Kind::Picker => g.flag(o, "UIAllowSelectingCells", true),
         _ => gen_refuse!("{}: <{}> isn't a view x86Sim's ibtool compiles yet", g.path, el.tag),
     }
     if let Some(c) = swap {
@@ -440,7 +444,7 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     // Interface Builder's defaults per class: bars, sliders and segmented controls always archive theirs
     let (dh, always) = match kind {
         Kind::Switch | Kind::Activity | Kind::Progress => (750.0, false),
-        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar => (250.0, true),
+        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar | Kind::Picker => (250.0, true),
         _ => (250.0, false),
     };
     match pri(g, "horizontalHuggingPriority", "verticalHuggingPriority", dh)? {

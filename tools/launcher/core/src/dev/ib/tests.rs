@@ -154,7 +154,7 @@ fn refusals() {
     for (doc, want) in [
         (xib(ph, "AppleTV.CocoaTouch"), Some("T.xib: targetRuntime \"AppleTV.CocoaTouch\" is not iOS or tvOS")),
         (xib(&format!("{ph}<button id=\"b\" frobnicate=\"YES\"/>"), "iOS.CocoaTouch"), Some("T.xib: <button> frobnicate=\"YES\" isn't something x86Sim's ibtool compiles yet")),
-        (xib(&format!("{ph}<pickerView id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pickerView> isn't an object x86Sim's ibtool compiles yet")),
+        (xib(&format!("{ph}<pageControl id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pageControl> isn't an object x86Sim's ibtool compiles yet")),
         ("<document targetRuntime=\"iOS.CocoaTouch\"/>".into(), Some("T.xib: no <objects>")),
         ("<document".into(), Some("unclosed token: line 1, column 0")),
         // the general compiler's: placeholders only, a bare button
@@ -252,15 +252,18 @@ fn gen_probes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The general compiler, byte for byte, on date pickers (compact, inline and automatic styles, the time mode, a minute
-/// interval, alignments), a momentary segmented control and a symbol configuration of a weight alone
-/// (tests/dev/fixtures/ibtool/gen/src/Pickers.xib; golden: Apple's ibtool 27.2, --module Probe, iOS 16.0)
+/// The general compiler, byte for byte (tests/dev/fixtures/ibtool/gen/src; golden: Apple's ibtool 27.2, --module Probe,
+/// iOS 16.0): Pickers.xib, date pickers (compact, inline and automatic styles, the time mode, a minute interval,
+/// alignments), a momentary segmented control and a symbol configuration of a weight alone; Wheels.xib, picker views
+/// (in a table cell with a priority constraint and data source / delegate outlets, and a top-level one)
 #[test]
 fn gen_pickers() {
     let base = fixtures().join("gen");
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    let ours = compile_xib(&c, base.join("src/Pickers.xib").to_str().unwrap()).unwrap_or_else(|e| panic!("Pickers: {e:?}"));
-    assert_eq!(ours, std::fs::read(base.join("golden/Pickers.nib")).unwrap());
+    for name in ["Pickers", "Wheels"] {
+        let ours = compile_xib(&c, base.join(format!("src/{name}.xib")).to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(ours == std::fs::read(base.join(format!("golden/{name}.nib"))).unwrap(), "{name} differs from Apple's");
+    }
 }
 
 /// The general compiler, byte for byte, on two probe storyboards in the shapes of an older app's (tests/dev/fixtures/
