@@ -1617,6 +1617,9 @@ fn prototypes<'a>(g: &mut G<'a>, o: usize, cells: &[&'a El], nibs_key: &str, ext
         }
         top.push(cobj);
         c.resolve_items()?;
+        // the cell's own outlets first, then its views' connections
+        let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut c.conns).into_iter().partition(|cn| matches!(cn, super::Conn::Outlet { src, .. } | super::Conn::Collection { src, .. } if *src == cobj));
+        c.conns = own.into_iter().chain(rest).collect();
         let conns = c.resolve_connections()?;
         let objects = c.object_list(&top);
         let access = accessibility(&mut c)?;

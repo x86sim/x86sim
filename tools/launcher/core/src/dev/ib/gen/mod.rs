@@ -684,6 +684,7 @@ impl<'a> G<'a> {
     /// Queues an element's <connections> (outlets, actions, outlet collections; segues belong to storyboards)
     pub fn connections(&mut self, el: &'a El, src: usize) {
         let Some(c) = self.kid(el, "connections") else { return };
+        let start = self.conns.len();
         for k in &c.kids {
             match k.tag.as_str() {
                 "outlet" => self.conns.push(Conn::Outlet { src, el: k }),
@@ -694,6 +695,17 @@ impl<'a> G<'a> {
                 _ => continue,
             }
             self.take(k);
+        }
+        // a control's actions in event order (touch down before touch up inside before value changed)
+        let mask = |c: &Conn| match c {
+            Conn::Action { el, .. } => el.get("eventType").and_then(|e| EVENTS.iter().find(|(n, _)| *n == e)).map_or(0, |(_, m)| *m),
+            _ => 0,
+        };
+        let slots: Vec<usize> = (start..self.conns.len()).filter(|&i| matches!(self.conns[i], Conn::Action { .. })).collect();
+        let mut acts: Vec<Conn<'a>> = slots.iter().map(|&i| std::mem::replace(&mut self.conns[i], Conn::Made(0))).collect();
+        acts.sort_by_key(|c| mask(c));
+        for (i, a) in slots.into_iter().zip(acts) {
+            self.conns[i] = a;
         }
     }
 
