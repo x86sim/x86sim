@@ -194,8 +194,10 @@ Notes per toolchain:
   `sr-EC.lproj` (one folder on a Mac), and the next package resolution refuses the duplicate resources. Reset such
   files (`git clean`) before building again.
 - **Messages extensions.** `x86sim dev setup sdk --xip` takes the platforms' stub executables Swift Build copies into
-  iMessage app / sticker extensions (MessagesApplicationExtensionStub); for an SDK set up before, `x86sim ctl xip
-  sdk-support Xcode.xip` adds them.
+  iMessage app / sticker extensions (MessagesApplicationExtensionStub). An SDK set up before that has none: `x86sim
+  dev status` warns, and `x86sim dev setup repair` adds them from the Xcode.xip last given to setup (or the one passed
+  with `--xip`); `x86sim ctl xip sdk-support Xcode.xip` does the same by hand. They go into the cached SDK too, so the
+  next repair keeps them.
 
 ## Real devices and publishing
 

@@ -88,6 +88,16 @@ pub fn plan(registered: bool, bundle: &Path, expected: &str, xip: Option<&Path>,
 /// Repair (after a toolchain swap): the newest cached bundle with the pinned stamp is registered again; else one is
 /// built (a stale cached one is never registered: `xtool dev` would refuse it)
 pub fn repair_plan(cache: &Path, expected: &str, xip: Option<&Path>, app: Option<&Path>) -> (Option<String>, Plan) {
+    let cached = cached_bundles(cache);
+    if let Some(c) = cached.iter().find(|c| current(c, expected)) {
+        return (None, Plan::Register(c.clone()));
+    }
+    let note = cached.first().map(|c| format!("{} Not re-registering the cached bundle {}", stale_note(&stamp(c), expected), c.display()));
+    (note, source(xip, app).map_or(Plan::NoSource, Plan::Build))
+}
+
+/// The cached darwin-*.xtoolsdk bundles in CACHE, newest first
+fn cached_bundles(cache: &Path) -> Vec<PathBuf> {
     let mut cached: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(cache)
         .into_iter()
         .flatten()
@@ -96,11 +106,7 @@ pub fn repair_plan(cache: &Path, expected: &str, xip: Option<&Path>, app: Option
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     cached.sort_by_key(|c| std::cmp::Reverse(c.0));
-    if let Some((_, c)) = cached.iter().find(|(_, c)| current(c, expected)) {
-        return (None, Plan::Register(c.clone()));
-    }
-    let note = cached.first().map(|(_, c)| format!("{} Not re-registering the cached bundle {}", stale_note(&stamp(c), expected), c.display()));
-    (note, source(xip, app).map_or(Plan::NoSource, Plan::Build))
+    cached.into_iter().map(|c| c.1).collect()
 }
 
 /// Shallow-fetches one commit into a cache dir (kept: the next build reuses it)
@@ -555,6 +561,56 @@ pub fn complete(say: Say) -> Result<()> {
     install_oam(say)
 }
 
+/// Whether a darwin SDK bundle has Xcode's platform stub executables (each platform's Library/Application Support:
+/// the MessagesApplicationExtensionStub Swift Build copies into iMessage app / sticker extensions). Bundles made
+/// before the SDK step took them have none.
+pub fn has_platform_support(bundle: &Path) -> bool {
+    bundle.join("Developer/Platforms/iPhoneSimulator.platform").join(crate::xip::PLATFORM_SUPPORT).join("MessagesApplicationExtensionStub").is_dir()
+}
+
+/// The fix `dev status` and repair name when a bundle lacks the platform stubs and no Xcode.xip is at hand
+pub const PLATFORM_SUPPORT_FIX: &str = "x86sim dev setup repair --xip /path/to/Xcode.xip (or x86sim ctl xip sdk-support /path/to/Xcode.xip)";
+
+/// Xcode's platform stubs from XIP into the cached bundle repair registers (the newest with the pinned stamp) and into
+/// the registered one: `xtool sdk install` copies the bundle, so stubs only in the registered copy are gone after the
+/// next repair. The number of files taken.
+pub fn add_platform_support(xip: &Path) -> Result<usize> {
+    let registered = sdk_bundle();
+    let cached = cached_bundles(&cache_dir()).into_iter().find(|c| current(c, &pins::get("xtool").sdk_stamp));
+    let Some(cached) = cached else { return crate::xip::platform_support(xip, &registered) };
+    let n = crate::xip::platform_support(xip, &cached)?;
+    if registered.is_dir() {
+        for e in std::fs::read_dir(cached.join("Developer/Platforms"))?.flatten() {
+            let src = e.path().join(crate::xip::PLATFORM_SUPPORT);
+            let platform = registered.join("Developer/Platforms").join(e.file_name());
+            let dest = platform.join(crate::xip::PLATFORM_SUPPORT);
+            if src.is_dir() && platform.is_dir() {
+                let _ = std::fs::remove_dir_all(&dest);
+                std::fs::create_dir_all(dest.parent().unwrap_or(&platform))?;
+                super::pods::sh(Command::new("cp").arg("-a").arg(&src).arg(&dest))?;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Setup and repair: a registered bundle without the platform stubs gets them from XIP, else from the Xcode.xip last
+/// typed in (settings); with neither, a note says what to run. Nothing here fails the step.
+pub fn backfill_platform_support(bundle: &Path, xip: Option<&Path>, say: Say) {
+    if !bundle.exists() || has_platform_support(bundle) {
+        return;
+    }
+    let recorded = PathBuf::from(super::super::load_settings().xip);
+    let Some(x) = xip.map(Path::to_path_buf).or(Some(recorded)).filter(|x| x.is_file()) else {
+        say(&format!("The SDK has no platform stub executables (MessagesApplicationExtensionStub), so iMessage app and sticker extensions won't build, and no Xcode.xip is at hand to read them from: {PLATFORM_SUPPORT_FIX}"));
+        return;
+    };
+    match add_platform_support(&x) {
+        Ok(n) => say(&format!("Xcode's platform stubs: {n} files from {}", x.display())),
+        Err(e) => say(&format!("could not read the platforms' Library/Application Support from {} ({e:#}): {PLATFORM_SUPPORT_FIX}", x.display())),
+    }
+}
+
 /// What a toolchain swap left behind
 pub fn survive_status(from: &str, say: Say) {
     say("-- Survive status --");
@@ -602,6 +658,16 @@ mod tests {
         assert!(!current(&sdk(&t.join("old"), Some(STALE)), EXP), "older stamp: stale");
         assert!(!current(&sdk(&t.join("nover"), None), EXP), "no stamp file: stale");
         assert!(!current(&t.join("absent"), EXP), "missing dir: stale");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn platform_support_check() {
+        let t = tmp("stubs");
+        let b = sdk(&t.join("b"), Some(EXP));
+        assert!(!has_platform_support(&b), "a bundle made before the step: none");
+        std::fs::create_dir_all(b.join("Developer/Platforms/iPhoneSimulator.platform/Library/Application Support/MessagesApplicationExtensionStub")).unwrap();
+        assert!(has_platform_support(&b));
         std::fs::remove_dir_all(&t).unwrap();
     }
 

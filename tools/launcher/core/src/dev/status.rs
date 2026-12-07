@@ -147,6 +147,9 @@ pub fn status() -> Status {
     } else {
         "ok"
     };
+    // simulator builds still work without Xcode's platform stubs; only iMessage app / sticker extensions need them
+    let no_stubs = sdk_state == "ok" && !setup::sdk::has_platform_support(&bundle);
+    let sdk_state = if no_stubs { "warn" } else { sdk_state };
     let xip_fix = "x86sim dev setup sdk --xip /path/to/Xcode_27.xip (Xcode 27 from developer.apple.com/download/all, free Apple ID)";
     v.push(Piece::new(
         "sdk",
@@ -156,12 +159,14 @@ pub fn status() -> Status {
             "missing" if md == "no-xcode" => "no-Xcode mode: device builds use the sysroot (stubs from an iPhone or Apple's iOS update); simulator builds need the full SDK".to_string(),
             "missing" => "not built yet: it comes from Xcode.xip (one download from Apple)".to_string(),
             "stale" => format!("built by an older xtool (stamp '{}', the pinned xtool needs '{expected}'): rebuilt from Xcode.xip", if stamp.is_empty() { "none" } else { &stamp }),
+            "warn" if no_stubs => format!("{} ({}); no platform stub executables: iMessage app and sticker extensions won't build", platforms.join(", "), bundle.display()),
             "warn" => format!("{} without simulator platforms: an Xcode with the simulator SDKs is needed for x86Sim builds", platforms.join(", ")),
             _ => format!("{} ({})", platforms.join(", "), bundle.display()),
         },
         match sdk_state {
             "ok" => "",
             "stale" => "x86sim dev setup repair (or setup sdk --xip PATH)",
+            "warn" if no_stubs => setup::sdk::PLATFORM_SUPPORT_FIX,
             _ => xip_fix,
         },
     ));
@@ -212,7 +217,7 @@ pub fn status() -> Status {
     // bundles (x86sim xcresulttool, xcrun xcresulttool); missing or from another Xcode than the SDK's is an error
     v.push(xcrt_status());
 
-    let ok = |id: &str| v.iter().any(|p| p.id == id && (p.state == "ok" || (id == "xtool" && p.state == "warn")));
+    let ok = |id: &str| v.iter().any(|p| p.id == id && (p.state == "ok" || (p.state == "warn" && (id == "xtool" || (id == "sdk" && no_stubs)))));
     let ready_sim = ok("swift") && ok("xtool") && ok("sdk");
     let ready_device = ready_sim && platforms.iter().any(|p| p == "iPhoneOS") && venv && auth;
     let pins = pins::all().iter().map(|(k, p)| (k.clone(), if p.version.is_empty() { p.commit.clone() } else { p.version.clone() })).collect();

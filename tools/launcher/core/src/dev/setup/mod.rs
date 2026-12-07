@@ -236,6 +236,7 @@ fn toolchain(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> 
             }
         };
         sdk::complete(say)?;
+        sdk::backfill_platform_support(&sdk_bundle(), xip, say);
         if swiftbuild::sweetpad().is_some() {
             swiftbuild::complete_bundle(&sdk_bundle(), say)?;
         }
@@ -291,6 +292,8 @@ fn toolchain(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> 
         }
     }
     sdk::complete(say)?;
+    // an SDK kept from before the step that takes Xcode's platform stubs gets them now
+    sdk::backfill_platform_support(&bundle, xip, say);
     // the SDK bundle's Developer/usr/bin, version.plist, bridging headers (and sweetpad next to ibtool) are
     // completed whenever Swift Build is installed
     if swiftbuild::sweetpad().is_some() {

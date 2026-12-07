@@ -33,7 +33,8 @@ enum Cmd {
     /// the darwin SDK bundle (`x86sim dev setup sdk --xip` does it; this adds them to an SDK made before)
     SdkSupport {
         source: PathBuf,
-        /// the SDK bundle (default: the registered one, SwiftPM's darwin.artifactbundle)
+        /// the SDK bundle (default: the registered one, SwiftPM's darwin.artifactbundle, and the cached one repair
+        /// registers again)
         #[arg(long)]
         sdk: Option<PathBuf>,
     },
@@ -68,10 +69,9 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         Cmd::Applesim { source, out, member } => {
             println!("{}", x86sim_core::applesim::extract_into(&source, &out.unwrap_or_else(x86sim_core::applesim::dir), &member, &mut say)?);
         }
-        Cmd::SdkSupport { source, sdk } => {
-            let sdk = sdk.unwrap_or_else(x86sim_core::dev::sdk_bundle);
-            let sdk = std::fs::canonicalize(&sdk).unwrap_or(sdk);
-            println!("{} files into {}", x86sim_core::xip::platform_support(&source, &sdk)?, sdk.display());
+        Cmd::SdkSupport { source, sdk: Some(sdk) } => println!("{} files into {}", x86sim_core::xip::platform_support(&source, &sdk)?, sdk.display()),
+        Cmd::SdkSupport { source, sdk: None } => {
+            println!("{} files into the SDK (its cache and {})", x86sim_core::dev::setup::sdk::add_platform_support(&source)?, x86sim_core::dev::sdk_bundle().display())
         }
         Cmd::SiriSsu { source, out } => {
             let out = match out {
