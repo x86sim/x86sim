@@ -79,10 +79,17 @@ impl Js {
         Ok(js)
     }
 
-    /// The pinned tools first on C's PATH; Corepack downloads without asking
+    /// The pinned tools first on C's PATH; Corepack downloads without asking. sharp (image processing, in many apps'
+    /// dev dependencies) installs its prebuilt binary, as on a Mac, even where this host has a libvips of its own: with
+    /// one, sharp's install compiles itself against it instead, which fails when the host's libvips or Node is newer
+    /// than that sharp knows (Joplin's sharp 0.34.3 against libvips 8.18: "'NewOrCopy' is not a member of
+    /// 'Napi::Buffer<char>'"). A user's own SHARP_IGNORE_GLOBAL_LIBVIPS is kept
     pub fn apply(&self, c: &mut std::process::Command) {
         super::path_first(c, &self.path);
         c.env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0");
+        if std::env::var_os("SHARP_IGNORE_GLOBAL_LIBVIPS").is_none() {
+            c.env("SHARP_IGNORE_GLOBAL_LIBVIPS", "1");
+        }
     }
 
     pub fn cmd(&self, prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
