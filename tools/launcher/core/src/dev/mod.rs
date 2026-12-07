@@ -19,7 +19,7 @@
 //!
 //!   - project.rs: what kind of project a directory is; build/: building it (every kind);
 //!   - the SDK tools Swift Build runs: ib/ (ibtool), momc.rs, coremlc/, xcstrings.rs (with py.rs, pyplist.rs, xmltree.rs);
-//!   - pbxproj.rs, xcbuild/ (the CocoaPods workspace builder), shims.rs (the PATH shims), xcodebuild/, xcrun.rs.
+//!   - pbxproj.rs, xcproj.rs (Xcode 27's project.xcproj as a project.pbxproj), xcbuild/ (the CocoaPods workspace builder), shims.rs (the PATH shims), xcodebuild/, xcrun.rs.
 use crate::aot::{repo_root, scratch};
 use crate::instance::Instance;
 use anyhow::{bail, Context, Result};
@@ -57,6 +57,7 @@ pub mod status;
 pub mod tools;
 pub mod xcbuild;
 pub mod xcodebuild;
+pub mod xcproj;
 pub mod xcrun;
 pub mod xcstrings;
 pub mod xmltree;

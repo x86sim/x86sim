@@ -1851,8 +1851,7 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ],
-   "toolchain": "Xcode 27's project.xcproj format (JSON, no project.pbxproj): sweetpad 0.1.29 and 0.1.36 cannot translate it for Swift Build"
+   ]
   },
   {
    "id": "bsuir-schedule-watch",
@@ -1879,8 +1878,7 @@
    ],
    "extensions": [
     "com.apple.widgetkit-extension"
-   ],
-   "toolchain": "Xcode 27's project.xcproj format (JSON, no project.pbxproj): sweetpad 0.1.29 and 0.1.36 cannot translate it for Swift Build"
+   ]
   },
   {
    "id": "house-control",

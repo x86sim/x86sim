@@ -293,8 +293,12 @@ pub fn xcode_last_app(d: &Path) -> Option<PathBuf> {
 /// scripts that walk the project's folder met the build's package checkouts (ATV-Bilibili's SwiftFormat phase read
 /// Alamofire's .swiftformat there).
 pub fn derived_data(d: &Path) -> PathBuf {
-    let c = super::build::xcode::container(d).map(|(_, p)| p).unwrap_or_else(|| d.to_path_buf());
-    let c = std::path::absolute(&c).unwrap_or(c);
+    container_derived_data(&super::build::xcode::container(d).map(|(_, p)| p).unwrap_or_else(|| d.to_path_buf()))
+}
+
+/// Xcode's DerivedData folder of one .xcodeproj / .xcworkspace
+pub fn container_derived_data(c: &Path) -> PathBuf {
+    let c = std::path::absolute(c).unwrap_or(c.to_path_buf());
     let name = c.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
     super::home().join("Library/Developer/Xcode/DerivedData").join(format!("{name}-{}", xcode_path_hash(&c.to_string_lossy())))
 }

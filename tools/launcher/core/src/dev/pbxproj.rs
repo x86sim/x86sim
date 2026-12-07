@@ -255,6 +255,62 @@ fn find(s: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
     s.get(from..)?.windows(pat.len()).position(|w| w == pat).map(|p| p + from)
 }
 
+/// A whole project.pbxproj as text (the document: archiveVersion, objects, rootObject, ...), one entry per line
+pub fn write(doc: &Dictionary) -> String {
+    let mut out = String::from("// !$*UTF8*$!\n");
+    write_value(&Value::Dictionary(doc.clone()), 0, &mut out);
+    out.push('\n');
+    out
+}
+
+fn write_value(v: &Value, depth: usize, out: &mut String) {
+    let pad = "\t".repeat(depth + 1);
+    match v {
+        Value::Dictionary(d) => {
+            out.push_str("{\n");
+            for (k, v) in d {
+                out.push_str(&format!("{pad}{} = ", write_string(k)));
+                write_value(v, depth + 1, out);
+                out.push_str(";\n");
+            }
+            out.push_str(&format!("{}}}", &pad[1..]));
+        }
+        Value::Array(a) => {
+            out.push_str("(\n");
+            for v in a {
+                out.push_str(&pad);
+                write_value(v, depth + 1, out);
+                out.push_str(",\n");
+            }
+            out.push_str(&format!("{})", &pad[1..]));
+        }
+        Value::String(s) => out.push_str(&write_string(s)),
+        Value::Boolean(b) => out.push_str(if *b { "1" } else { "0" }),
+        Value::Integer(i) => out.push_str(&i.to_string()),
+        other => out.push_str(&write_string(&format!("{other:?}"))),
+    }
+}
+
+/// A string as Xcode writes it: bare when it is only letters, digits and _$/:.- (and not empty; `//` would start a
+/// comment), else quoted
+fn write_string(s: &str) -> String {
+    if !s.is_empty() && !s.contains("//") && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_$/:.-".contains(&c)) {
+        return s.to_string();
+    }
+    let mut q = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => q.push_str("\\\""),
+            '\\' => q.push_str("\\\\"),
+            '\n' => q.push_str("\\n"),
+            '\t' => q.push_str("\\t"),
+            c => q.push(c),
+        }
+    }
+    q.push('"');
+    q
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +353,17 @@ mod tests {
         assert!(parse(r#""\000""#).is_err());
         assert!(parse("\"open").unwrap_err().to_string().contains("unterminated string"));
         assert!(parse("{a = b;\n c d}").unwrap_err().to_string().contains("line 2: expected ="));
+    }
+
+    #[test]
+    fn written_reads_back() {
+        let text = "{objects = {A1 = {isa = PBXShellScriptBuildPhase; shellScript = \"echo \\\"$(SRCROOT)\\\"\\n\\tdone\\\\\"; inputPaths = (\"$(SRCROOT)/a b\", x.swift, ); name = \"\"; url = \"https://example.com/a.git\"; path = /usr/lib; }; }; rootObject = A1; }";
+        let doc = parse(text).unwrap().into_dictionary().unwrap();
+        let out = write(&doc);
+        assert!(out.starts_with("// !$*UTF8*$!\n{\n\tobjects = {\n\t\tA1 = {\n\t\t\tisa = PBXShellScriptBuildPhase;\n"));
+        assert!(out.contains("\t\t\t\t\"$(SRCROOT)/a b\",\n\t\t\t\tx.swift,\n") && out.contains("name = \"\";"));
+        assert!(out.contains("url = \"https://example.com/a.git\";") && out.contains("path = /usr/lib;"));
+        assert_eq!(parse(&out).unwrap().into_dictionary().unwrap(), doc);
     }
 
     /// PBXPROJ_CORPUS=list.txt PBXPROJ_OUT=out.json: every file parsed, as JSON (the oracle against the fork's parser)

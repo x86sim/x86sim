@@ -678,7 +678,7 @@ fn xcode_xctestruns(x: &Ctx, xctestrun: Option<PathBuf>) -> Result<Option<PathBu
     }
     let root = args::parent_abs(&xr);
     let container = a.container()?;
-    let projs: Vec<PathBuf> = a.project_files().into_iter().filter(|f| f.extension().is_some_and(|e| e == "pbxproj")).filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
+    let projs: Vec<PathBuf> = a.project_files().into_iter().filter(|f| f.extension().is_some_and(|e| e == "pbxproj" || e == "xcproj")).filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
     let pname = container.as_ref().map(|c| args::stem(&c.1)).unwrap_or_default();
     let cpath = container.as_ref().map(|c| c.1.clone());
     let base = args::parent_abs(Path::new(cpath.as_deref().unwrap_or(".")));
@@ -795,8 +795,17 @@ fn target_sources(a: &Args, products_root: &Path) -> std::collections::HashMap<S
     static PNAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bproductName = "?([^";]+)"?;"#).unwrap());
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bname = "?([^";]+)"?;"#).unwrap());
     let mut ids = std::collections::HashMap::new();
-    for f in a.project_files().iter().filter(|f| f.extension().is_some_and(|e| e == "pbxproj")) {
-        let Ok(b) = std::fs::read(f) else { continue };
+    for f in a.project_files() {
+        // (a project.xcproj's targets from its generated project.pbxproj)
+        let f = match (f.extension().and_then(|e| e.to_str()), f.parent()) {
+            (Some("pbxproj"), _) => f,
+            (Some("xcproj"), Some(p)) => match crate::dev::xcproj::readable(p) {
+                Ok(r) => r.join("project.pbxproj"),
+                Err(_) => continue,
+            },
+            _ => continue,
+        };
+        let Ok(b) = std::fs::read(&f) else { continue };
         let text = String::from_utf8_lossy(&b);
         for m in TARGET.captures_iter(&text) {
             if let Some(n) = PNAME.captures(&m[2]).or_else(|| NAME.captures(&m[2])) {

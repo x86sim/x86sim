@@ -137,6 +137,7 @@ fn fix_parameters(file: &Path, actool: Option<&Path>) -> Result<()> {
 ///   folder's frameworks; sweetpad puts it in Copy Bundle Resources. Provenance's app embeds the FFmpeg XCFrameworks of
 ///   its Dependencies folder that a package's binary targets name too: Swift Build embeds a package's framework only
 ///   when the app does not link it already, so without the link it plans the copy twice ("Unexpected duplicate tasks")
+/// - a package's deployment targets for the platforms it does not declare follow its iOS one (aligned_deployment_targets)
 fn fix_pif(pif: &Path) -> Result<()> {
     let Ok(mut doc) = std::fs::read(pif).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(()) };
     fn models(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
@@ -231,6 +232,9 @@ fn fix_pif(pif: &Path) -> Result<()> {
                 changed = true;
             }
         }
+        if package {
+            changed |= aligned_deployment_targets(obj, &pif.with_extension("manifests"));
+        }
         if obj["type"] == "target" && obj.pointer("/contents/productReference/name").and_then(|n| n.as_str()) == Some("$(WRAPPER_NAME)") && obj.pointer("/contents/productTypeIdentifier").and_then(|t| t.as_str()) == Some("com.apple.product-type.framework") {
             let names: std::collections::BTreeSet<&str> = obj.pointer("/contents/buildConfigurations").and_then(|c| c.as_array()).into_iter().flatten().map(|c| c.pointer("/buildSettings/PRODUCT_NAME").and_then(|n| n.as_str()).unwrap_or("")).collect();
             if let Some(n) = names.first().filter(|n| names.len() == 1 && !n.is_empty() && !n.contains('$')).map(|n| format!("{n}.framework")) {
@@ -291,6 +295,70 @@ fn fix_pif(pif: &Path) -> Result<()> {
         std::fs::rename(&tmp, pif)?;
     }
     Ok(())
+}
+
+/// The platforms whose deployment target Xcode aligns with a package's iOS one: (manifest name, setting, the SDK with
+/// the version map, the map)
+const ALIGNED: [(&str, &str, &str, &str); 3] = [
+    ("tvos", "TVOS_DEPLOYMENT_TARGET", "AppleTVSimulator", "iOS_tvOS"),
+    ("watchos", "WATCHOS_DEPLOYMENT_TARGET", "WatchSimulator", "iOS_watchOS"),
+    ("visionos", "XROS_DEPLOYMENT_TARGET", "XRSimulator", "iOS_visionOS"),
+];
+
+fn version(v: &str) -> Vec<u64> {
+    v.split('.').map(|x| x.parse().unwrap_or(0)).collect()
+}
+
+/// IOS on another platform by the SDK's version map (its greatest iOS version up to IOS), as Xcode aligns versions
+/// (iOS 17.6: tvOS 17.6, watchOS 10.6, visionOS 1.2)
+fn aligned(sdk: &str, map: &str, ios: &str) -> Option<String> {
+    let path = super::sweetpad::sdk_bundle().ok()?.join(format!("Developer/Platforms/{sdk}.platform/Developer/SDKs/{sdk}.sdk/SDKSettings.json"));
+    let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let map = settings["VersionMap"][map].as_object()?;
+    map.iter().filter(|(k, _)| version(k) <= version(ios)).max_by_key(|(k, _)| version(k)).and_then(|(_, v)| v.as_str()).map(String::from)
+}
+
+/// A package project's deployment targets for tvOS, watchOS and visionOS when its manifest does not declare them, as
+/// Xcode's package description has them: aligned with its iOS one (`.iOS(.v17)` alone: tvOS 17.0, watchOS 10.0), where
+/// SwiftPM's (sweetpad's) has the oldest each SDK supports (Xcode's build delegate answers SwiftPM's
+/// suggestAlignedPlatformVersionGiveniOSVersion, the command line's answers none). The manifest (`swift package
+/// dump-package`, its cache in SCRATCH) is read only when that would raise one; true when it changed the project
+fn aligned_deployment_targets(obj: &mut serde_json::Value, scratch: &Path) -> bool {
+    let Some(dir) = obj.pointer("/contents/path").and_then(|p| p.as_str()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf) else { return false };
+    let Some(configs) = obj.pointer_mut("/contents/buildConfigurations").and_then(|c| c.as_array_mut()) else { return false };
+    let raise: Vec<(usize, &str, String)> = configs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, c)| {
+            let s = &c["buildSettings"];
+            let ios = s["IPHONEOS_DEPLOYMENT_TARGET"].as_str().unwrap_or("").to_string();
+            ALIGNED.iter().filter_map(move |(_, key, sdk, map)| {
+                let v = aligned(sdk, map, &ios).filter(|v| s[*key].as_str().is_some_and(|now| version(v) > version(now)))?;
+                Some((i, *key, v))
+            })
+        })
+        .collect();
+    if raise.is_empty() {
+        return false;
+    }
+    let out = std::process::Command::new(crate::dev::shims::toolchain().join("swift"))
+        .args(["package", "dump-package", "--package-path"])
+        .arg(&dir)
+        .arg("--scratch-path")
+        .arg(scratch)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Some(manifest) = out.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) else { return false };
+    let declared: Vec<&str> = manifest["platforms"].as_array().into_iter().flatten().filter_map(|p| p["platformName"].as_str()).collect();
+    let mut changed = false;
+    for (i, key, v) in raise {
+        if !ALIGNED.iter().any(|(name, k, ..)| *k == key && declared.contains(name)) {
+            configs[i]["buildSettings"][key] = v.into();
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Moves the XCFrameworks (file references XCFWS) in the target OBJ's Copy Bundle Resources phase to its Link Binary

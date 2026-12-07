@@ -1,0 +1,192 @@
+{
+  "organization": "Lantern Works",
+  "default-configuration": "Release",
+  "configurations": [
+    { "name": "Debug", "file": "Settings/Shared.xcconfig" },
+    "Release",
+  ],
+  "localizations": {
+    "development": "fr",
+    "supported": [
+      "Base",
+      "en",
+    ],
+  },
+  "packages": [
+    {
+      "kind": "remote",
+      "repository": "https://example.com/acme/swift-glow.git",
+      "version": {
+        "up-to-next-major-version": "2.1.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://example.com/acme/Wick",
+      "version": {
+        "version-range": "0.4.0..<0.6.0",
+      },
+    }, {
+      "kind": "local",
+      "path": "Packages/Flame",
+    },
+  ],
+  "files": [
+    {
+      "kind": "group",
+      "path": "Settings",
+      "children": [
+        { "path": "Shared.xcconfig" },
+        { "path": "Widget.xcconfig" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Lantern",
+      "children": [
+        { "path": "LanternApp.swift", "encoding": "utf8", "target-membership": [ "Lantern/compile-sources" ] },
+        { "path": "Legacy.m", "target-membership": [ { "build-phase": "Lantern/compile-sources", "arguments": "-fno-objc-arc", "platforms": [ "ios" ] } ] },
+        { "path": "Lamp.xcassets", "target-membership": [ "Lantern/resources", "Beacon/resources" ] },
+        {
+          "kind": "variant-group",
+          "name": "Launch.storyboard",
+          "target-membership": [
+            "Lantern/resources",
+          ],
+          "children": [
+            { "path": "Base.lproj/Launch.storyboard" },
+            { "path": "en.lproj/Launch.strings" },
+          ],
+        }, {
+          "kind": "version-group",
+          "path": "Oil.xcdatamodeld",
+          "current-version": "Oil 2.xcdatamodel",
+          "type": "wrapper.xcdatamodel",
+          "target-membership": [ "Lantern/compile-sources" ],
+          "children": [
+            { "path": "Oil.xcdatamodel" },
+            { "path": "Oil 2.xcdatamodel" },
+          ],
+        },
+      ],
+    }, {
+      "kind": "folder",
+      "path": "Beacon",
+      "target-membership": [ "Beacon" ],
+      "membership-exceptions": [
+        { "target": "Beacon", "exclusions": [ "Notes.md", "Beacon-Info.plist" ] },
+        { "target": "Lantern", "inclusions": [ "Glow.swift" ], "compiler-flags": { "Glow.swift": "-DSHARED" } },
+      ],
+    },
+    { "path": "Packages/Flame" },
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Lantern.app", "id": "4C414E5445524E0000000001", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Beacon.appex", "id": "4C414E5445524E0000000002", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Lantern/copy/Embed Extensions", "header-preservation": "remove-on-copy" } ] },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Frameworks",
+      "children": [
+        { "path": "<SDK>/System/Library/Frameworks/WidgetKit.framework", "target-membership": [ { "build-phase": "Beacon/frameworks", "is-weak": true } ] },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "Lantern",
+      "id": "4C414E5445524E0000000010",
+      "product": "Products/Lantern.app",
+      "product-type": "application",
+      "dependencies": [
+        "Beacon",
+        { "target": "Wicks", "platforms": [ "ios" ] },
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Trim Wicks",
+          "input-paths": [ "$(SRCROOT)/Lantern/LanternApp.swift" ],
+          "output-paths": [ "$(DERIVED_FILE_DIR)/trimmed" ],
+          "shell": "/bin/zsh",
+          "script": "touch \"$SCRIPT_OUTPUT_FILE_0\"\n",
+        },
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "package-product-members": [
+        {
+          "product-name": "Flame",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "swift-glow",
+          "product-name": "Glow",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "INFOPLIST_KEY_UILaunchStoryboardName": "Launch",
+        "PRODUCT_BUNDLE_IDENTIFIER": "works.lantern.app",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "PRODUCT_BUNDLE_IDENTIFIER[config=Debug]": "works.lantern.app.debug",
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug][sdk=iphonesimulator*]": "SIM $(inherited)",
+      },
+    }, {
+      "name": "Beacon",
+      "id": "4C414E5445524E0000000020",
+      "product": "Products/Beacon.appex",
+      "product-type": "app-extension",
+      "specialized-configurations": [
+        { "name": "Release", "file": "Settings/Widget.xcconfig" },
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "Wick",
+          "product-name": "WickKit",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "INFOPLIST_FILE": "Beacon/Beacon-Info.plist",
+        "PRODUCT_BUNDLE_IDENTIFIER": "works.lantern.app.beacon",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    }, {
+      "name": "Wicks",
+      "id": "4C414E5445524E0000000030",
+      "kind": "aggregate",
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Count",
+          "log-environment-variables": true,
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "ls \"$SRCROOT\"\n",
+        },
+      ],
+    },
+  ],
+  "build-settings": {
+    "IPHONEOS_DEPLOYMENT_TARGET": "18.0",
+    "SDKROOT": "iphoneos",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "OTHER_LDFLAGS": [
+      "$(inherited)",
+      "-ObjC",
+    ],
+  },
+  "last-upgrade": "27.0",
+  "last-swift-update": "27.2",
+}
