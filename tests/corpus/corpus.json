@@ -1747,8 +1747,7 @@
     "com.apple.usernotifications.service",
     "com.apple.watchkit",
     "com.apple.widgetkit-extension"
-   ],
-   "toolchain": "x86Sim's ibtool: Main.storyboard has a navigation root controller with a storyboardIdentifier of its own (Apple writes it a nib of its own too) and table cells whose selection style / system background views the general compiler does not archive as Apple's; sweetpad's fallback ibtool refuses its displayP3 colors"
+   ]
   },
   {
    "id": "openhab-watch",
