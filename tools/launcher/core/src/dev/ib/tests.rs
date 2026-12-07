@@ -266,15 +266,18 @@ fn gen_pickers() {
 /// The general compiler, byte for byte, on two probe storyboards in the shapes of an older app's (tests/dev/fixtures/
 /// ibtool/gen/src/{Legacy,TV}.storyboard; golden: Apple's ibtool 27.2, --module Probe): an iPad document without safe
 /// areas (push and custom segues, a bare navigation controller, an old-form collection cell, fixed-frame controls,
-/// segmented controls, a slider) and a tvOS one (an untranslucent bar, tvOS activity indicators). The Info.plists are
-/// compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
+/// segmented controls, a slider) and a tvOS one (an untranslucent bar, tvOS activity indicators); and Cells.storyboard:
+/// a navigation root and a rootless navigation controller with identifiers of their own, legacy layout guides without
+/// safe areas, runtime attributes NO and 0.0, prototype cells in a table inside a view (each selection style, outlets,
+/// actions out of event order, a placeholder constraint, a size-class constant, baseline and priority constraints).
+/// The Info.plists are compared as plists: the order Apple adds a map's keys in is only modelled (see info_order).
 #[test]
 fn gen_storyboards_byte_identical() {
     let base = fixtures().join("gen");
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    for name in ["Legacy", "TV"] {
+    for name in ["Legacy", "TV", "Cells"] {
         let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");

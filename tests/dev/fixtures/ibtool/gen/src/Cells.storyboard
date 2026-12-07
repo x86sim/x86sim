@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23727" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="cen-aa-001">
+    <device id="retina5_9" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23721"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--The entry: a navigation controller of its own class whose root has a storyboard identifier of its own-->
+        <scene sceneID="ces-aa-001">
+            <objects>
+                <navigationController automaticallyAdjustsScrollViewInsets="NO" id="cen-aa-001" customClass="ProbeNavigation" customModule="Probe" customModuleProvider="target" sceneMemberID="viewController">
+                    <toolbarItems/>
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="ceb-aa-001">
+                        <rect key="frame" x="0.0" y="100" width="375" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <nil name="viewControllers"/>
+                    <connections>
+                        <segue destination="cer-aa-001" kind="relationship" relationship="rootViewController" id="ceq-aa-001"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-001" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--The root, with legacy layout guides; a button shows the list-->
+        <scene sceneID="ces-aa-002">
+            <objects>
+                <viewController storyboardIdentifier="Home" id="cer-aa-001" customClass="ProbeHome" customModule="Probe" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="ceg-aa-001"/>
+                        <viewControllerLayoutGuide type="bottom" id="ceg-aa-002"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" id="cev-aa-001">
+                        <rect key="frame" x="0.0" y="0.0" width="375" height="812"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" id="cei-aa-001"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-002" customClass="UIResponder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--A second navigation controller (by identifier): its root has none either but has legacy layout guides-->
+        <scene sceneID="ces-aa-003">
+            <objects>
+                <navigationController storyboardIdentifier="Second" id="cen-aa-002" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="ceb-aa-002">
+                        <rect key="frame" x="0.0" y="50" width="375" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="cer-aa-002" kind="relationship" relationship="rootViewController" id="ceq-aa-002"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-003" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ces-aa-004">
+            <objects>
+                <viewController id="cer-aa-002" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="ceg-aa-003"/>
+                        <viewControllerLayoutGuide type="bottom" id="ceg-aa-004"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" id="cev-aa-002">
+                        <rect key="frame" x="0.0" y="0.0" width="375" height="812"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Second" id="cei-aa-002"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-004" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--A navigation controller without a root (a menu filled in code), with runtime attributes NO and 0.0-->
+        <scene sceneID="ces-aa-005">
+            <objects>
+                <navigationController storyboardIdentifier="Menu" id="cen-aa-003" customClass="ProbeMenu" customModule="Probe" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="ceb-aa-003">
+                        <rect key="frame" x="0.0" y="100" width="375" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <userDefinedRuntimeAttributes>
+                        <userDefinedRuntimeAttribute type="boolean" keyPath="onLeft" value="NO"/>
+                        <userDefinedRuntimeAttribute type="number" keyPath="fadeAlpha">
+                            <real key="value" value="0.0"/>
+                        </userDefinedRuntimeAttribute>
+                        <userDefinedRuntimeAttribute type="number" keyPath="width">
+                            <real key="value" value="2"/>
+                        </userDefinedRuntimeAttribute>
+                        <userDefinedRuntimeAttribute type="number" keyPath="count">
+                            <integer key="value" value="2"/>
+                        </userDefinedRuntimeAttribute>
+                    </userDefinedRuntimeAttributes>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-005" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--A list in a view: prototype cells with each selection style, with and without a class of their own, outlets and actions, a placeholder constraint, a size-class constant-->
+        <scene sceneID="ces-aa-006">
+            <objects>
+                <viewController storyboardIdentifier="List" id="cer-aa-003" customClass="ProbeList" customModule="Probe" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="ceg-aa-005"/>
+                        <viewControllerLayoutGuide type="bottom" id="ceg-aa-006"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" id="cev-aa-003">
+                        <rect key="frame" x="0.0" y="0.0" width="375" height="812"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <subviews>
+                            <tableView contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="44" sectionHeaderHeight="22" sectionFooterHeight="22" translatesAutoresizingMaskIntoConstraints="NO" id="cet-aa-001">
+                                <rect key="frame" x="0.0" y="0.0" width="375" height="812"/>
+                                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                                <prototypes>
+                                    <tableViewCell contentMode="scaleToFill" selectionStyle="blue" hidesAccessoryWhenEditing="NO" indentationLevel="1" indentationWidth="0.0" reuseIdentifier="Blue" rowHeight="35" id="cec-aa-001" customClass="ProbeCell" customModule="Probe">
+                                        <rect key="frame" x="0.0" y="50" width="375" height="35"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cec-aa-001" id="cew-aa-001">
+                                            <rect key="frame" x="0.0" y="0.0" width="375" height="35"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" clipsSubviews="YES" userInteractionEnabled="NO" tag="100" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Blue" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="cel-aa-001">
+                                                    <rect key="frame" x="20" y="8" width="335" height="19"/>
+                                                    <fontDescription key="fontDescription" style="UICTFontTextStyleCaption2"/>
+                                                    <color key="textColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="1" textAlignment="right" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="cel-aa-004">
+                                                    <rect key="frame" x="300" y="8" width="20" height="19"/>
+                                                    <fontDescription key="fontDescription" style="UICTFontTextStyleCaption2"/>
+                                                    <nil key="textColor"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstItem="cel-aa-004" firstAttribute="firstBaseline" secondItem="cel-aa-001" secondAttribute="firstBaseline" id="cek-aa-017"/>
+                                                <constraint firstItem="cel-aa-004" firstAttribute="leading" relation="greaterThanOrEqual" secondItem="cel-aa-001" secondAttribute="trailing" constant="8" id="cek-aa-018"/>
+                                                <constraint firstItem="cel-aa-004" firstAttribute="trailing" secondItem="cew-aa-001" secondAttribute="trailing" constant="4" priority="750" id="cek-aa-019"/>
+                                                <constraint firstItem="cel-aa-001" firstAttribute="centerY" secondItem="cew-aa-001" secondAttribute="centerY" id="cek-aa-001"/>
+                                                <constraint firstItem="cel-aa-001" firstAttribute="leading" secondItem="cew-aa-001" secondAttribute="leading" constant="20" id="cek-aa-002"/>
+                                                <constraint firstAttribute="trailing" secondItem="cel-aa-001" secondAttribute="trailing" constant="20" id="cek-aa-003"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                        <inset key="separatorInset" minX="0.0" minY="0.0" maxX="0.0" maxY="0.0"/>
+                                        <connections>
+                                            <outlet property="detail" destination="cel-aa-004" id="ceo-aa-004"/>
+                                            <outlet property="title" destination="cel-aa-001" id="ceo-aa-005"/>
+                                        </connections>
+                                    </tableViewCell>
+                                    <tableViewCell contentMode="scaleToFill" selectionStyle="gray" accessoryType="disclosureIndicator" hidesAccessoryWhenEditing="NO" indentationLevel="1" indentationWidth="0.0" reuseIdentifier="Gray" id="cec-aa-002" customClass="ProbeCell" customModule="Probe" customModuleProvider="target">
+                                        <rect key="frame" x="0.0" y="85" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cec-aa-002" id="cew-aa-002">
+                                            <rect key="frame" x="0.0" y="0.0" width="348" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Gray" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="cel-aa-002">
+                                                    <rect key="frame" x="16" y="11" width="100" height="21"/>
+                                                    <fontDescription key="fontDescription" style="UICTFontTextStyleBody"/>
+                                                    <color key="textColor" red="0.5" green="0.75" blue="0.25" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                                <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="cex-aa-001">
+                                                    <rect key="frame" x="130" y="11" width="40" height="21"/>
+                                                    <color key="backgroundColor" white="0.5" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                                </view>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstItem="cel-aa-002" firstAttribute="leading" secondItem="cew-aa-002" secondAttribute="leadingMargin" id="cek-aa-004"/>
+                                                <constraint firstItem="cel-aa-002" firstAttribute="centerY" secondItem="cew-aa-002" secondAttribute="centerY" id="cek-aa-005"/>
+                                                <constraint firstItem="cex-aa-001" firstAttribute="width" relation="greaterThanOrEqual" secondItem="cew-aa-002" secondAttribute="width" multiplier="0.1" priority="999" placeholder="YES" id="cek-aa-006"/>
+                                                <constraint firstItem="cex-aa-001" firstAttribute="leading" secondItem="cel-aa-002" secondAttribute="trailing" constant="14" id="cek-aa-007"/>
+                                                <constraint firstItem="cex-aa-001" firstAttribute="centerY" secondItem="cew-aa-002" secondAttribute="centerY" id="cek-aa-008"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell contentMode="scaleToFill" selectionStyle="none" hidesAccessoryWhenEditing="NO" indentationLevel="1" indentationWidth="0.0" reuseIdentifier="None" rowHeight="44" id="cec-aa-003" customClass="ProbeCell" customModule="Probe">
+                                        <rect key="frame" x="0.0" y="129" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cec-aa-003" id="cew-aa-003">
+                                            <rect key="frame" x="0.0" y="0.0" width="375" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <slider opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" value="0.5" minValue="0.0" maxValue="1" translatesAutoresizingMaskIntoConstraints="NO" id="cel-aa-003">
+                                                    <rect key="frame" x="203" y="7" width="154" height="31"/>
+                                                    <constraints>
+                                                        <constraint firstAttribute="width" constant="300" id="cek-aa-009">
+                                                            <variation key="heightClass=regular-widthClass=compact" constant="150"/>
+                                                        </constraint>
+                                                        <constraint firstAttribute="height" constant="30" id="cek-aa-010"/>
+                                                    </constraints>
+                                                    <connections>
+                                                        <action selector="began:" destination="cec-aa-003" eventType="touchDown" id="cea-aa-001"/>
+                                                        <action selector="cancelled:" destination="cec-aa-003" eventType="touchUpOutside" id="cea-aa-002"/>
+                                                        <action selector="ended:" destination="cec-aa-003" eventType="touchUpInside" id="cea-aa-003"/>
+                                                        <action selector="changed:" destination="cec-aa-003" eventType="valueChanged" id="cea-aa-004"/>
+                                                    </connections>
+                                                </slider>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstAttribute="trailingMargin" secondItem="cel-aa-003" secondAttribute="trailing" id="cek-aa-011"/>
+                                                <constraint firstItem="cel-aa-003" firstAttribute="centerY" secondItem="cew-aa-003" secondAttribute="centerY" id="cek-aa-012"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                        <connections>
+                                            <outlet property="slider" destination="cel-aa-003" id="ceo-aa-006"/>
+                                        </connections>
+                                    </tableViewCell>
+                                    <tableViewCell contentMode="scaleToFill" hidesAccessoryWhenEditing="NO" indentationLevel="1" indentationWidth="0.0" reuseIdentifier="Plain" rowHeight="44" id="cec-aa-004" customClass="ProbeCell" customModule="Probe">
+                                        <rect key="frame" x="0.0" y="173" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cec-aa-004" id="cew-aa-004">
+                                            <rect key="frame" x="0.0" y="0.0" width="375" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell contentMode="scaleToFill" selectionStyle="default" indentationWidth="10" reuseIdentifier="Default" id="cec-aa-005" customClass="ProbeCell" customModule="Probe">
+                                        <rect key="frame" x="0.0" y="217" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cec-aa-005" id="cew-aa-005">
+                                            <rect key="frame" x="0.0" y="0.0" width="375" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell autoresizesSubviews="NO" contentMode="TopLeft" selectionStyle="blue" accessoryType="disclosureIndicator" hidesAccessoryWhenEditing="NO" indentationLevel="1" indentationWidth="0.0" reuseIdentifier="Bare" rowHeight="44" id="cec-aa-006">
+                                        <rect key="frame" x="0.0" y="261" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" autoresizesSubviews="NO" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" tableViewCell="cec-aa-006" id="cew-aa-006">
+                                            <rect key="frame" x="0.0" y="0.0" width="348" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                </prototypes>
+                                <connections>
+                                    <outlet property="dataSource" destination="cer-aa-003" id="ceo-aa-001"/>
+                                    <outlet property="delegate" destination="cer-aa-003" id="ceo-aa-002"/>
+                                </connections>
+                            </tableView>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="cet-aa-001" firstAttribute="top" secondItem="cev-aa-003" secondAttribute="top" id="cek-aa-013"/>
+                            <constraint firstAttribute="bottom" secondItem="cet-aa-001" secondAttribute="bottom" id="cek-aa-014"/>
+                            <constraint firstItem="cet-aa-001" firstAttribute="leading" secondItem="cev-aa-003" secondAttribute="leading" id="cek-aa-015"/>
+                            <constraint firstAttribute="trailing" secondItem="cet-aa-001" secondAttribute="trailing" id="cek-aa-016"/>
+                        </constraints>
+                    </view>
+                    <connections>
+                        <outlet property="tableView" destination="cet-aa-001" id="ceo-aa-003"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cef-aa-006" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

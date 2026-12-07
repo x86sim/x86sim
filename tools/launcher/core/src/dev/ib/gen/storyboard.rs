@@ -885,6 +885,19 @@ fn view_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, objs: &'a El, path: &s
     g.conns = first.into_iter().chain(rest).collect();
     let mut conns = g.resolve_connections()?;
     conns.push(view_outlet.unwrap_or_else(|| g.outlet("view", fo, v)));
+    // Apple's order: outlets by label (a static table's data source first), then actions by selector
+    let key = |g: &G, c: usize| {
+        let o = &g.b.objs[c];
+        let label = o.values.iter().find(|(k, _)| k == "UILabel").and_then(|(_, v)| if let Val::Ref(r) = v { g.b.objs[*r].values.first() } else { None });
+        let label = match label {
+            Some((_, Val::Data(d))) => d.clone(),
+            _ => vec![],
+        };
+        (o.cls == "UIRuntimeEventConnection", label != b"staticDataSource", label)
+    };
+    let mut keyed: Vec<_> = conns.iter().map(|&c| (key(&g, c), c)).collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let conns: Vec<usize> = keyed.into_iter().map(|(_, c)| c).collect();
     let objects = g.object_list(&top);
     let access = view::accessibility(&mut g)?;
     let kv = view::runtime_attributes(&mut g)?;
