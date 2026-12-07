@@ -122,10 +122,41 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
     })
 }
 
+/// A tap or long press gesture recognizer (a scene's extra object): its recognizer and the touch types it allows
+fn gesture<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
+    g.take(el);
+    let long = el.tag == "pongPressGestureRecognizer";
+    let cls = if long { "UILongPressGestureRecognizer" } else { "UITapGestureRecognizer" };
+    let o = g.obj(cls);
+    if let Some(id) = el.get("id") {
+        g.ids.insert(id.into(), o);
+    }
+    g.i(o, "UIGestureRecognizer.allowedTouchTypes", 15);
+    g.flag(o, "UIGestureRecognizer.requiresExclusiveTouchType", true);
+    let imp = g.obj("UITapRecognizer");
+    g.r(o, &format!("{cls}._imp"), imp);
+    if long {
+        // a long press counts no taps; the movement Interface Builder writes is the default
+        g.i(imp, "UITapRecognizer.numberOfTapsRequired", 0);
+        match g.num(el, "allowableMovement")? {
+            None | Some(10.0) => {}
+            Some(v) => gen_refuse!("{}: a long press allowableMovement of {v} isn't something x86Sim's ibtool compiles yet", g.path),
+        }
+        if let Some(d) = g.num(el, "minimumPressDuration")? {
+            g.f32(o, "UILongPressGestureRecognizer.minimumPressDuration", d);
+        }
+    }
+    g.connections(el, o);
+    // (the recognizer's own object is no entry of the nib's object list)
+    g.tree.push((o, vec![]));
+    Ok(o)
+}
+
 /// A top-level object of a xib (or a storyboard scene's view)
 pub fn object<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     match el.tag.as_str() {
         t if kind_of(t).is_some() => view(g, el, None),
+        "tapGestureRecognizer" | "pongPressGestureRecognizer" => gesture(g, el),
         t => gen_refuse!("{}: <{t}> isn't an object x86Sim's ibtool compiles yet", g.path),
     }
 }
@@ -290,15 +321,15 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
     let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
-    // Interface Builder's order: constraints and guides, then subviews (a table cell and its content view: subviews
-    // first)
+    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view:
+    // subviews before the constraints)
     let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView");
     let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
+    children.extend(guides);
     if subs_first {
         children.extend(kids.iter().copied());
     }
     children.extend(cons);
-    children.extend(guides);
     children.extend(legacy_guides.iter().copied());
     if let (Some(c), Kind::Effect) = (content_obj, kind) {
         children.push(c);

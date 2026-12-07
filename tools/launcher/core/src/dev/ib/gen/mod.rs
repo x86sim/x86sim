@@ -726,6 +726,7 @@ impl<'a> G<'a> {
                 let label = self.a(el, "property").unwrap_or("").to_string();
                 let dst = self.dest(el)?;
                 self.a(el, "collectionClass");
+                self.a(el, "appends");
                 if let Some((_, arr)) = groups.iter().find(|(k, _)| *k == (src, label.clone())) {
                     let arr = *arr;
                     self.b.push(arr, dst);
@@ -738,7 +739,9 @@ impl<'a> G<'a> {
                 self.r(o, "UIDestination", arr);
                 let cc = self.a(el, "collectionClass").unwrap_or("NSArray").to_string();
                 self.s(o, "runtimeCollectionClassName", &cc);
-                self.flag(o, "addsContentToExistingCollection", false);
+                // appends="YES": the outlet's own collection (a view's gestureRecognizers) gets these added
+                let appends = self.yes(el, "appends");
+                self.flag(o, "addsContentToExistingCollection", appends);
                 groups.push(((src, label), arr));
                 out.push(o);
                 continue;
@@ -783,6 +786,7 @@ impl<'a> G<'a> {
                 self.r(o, "UIDestination", dst);
                 let cc = self.a(el, "collectionClass").unwrap_or("NSArray");
                 let cc = if cc == "NSMutableArray" { "NSArray" } else { cc };
+                self.a(el, "appends");
                 self.s(o, "runtimeCollectionClassName", cc);
                 self.flag(o, "addsContentToExistingCollection", true);
                 o
