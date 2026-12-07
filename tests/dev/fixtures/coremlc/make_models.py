@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Writes the synthetic Core ML models the coremlc fixtures use (models/): every feature type the generated classes
-handle, a classifier with integer labels, a tiny neural network (also as an .mlpackage) and an iOS 16 model, models for every naming case, and the corpus models slimmed.
+handle, a classifier with integer labels, a tiny neural network (also as an .mlpackage) and an iOS 16 model and models for every naming case.
+Only models written here: no copies of other projects' models.
 Needs Python modules made by protoc from coremltools' mlmodel/format/*.proto:
-    protoc --python_out=PB *.proto;  PB=PB [CORPUS=a.mlmodel:b.mlmodel] tests/dev/fixtures/coremlc/make_models.py"""
+    protoc --python_out=PB *.proto;  PB=PB tests/dev/fixtures/coremlc/make_models.py"""
 import json, os, shutil, sys
 sys.path.insert(0, os.environ["PB"])
 import Model_pb2 as M
@@ -178,38 +179,6 @@ def package(name, m):
         json.dump(man, f, indent=2)
 
 
-def slim(src, dst):
-    """A corpus model without its weights' values (one value each, same storage type): what generate, metadata.json
-    and the layer histogram read is all there"""
-    import NeuralNetwork_pb2 as NN
-    m = M.Model()
-    with open(src, "rb") as f:
-        m.ParseFromString(f.read())
-
-    def walk(msg):
-        if isinstance(msg, NN.WeightParams):
-            del msg.floatValue[1:]
-            for k in ("float16Value", "rawValue", "int8RawValue"):
-                if getattr(msg, k):
-                    setattr(msg, k, getattr(msg, k)[:2])
-            if msg.HasField("quantization"):
-                q = msg.quantization
-                if q.HasField("lookupTableQuantization"):
-                    del q.lookupTableQuantization.floatValue[1:]
-                if q.HasField("linearQuantization"):
-                    del q.linearQuantization.scale[1:]
-                    del q.linearQuantization.bias[1:]
-            return
-        for fd, v in msg.ListFields():
-            if fd.message_type is None:
-                continue
-            for x in (v if getattr(fd, "is_repeated", False) else [v]):
-                if hasattr(x, "ListFields"):
-                    walk(x)
-    walk(m)
-    write(dst, m)
-
-
 os.makedirs(OUT, exist_ok=True)
 write("Features.mlmodel", features())
 write("Labels.mlmodel", labels())
@@ -219,7 +188,3 @@ package("TinyPackage.mlpackage", tiny())
 write("Spec5.mlmodel", small(5))
 write("Spec6.mlmodel", small(6))
 write("2nd model-v1.mlmodel", names())
-# DeTeXt's and ARKit-Sampler's models (CORPUS: their checkouts' .mlmodel files), slimmed
-for src in os.environ.get("CORPUS", "").split(":"):
-    if src:
-        slim(src, os.path.basename(src))

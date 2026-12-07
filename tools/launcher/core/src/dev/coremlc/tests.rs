@@ -10,7 +10,7 @@ fn fixtures() -> PathBuf {
 fn models() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(fixtures().join("models")).unwrap().flatten().map(|e| e.path()).collect();
     v.sort();
-    assert!(v.len() >= 10, "fixture models missing");
+    assert!(v.len() >= 8, "fixture models missing");
     v
 }
 
@@ -117,10 +117,10 @@ fn dry_run_paths() {
 
 #[test]
 fn deployment_target_warning() {
-    let m = spec::load(&fixtures().join("models/deTeX.mlmodel")).unwrap();
+    let m = spec::load(&fixtures().join("models/Features.mlmodel")).unwrap();
     for (cmd, v) in [("compile", "compile12"), ("generate", "gen12")] {
         let o = Opts { command: cmd.into(), platform: Some("ios".into()), deployment_target: Some("12.0".into()), ..Default::default() };
-        let apple = std::fs::read_to_string(fixtures().join("golden/deTeX").join(v).join("stderr")).unwrap();
+        let apple = std::fs::read_to_string(fixtures().join("golden/Features").join(v).join("stderr")).unwrap();
         assert_eq!(target_warnings(&o, Some(&m)).join("\n") + "\n", apple);
     }
     let o = Opts { command: "compile".into(), platform: Some("ios".into()), deployment_target: Some("17.0".into()), ..Default::default() };

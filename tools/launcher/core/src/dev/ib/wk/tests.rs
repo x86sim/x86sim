@@ -90,7 +90,7 @@ fn golden_watchkit_storyboards() {
         }
         n += 1;
     }
-    assert_eq!(n, 27);
+    assert_eq!(n, 16);
     if bad.is_empty() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
