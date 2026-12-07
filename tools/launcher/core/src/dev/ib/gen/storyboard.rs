@@ -179,7 +179,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
             }
         }
     }
-    all.check(doc, &|e| matches!(e.tag.as_str(), "device" | "dependencies" | "resources" | "accessibilityOverrides"))?;
+    all.check(doc, &|e| matches!(e.tag.as_str(), "device" | "dependencies" | "resources" | "accessibilityOverrides" | "inferredMetricsTieBreakers"))?;
     // write (over anything the byte-identical compiler left before it refused)
     let _ = std::fs::remove_dir_all(&sbc);
     std::fs::create_dir_all(&sbc).map_err(|e| Fail::Crash(super::super::oserror(&e, &sbc.to_string_lossy())))?;
@@ -523,6 +523,15 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if let Some(sz) = g.keyed(vc, "size", "freeformSize") {
         g.skip(sz, &["width", "height"]);
     }
+    if vc.tag == "pageViewController" {
+        let t = g.enum_attr(vc, "transitionStyle", &[("pageCurl", 0), ("scroll", 1)])?.unwrap_or(0);
+        g.i(o, "UITransitionStyle", t);
+        let n = g.enum_attr(vc, "navigationOrientation", &[("horizontal", 0), ("vertical", 1)])?.unwrap_or(0);
+        g.i(o, "UINavigationOrientation", n);
+        let s = g.enum_attr(vc, "spineLocation", &[("none", 0), ("min", 1), ("mid", 2), ("max", 3)])?.unwrap_or(0);
+        g.i(o, "UISpineLocation", s);
+        g.i(o, "UIPageSpacing", 0);
+    }
     if vc.tag == "avPlayerViewController" {
         g.flag(o, "AVShowsPlaybackControls", !g.no(vc, "showsPlaybackControls"));
         let grav = match g.a(vc, "videoGravity") {
@@ -577,6 +586,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
             if let Some(bar) = vc.kids.iter().find(|k| k.tag == "navigationBar" && k.get("key") == Some("navigationBar")) {
                 let b = nav_bar(g, bar, o, &kids)?;
                 g.r(o, "UINavigationBar", b);
+            }
+            if let Some(t) = g.keyed(vc, "toolbar", "toolbar") {
+                let tb = nav_toolbar(g, t)?;
+                g.r(o, "UIToolbar", tb);
             }
         }
         "tabBarController" => {
@@ -653,7 +666,7 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     }
     // in document order: the controller's own items and bars, then its children, then its segues
     let mut tree = vec![];
-    for k in ["UINavigationItem", "UITabBarItem", "UINavigationBar", "UITabBar"] {
+    for k in ["UINavigationItem", "UITabBarItem", "UINavigationBar", "UIToolbar", "UITabBar"] {
         if let Some((_, Val::Ref(r))) = g.b.objs[o].values.iter().find(|(kk, _)| kk == k) {
             tree.push(*r);
         }
@@ -868,6 +881,38 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         g.s(o, "UIClassName", &c);
         g.s(o, "UIOriginalClassName", "UINavigationBar");
     }
+    g.tree.push((o, vec![]));
+    Ok(o)
+}
+
+/// A navigation controller's toolbar: like its bar, zero wide and 54 pt tall at the frame's y, no items of its own
+fn nav_toolbar<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
+    let o = g.obj("UIToolbar");
+    if let Some(id) = el.get("id") {
+        g.ids.insert(id.into(), o);
+    }
+    let y = g.frame(el)?.map_or(0.0, |f| f[1]);
+    g.geom(o, "UIBounds", &[0.0, 0.0, 0.0, 54.0]);
+    g.geom(o, "UICenter", &[0.0, y + 27.0]);
+    g.flag(o, "UIDeepDrawRect", true);
+    g.flag(o, "UIAutoresizeSubviews", true);
+    if let Some(m) = g.keyed(el, "autoresizingMask", "autoresizingMask") {
+        g.skip(m, &["widthSizable", "flexibleMinY"]);
+    }
+    g.i(o, "UIAutoresizingMask", 10);
+    if g.no(el, "clearsContextBeforeDrawing") {
+        g.flag(o, "UIClearsContextBeforeDrawing", false);
+    }
+    // (an opaque="NO" toolbar archives nothing for it)
+    g.a(el, "opaque");
+    g.a(el, "contentMode");
+    g.s(o, "UIViewContentHuggingPriority", "{250, 250}");
+    g.set(o, "UIViewSemanticContentAttribute", Val::I8(0));
+    g.nil(o, "UIViewLargeContentStoredProperties");
+    let e = g.empty();
+    g.r(o, "UIItems", e);
+    g.i(o, "UIBarPosition", 1);
+    g.i(o, "UIBarTranslucence", 1);
     g.tree.push((o, vec![]));
     Ok(o)
 }

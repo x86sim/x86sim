@@ -483,6 +483,41 @@ impl<'a> G<'a> {
         o
     }
 
+    /// An <imageReference>: its image, an SF Symbol's with its scale (a configuration of the scale alone)
+    pub fn image_reference(&mut self, el: &'a El) -> R<usize> {
+        let Some(name) = self.a(el, "image") else { gen_refuse!("{}: an <imageReference> without an image", self.path) };
+        let symbol = self.a(el, "catalog") == Some("system");
+        let scale = match self.a(el, "symbolScale") {
+            None => return Ok(self.image(name, symbol)),
+            Some("default") => -1,
+            Some("unspecified") => 0,
+            Some("small") => 1,
+            Some("medium") => 2,
+            Some("large") => 3,
+            Some(v) => gen_refuse!("{}: symbol scale {v:?} isn't something x86Sim's ibtool compiles yet", self.path),
+        };
+        let key = format!("{symbol}|{name}|{scale}");
+        if let Some(&o) = self.images.get(&key) {
+            return Ok(o);
+        }
+        let o = self.obj("UIImageNibPlaceholder");
+        let (w, h) = if symbol { (0.0, 0.0) } else { self.image_size(name) };
+        self.f32(o, "UIImageWidth", w);
+        self.f32(o, "UIImageHeight", h);
+        self.s(o, "UIResourceName", name);
+        if symbol {
+            self.s(o, "UISystemSymbolResourceName", name);
+        } else {
+            self.nil(o, "UISystemSymbolResourceName");
+        }
+        let c = self.obj("UIImageSymbolConfiguration");
+        self.i(c, "UISymbolScale", scale);
+        self.r(o, "UISymbolImageConfiguration", c);
+        self.nil(o, "UIResourceCatalogName");
+        self.images.insert(key, o);
+        Ok(o)
+    }
+
     /// An element's image attribute (`attr`, with its `catalog`), as an image placeholder
     pub fn image_attr(&mut self, el: &'a El, attr: &str) -> Option<usize> {
         let name = self.a(el, attr)?;

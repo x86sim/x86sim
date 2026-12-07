@@ -321,9 +321,9 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     // constraints and layout guides (an old-form collection cell's went to its content view)
     let old_cell = g.old_cells.iter().any(|(c, _)| std::ptr::eq(*c, el));
     let (cons, guides) = if old_cell { (vec![], vec![]) } else { super::layout::view_constraints(g, el, o, &legacy_cons)? };
-    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view, an
-    // old-form collection cell: subviews before the constraints)
-    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView") || old_cell;
+    // Interface Builder's order: layout guides, constraints, then subviews (a table cell and its content view, a visual
+    // effect view's content view, an old-form collection cell: subviews before the constraints)
+    let subs_first = matches!(el.tag.as_str(), "tableViewCell" | "tableViewCellContentView") || old_cell || base == "_UIVisualEffectContentView";
     let kids: Vec<usize> = subs.iter().copied().filter(|&x| g.b.cls(x) != "_UITableViewCellSeparatorView" && !legacy_guides.contains(&x)).collect();
     children.extend(guides);
     if subs_first {
@@ -976,6 +976,10 @@ pub fn background_configuration(g: &mut G, radius: f64, bg: usize, stroke: Optio
 
 fn image_view<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     if let Some(i) = g.image_attr(el, "image") {
+        g.r(o, "UIImage", i);
+    }
+    if let Some(r) = g.keyed(el, "imageReference", "image") {
+        let i = g.image_reference(r)?;
         g.r(o, "UIImage", i);
     }
     if let Some(i) = g.image_attr(el, "highlightedImage") {
@@ -1837,6 +1841,19 @@ fn collection<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
             if g.a(l, "scrollDirection") == Some("horizontal") {
                 g.i(f, "UIScrollDirection", 1);
             }
+            // items that size themselves: a key-value pair sets estimatedItemSize to UICollectionViewFlowLayout-
+            // AutomaticSize (the largest size)
+            if g.yes(l, "automaticEstimatedItemSize") {
+                let v = g.obj("NSValue");
+                g.i(v, "NS.special", 2);
+                let m = crate::dev::py::fmt_g(f64::MAX, 17);
+                g.s(v, "NS.sizeval", &format!("{{{m}, {m}}}"));
+                let p = g.obj("UINibKeyValuePair");
+                g.r(p, "UIObject", f);
+                g.r(p, "UIValue", v);
+                g.s(p, "UIKeyPath", "estimatedItemSize");
+                g.made_kv.push(p);
+            }
             if let Some(c) = swap {
                 g.s(f, "UIClassName", &c);
                 g.s(f, "UIOriginalClassName", "UICollectionViewFlowLayout");
@@ -1937,7 +1954,23 @@ fn effect<'a>(g: &mut G<'a>, el: &'a El, o: usize, content: Option<usize>) -> R<
             }
             e
         }
-        None => gen_refuse!("{}: <visualEffectView> without a blur effect", g.path),
+        None => match g.kid(el, "vibrancyEffect") {
+            // vibrancy over a blur: the blur's style, and a white tint on the content view
+            Some(v) => {
+                let Some(b) = g.kid(v, "blurEffect") else { gen_refuse!("{}: <vibrancyEffect> without a blur effect", g.path) };
+                let e = g.obj("UIVibrancyEffect");
+                match g.a(b, "style") {
+                    Some("extraLight") => g.i(e, "UIVibrancyEffectBlurStyle", 0),
+                    Some("light") => g.i(e, "UIVibrancyEffectBlurStyle", 1),
+                    Some("dark") => g.i(e, "UIVibrancyEffectBlurStyle", 2),
+                    v => gen_refuse!("{}: vibrancy blur style {v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+                }
+                let white = g.system("whiteColor")?;
+                g.r(cv, "UITintColor", white);
+                e
+            }
+            None => gen_refuse!("{}: <visualEffectView> without a blur effect", g.path),
+        },
     };
     g.r(o, "UIVisualEffectViewEffect", e);
     g.nil(o, "UIVisualEffectViewGroupName");
