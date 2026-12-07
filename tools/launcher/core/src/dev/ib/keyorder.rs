@@ -31,10 +31,21 @@ pub fn cf_str_hash(s: &str) -> u64 {
 
 /// The set's iteration order for keys interned in this order (duplicates ignored)
 pub fn key_order(first_use: &[String]) -> Vec<String> {
+    hash_order(first_use, &CAPS)
+}
+
+/// A CFDictionary's iteration order for keys added in this order (an Info.plist's maps): the set's table with
+/// CFDictionary's own capacities, one lower from size 7 on (so a dictionary of 7 already takes 13 slots)
+pub fn dict_order(added: &[String]) -> Vec<String> {
+    let caps: Vec<usize> = CAPS.iter().enumerate().map(|(i, &c)| if i == 0 { c } else { c - 1 }).collect();
+    hash_order(added, &caps)
+}
+
+fn hash_order(first_use: &[String], caps: &[usize]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let keys: Vec<&String> = first_use.iter().filter(|k| seen.insert(*k)).collect();
     let hashes: Vec<u64> = keys.iter().map(|k| cf_str_hash(k)).collect();
-    let cap = |size: usize| CAPS[SIZES.iter().position(|&s| s == size).unwrap()];
+    let cap = |size: usize| caps[SIZES.iter().position(|&s| s == size).unwrap()];
     let probe = |t: &[Option<usize>], h: u64| {
         let n = t.len();
         let mut p = (h % n as u64) as usize;

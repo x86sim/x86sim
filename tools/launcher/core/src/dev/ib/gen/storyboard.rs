@@ -31,8 +31,9 @@ const DEVICES: [(&str, (f64, f64)); 22] = [
     ("appleTV", (1920.0, 1080.0)),
 ];
 
-/// Controller elements and the UIKit class each archives as
-const CONTROLLERS: [(&str, &str); 8] = [
+/// Controller elements and the UIKit class each archives as (a storyboard reference: a stand-in for a controller of
+/// another storyboard, or of this one by its identifier, named as a plain view controller would be)
+const CONTROLLERS: [(&str, &str); 9] = [
     ("viewController", "UIViewController"),
     ("tableViewController", "UITableViewController"),
     ("collectionViewController", "UICollectionViewController"),
@@ -41,6 +42,7 @@ const CONTROLLERS: [(&str, &str); 8] = [
     ("splitViewController", "UISplitViewController"),
     ("pageViewController", "UIPageViewController"),
     ("avPlayerViewController", "AVPlayerViewController"),
+    ("viewControllerPlaceholder", "UIViewController"),
 ];
 
 fn base_class(tag: &str) -> Option<&'static str> {
@@ -187,22 +189,26 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     }
     let entry = doc.get("initialViewController").filter(|e| !e.is_empty()).and_then(|e| board.vcs.get(e)).map(|vc| board.ident(vc));
     let alias = doc.get("initialViewController").and_then(|e| board.vcs.get(e)).is_some_and(|vc| vc.has("storyboardIdentifier"));
-    let order = keyorder::key_order(&info_order(&board, &scenes));
-    let info = crate::dev::ib::storyboard::info_plist(&order, entry.clone().map(Some), alias).or_else(|_| Ok::<_, Fail>(info_plist_any(&order, entry.as_deref())))?;
+    let walk = walk_order(&board, &scenes);
+    let order = keyorder::dict_order(&walk.iter().filter(|vc| board.own_nib(vc)).map(|vc| board.ident(vc)).collect::<Vec<_>>());
+    let refs: Vec<&El> = walk.iter().copied().filter(|vc| vc.tag == "viewControllerPlaceholder").collect();
+    let info = if !refs.is_empty() {
+        info_plist_refs(&board, &order, &refs, doc.get("initialViewController").and_then(|e| board.vcs.get(e)).copied())
+    } else {
+        crate::dev::ib::storyboard::info_plist(&order, entry.clone().map(Some), alias).or_else(|_| Ok::<_, Fail>(info_plist_any(&order, entry.as_deref())))?
+    };
     let p = sbc.join("Info.plist");
     std::fs::write(&p, info).map_err(|e| Fail::Crash(super::super::oserror(&e, &p.to_string_lossy())))?;
     Ok(sbc.to_string_lossy().into_owned())
 }
 
-/// The order Apple's ibtool adds the identifiers to the Info.plist's map in (its key order follows from it): a walk
-/// from the entry controller along segues, controllers before their destinations, then the rest in document order
-fn info_order(board: &Board, scenes: &[&El]) -> Vec<String> {
-    fn visit<'a>(board: &Board<'a>, id: &'a str, seen: &mut Vec<&'a str>, out: &mut Vec<String>) {
+/// The order Apple's ibtool adds the identifiers to the Info.plist's maps in (their key order follows from it, see
+/// keyorder::dict_order): the controllers in document order, each followed by those its segues lead to (depth first)
+fn walk_order<'a>(board: &Board<'a>, scenes: &[&'a El]) -> Vec<&'a El> {
+    fn visit<'a>(board: &Board<'a>, id: &'a str, seen: &mut Vec<&'a str>, out: &mut Vec<&'a El>) {
         let Some(vc) = board.vcs.get(id).filter(|_| !seen.contains(&id)) else { return };
         seen.push(id);
-        if board.own_nib(vc) {
-            out.push(board.ident(vc));
-        }
+        out.push(vc);
         for s in vc.iter().into_iter().filter(|e| e.tag == "segue") {
             if let Some(d) = s.get("destination") {
                 visit(board, d, seen, out);
@@ -210,9 +216,6 @@ fn info_order(board: &Board, scenes: &[&El]) -> Vec<String> {
         }
     }
     let (mut seen, mut out) = (vec![], vec![]);
-    if let Some(e) = board.doc.get("initialViewController") {
-        visit(board, e, &mut seen, &mut out);
-    }
     for sc in scenes {
         for o in sc.find("objects").map(|o| o.kids.as_slice()).unwrap_or_default() {
             if let Some(id) = o.get("id").filter(|_| base_class(&o.tag).is_some()) {
@@ -220,6 +223,146 @@ fn info_order(board: &Board, scenes: &[&El]) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// The Info.plist of a storyboard with references: Apple's ibtool adds UIViewControllerIdentifiersToExternal-
+/// StoryboardReferences (each reference's identifier -> the storyboard it names, when another, and the controller
+/// identifier it names, when any). Its binary plist shares a string object only where ibtool holds one object: the
+/// document's attribute values (a storyboard identifier as a map key and as a reference's target, a storyboard name
+/// any number of references give) and the constant keys; identifiers it makes and the map's values are new strings.
+fn info_plist_refs(board: &Board, order: &[String], refs: &[&El], entry: Option<&El>) -> Vec<u8> {
+    use Pv::*;
+    let attr = |s: &str| S(s.into(), true);
+    let made = |s: &str| S(s.into(), false);
+    let nib_key = |k: &str| {
+        let named = board.vcs.values().any(|vc| board.own_nib(vc) && vc.get("storyboardIdentifier") == Some(k));
+        if named { attr(k) } else { made(k) }
+    };
+    let nibs = D(order.iter().map(|k| (nib_key(k), made(k))).collect());
+    let keys: Vec<String> = refs.iter().map(|r| board.ident(r)).collect();
+    let mut ext = vec![];
+    for k in keyorder::dict_order(&keys) {
+        let r = refs[keys.iter().position(|x| *x == k).unwrap()];
+        let mut d = vec![];
+        if let Some(n) = r.get("storyboardName") {
+            d.push((attr("UIReferencedStoryboardName"), attr(n)));
+        }
+        if let Some(i) = r.get("referencedIdentifier") {
+            d.push((attr("UIReferencedControllerIdentifier"), attr(i)));
+        }
+        ext.push((made(&k), D(d)));
+    }
+    let mut top: Vec<(&str, Pv)> = vec![("UIViewControllerIdentifiersToExternalStoryboardReferences", D(ext)), ("UIViewControllerIdentifiersToNibNames", nibs)];
+    if let Some(e) = entry {
+        let k = board.ident(e);
+        top.push(("UIStoryboardDesignatedEntryPointIdentifier", nib_key(&k)));
+    }
+    top.push(("UIStoryboardVersion", I(1)));
+    let names: Vec<String> = top.iter().map(|(k, _)| k.to_string()).collect();
+    let mut sorted = vec![];
+    for k in keyorder::dict_order(&names) {
+        let i = top.iter().position(|(n, _)| *n == k).unwrap();
+        let (n, v) = top.remove(i);
+        sorted.push((attr(n), v));
+    }
+    bplist(&D(sorted))
+}
+
+/// A binary plist value: a string (shared with equal strings when `true`), an integer, a dictionary
+enum Pv {
+    S(String, bool),
+    I(i64),
+    D(Vec<(Pv, Pv)>),
+}
+
+/// CoreFoundation's binary plist: objects depth first (a dictionary, its keys, then its values), each shared object
+/// once
+fn bplist(v: &Pv) -> Vec<u8> {
+    fn count(marker: u8, n: usize) -> Vec<u8> {
+        if n < 15 {
+            return vec![marker | n as u8];
+        }
+        let mut o = vec![marker | 0xF];
+        o.extend(int(n as i64));
+        o
+    }
+    fn int(v: i64) -> Vec<u8> {
+        match v {
+            0..=0xFF => vec![0x10, v as u8],
+            0..=0xFFFF => [vec![0x11], (v as u16).to_be_bytes().to_vec()].concat(),
+            0..=0xFFFF_FFFF => [vec![0x12], (v as u32).to_be_bytes().to_vec()].concat(),
+            _ => [vec![0x13], v.to_be_bytes().to_vec()].concat(),
+        }
+    }
+    struct W {
+        objs: Vec<Vec<u8>>,
+        shared: HashMap<String, usize>,
+        /// (dictionary object, key refs, value refs) to encode once the references' size is known
+        dicts: Vec<(usize, Vec<usize>, Vec<usize>)>,
+    }
+    impl W {
+        fn add(&mut self, v: &Pv) -> usize {
+            match v {
+                Pv::S(s, share) => {
+                    if *share {
+                        if let Some(&i) = self.shared.get(s) {
+                            return i;
+                        }
+                    }
+                    let o = if s.is_ascii() {
+                        [count(0x50, s.len()), s.as_bytes().to_vec()].concat()
+                    } else {
+                        let u: Vec<u16> = s.encode_utf16().collect();
+                        [count(0x60, u.len()), u.iter().flat_map(|c| c.to_be_bytes()).collect()].concat()
+                    };
+                    self.objs.push(o);
+                    if *share {
+                        self.shared.insert(s.clone(), self.objs.len() - 1);
+                    }
+                    self.objs.len() - 1
+                }
+                Pv::I(n) => {
+                    self.objs.push(int(*n));
+                    self.objs.len() - 1
+                }
+                Pv::D(kv) => {
+                    let me = self.objs.len();
+                    self.objs.push(vec![]);
+                    let ks: Vec<usize> = kv.iter().map(|(k, _)| self.add(k)).collect();
+                    let vs: Vec<usize> = kv.iter().map(|(_, v)| self.add(v)).collect();
+                    self.dicts.push((me, ks, vs));
+                    me
+                }
+            }
+        }
+    }
+    let mut w = W { objs: vec![], shared: HashMap::new(), dicts: vec![] };
+    w.add(v);
+    let size = |n: u64| if n < 1 << 8 { 1 } else if n < 1 << 16 { 2 } else if n < 1 << 32 { 4 } else { 8 };
+    let rs = size(w.objs.len() as u64);
+    for (me, ks, vs) in std::mem::take(&mut w.dicts) {
+        let mut o = count(0xD0, ks.len());
+        for r in ks.iter().chain(&vs) {
+            o.extend(&(*r as u64).to_be_bytes()[8 - rs..]);
+        }
+        w.objs[me] = o;
+    }
+    let mut out = b"bplist00".to_vec();
+    let mut offsets = vec![];
+    for o in &w.objs {
+        offsets.push(out.len() as u64);
+        out.extend(o);
+    }
+    let table = out.len() as u64;
+    let os = size(table);
+    for off in offsets {
+        out.extend(&off.to_be_bytes()[8 - os..]);
+    }
+    out.extend([0, 0, 0, 0, 0, 0, os as u8, rs as u8]);
+    out.extend((w.objs.len() as u64).to_be_bytes());
+    out.extend(0u64.to_be_bytes());
+    out.extend(table.to_be_bytes());
     out
 }
 
@@ -269,6 +412,9 @@ fn controller_nib<'a>(ctx: &Ctx, board: &Board<'a>, vc: &'a El, path: &str) -> R
 /// A controller object (top-level: always a class swapper) with its navigation item, bar items, segue templates and
 /// contained children
 fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<usize>, top: bool, sb: usize) -> R<usize> {
+    if vc.tag == "viewControllerPlaceholder" {
+        return reference(g, board, vc, parent);
+    }
     g.take(vc);
     let base = base_class(&vc.tag).unwrap();
     g.a(vc, "customClass");
@@ -453,7 +599,7 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
                 g.i(b, "UIAutoresizingMask", 10);
                 g.r(b, "UIDelegate", o);
                 // the bar's items: the children's tab bar items
-                let items: Vec<usize> = kids.iter().filter_map(|&k| g.b.objs[k].values.iter().find(|(kk, _)| kk == "UITabBarItem").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None })).collect();
+                let items: Vec<usize> = kids.iter().filter_map(|&k| bar_item_of(g, k, "UITabBarItem")).collect();
                 let arr = g.b.objs[b].values.iter().find(|(k, _)| k == "UIItems").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None });
                 if let Some(arr) = arr {
                     items.iter().for_each(|&i| g.b.push(arr, i));
@@ -467,8 +613,10 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     if !templates.is_empty() {
         let a = g.array("NSArray", &templates);
         g.r(o, "UIStoryboardSegueTemplates", a);
-        // (Apple connects them last template first)
-        for &t in templates.iter().rev() {
+        // (Apple connects them last template first, embed templates before the others)
+        let mut order: Vec<usize> = templates.iter().rev().copied().collect();
+        order.sort_by_key(|&t| g.b.objs[t].cls != "UIStoryboardEmbedSegueTemplate");
+        for t in order {
             let c = g.outlet("viewController", t, o);
             g.conns.push(Conn::Template(c));
         }
@@ -519,6 +667,36 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     }
     g.tree.push((o, tree));
     Ok(o)
+}
+
+/// A storyboard reference (<viewControllerPlaceholder>): a UIStoryboardViewControllerPlaceholder named by its
+/// identifier (the Info.plist maps that to the storyboard and controller it stands for), in its container when it is
+/// contained, else alone in a nib of its own. Its navigation and tab bar items are its container's bars' items only.
+fn reference<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<usize>) -> R<usize> {
+    g.take(vc);
+    g.skip(vc, &["storyboardName", "referencedIdentifier"]);
+    let o = g.obj("UIStoryboardViewControllerPlaceholder");
+    g.ids.insert(vc.get("id").unwrap_or("").into(), o);
+    g.s(o, "UIStoryboardIdentifier", &board.ident(vc));
+    if let Some(p) = parent {
+        g.r(o, "UIParentViewController", p);
+    }
+    let mut items = vec![];
+    if let Some(n) = g.keyed(vc, "navigationItem", "navigationItem") {
+        items.push(("UINavigationItem", nav_item(g, n)?));
+    }
+    if let Some(t) = g.keyed(vc, "tabBarItem", "tabBarItem") {
+        items.push(("UITabBarItem", super::controller::bar_item(g, t)?));
+    }
+    g.tree.push((o, items.iter().map(|(_, i)| *i).collect()));
+    g.ref_items.insert(o, items);
+    Ok(o)
+}
+
+/// A contained controller's navigation or tab bar item (`key`), a storyboard reference's included
+fn bar_item_of(g: &G, kid: usize, key: &str) -> Option<usize> {
+    let own = g.b.objs[kid].values.iter().find(|(k, _)| k == key).and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None });
+    own.or_else(|| g.ref_items.get(&kid)?.iter().find(|(k, _)| *k == key).map(|(_, i)| *i))
 }
 
 /// Whether an object id lives in a controller's own nib (its navigation item, bar items, the scene's extra objects)
@@ -667,7 +845,7 @@ fn nav_bar<'a>(g: &mut G<'a>, el: &'a El, nav: usize, kids: &[usize]) -> R<usize
         g.r(o, "UIBarTintColor", c);
     }
     // the bar's items: the root controller's navigation item
-    let items: Vec<usize> = kids.iter().filter_map(|&k| g.b.objs[k].values.iter().find(|(k, _)| k == "UINavigationItem").and_then(|(_, v)| if let Val::Ref(r) = v { Some(*r) } else { None })).collect();
+    let items: Vec<usize> = kids.iter().filter_map(|&k| bar_item_of(g, k, "UINavigationItem")).collect();
     for &i in &items {
         g.r(i, "UINavigationBar", o);
     }
@@ -778,11 +956,20 @@ fn segue_template<'a>(g: &mut G<'a>, board: &Board<'a>, s: &'a El) -> R<usize> {
             if let Some(v) = g.enum_attr(s, "modalPresentationStyle", &MODAL_STYLES)? {
                 g.i(o, "UIModalPresentationStyle", v);
             }
-            g.flag(o, "UIAnimates", !g.no(s, "animates"));
+            // (written only when off)
+            if g.no(s, "animates") {
+                g.flag(o, "UIAnimates", false);
+            }
             o
         }
         _ => gen_refuse!("{}: unsupported segue kind {kind:?}", g.path),
     };
+    // a segue class of its own on the other kinds too
+    if kind != "custom" {
+        if let Some(c) = g.class_of(s, "UIStoryboardSegue") {
+            g.s(o, "UISegueClassName", &c);
+        }
+    }
     if let Some(i) = ident {
         g.s(o, "UIIdentifier", i);
     }
@@ -837,7 +1024,9 @@ fn upstream_names(board: &Board, vc: &El) -> Vec<(String, Up)> {
                 "outletCollection" => out.push((0, p, src, d)),
                 "outlet" => out.push((1, p, src, d)),
                 "action" => out.push((2, c.get("selector").unwrap_or(""), src, d)),
-                "segue" if c.get("kind") == Some("embed") => out.push((1, "containerView", c.get("id").unwrap_or(""), src)),
+                // (an embed segue's placeholder is numbered with the actions', in document order, though its
+                // connection is the container view outlet)
+                "segue" if c.get("kind") == Some("embed") => out.push((2, "perform:", c.get("id").unwrap_or(""), src)),
                 "segue" if c.get("kind") != Some("relationship") => out.push((2, "perform:", src, c.get("id").unwrap_or(""))),
                 _ => {}
             }

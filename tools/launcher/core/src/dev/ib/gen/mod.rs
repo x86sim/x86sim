@@ -150,6 +150,9 @@ pub struct G<'a> {
     /// how many times Apple's ibtool writes a constraint's size-class constants: twice, four times in a prototype
     /// cell's nib (each copy with records of its own)
     pub constant_copies: usize,
+    /// a storyboard reference's navigation and tab bar items (its container's bars list them; the placeholder
+    /// itself does not hold them)
+    pub ref_items: HashMap<usize, Vec<(&'static str, usize)>>,
 }
 
 impl<'a> G<'a> {
@@ -197,6 +200,7 @@ impl<'a> G<'a> {
             storages: vec![],
             default_traits: None,
             constant_copies: 2,
+            ref_items: HashMap::new(),
         }
     }
 
