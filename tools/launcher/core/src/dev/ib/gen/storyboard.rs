@@ -108,7 +108,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     for sc in &scenes {
         let objs: Vec<&El> = sc.find("objects").map(|o| o.kids.iter().collect()).unwrap_or_default();
         if let Some(vc) = objs.iter().find(|o| base_class(&o.tag).is_some()) {
-            let ex: Vec<&El> = objs.iter().filter(|o| o.tag != "placeholder" && base_class(&o.tag).is_none()).copied().collect();
+            let ex: Vec<&El> = objs.iter().filter(|o| !matches!(o.tag.as_str(), "placeholder" | "exit") && base_class(&o.tag).is_none()).copied().collect();
             board.extras.insert(vc.get("id").unwrap_or(""), ex);
         }
         for o in objs {
@@ -165,10 +165,15 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         all.skip(sc, &["sceneID"]);
         if let Some(o) = sc.find("objects") {
             all.take(o);
-            // first responders and exits: nothing to archive outside a view nib
+            // first responders and exits: nothing to archive outside a view nib (an unwind segue's template names no
+            // destination)
             for ph in o.kids.iter().filter(|k| k.tag == "placeholder") {
                 all.take(ph);
                 all.skip(ph, &["placeholderIdentifier", "customClass"]);
+            }
+            for ex in o.kids.iter().filter(|k| k.tag == "exit") {
+                all.take(ex);
+                all.skip(ex, &["id", "userLabel", "sceneMemberID"]);
             }
         }
     }
@@ -719,6 +724,24 @@ fn text_attributes<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
 /// A non-relationship segue's template in its source controller's nib
 fn segue_template<'a>(g: &mut G<'a>, board: &Board<'a>, s: &'a El) -> R<usize> {
     let kind = g.a(s, "kind").unwrap_or("");
+    // an unwind to the scene's exit: the action that finds its destination at run time
+    if kind == "unwind" {
+        let o = g.obj("UIStoryboardUnwindSegueTemplate");
+        g.a(s, "destination");
+        if let Some(i) = g.a(s, "identifier") {
+            g.s(o, "UIIdentifier", i);
+        }
+        if let Some(c) = g.class_of(s, "UIStoryboardSegue") {
+            g.s(o, "UISegueClassName", &c);
+        }
+        g.nil(o, "UIDestinationViewControllerIdentifier");
+        let Some(a) = g.a(s, "unwindAction") else { gen_refuse!("{}: an unwind segue without an unwindAction", g.path) };
+        g.s(o, "UIAction", a);
+        if let Some(id) = s.get("id") {
+            g.ids.insert(id.into(), o);
+        }
+        return Ok(o);
+    }
     let Some(dest) = g.a(s, "destination").and_then(|d| board.vcs.get(d)) else { gen_refuse!("{}: a segue to a missing controller", g.path) };
     let dest_top = board.vcs[board.top(dest.get("id").unwrap_or(""))];
     let dest_ident = board.ident(dest_top);
