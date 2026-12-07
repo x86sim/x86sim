@@ -962,15 +962,25 @@ fn write(p: &Path, data: &[u8]) -> R<()> {
 
 fn compile(o: &Opts) -> R<()> {
     let (name, models, cur) = load_input(&o.input)?;
-    if !Path::new(&o.dest).is_dir() {
+    // a destination named .momd is the bundle itself (CocoaPods' resource script: `momc X.xcdatamodeld
+    // App.app/X.momd`), in a folder that must exist; any other is the folder the bundle goes in (Xcode 27.2's momc)
+    let bundle = o.dest.ends_with(".momd");
+    let (folder, file) = if bundle {
+        let p = Path::new(&o.dest);
+        let parent = p.parent().filter(|x| !x.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        (parent.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    } else {
+        (Path::new(&o.dest).to_path_buf(), format!("{name}.momd"))
+    };
+    if !folder.is_dir() {
         eprintln!(
-            "{}: error: Could not create bundle folder at '{}' (Error Domain=NSCocoaErrorDomain Code=4 The file \u{201c}{name}.momd\u{201d} doesn\u{2019}t exist.) [0]",
+            "{}: error: Could not create bundle folder at '{}' (Error Domain=NSCocoaErrorDomain Code=4 The file \u{201c}{file}\u{201d} doesn\u{2019}t exist.) [0]",
             o.input,
-            abspath(&format!("{}/{name}.momd", o.dest))
+            abspath(&folder.join(&file).to_string_lossy())
         );
         return Err(Stop::Die(String::new()));
     }
-    let outdir = Path::new(&o.dest).join(format!("{name}.momd"));
+    let outdir = folder.join(&file);
     if !outdir.is_dir() {
         std::fs::create_dir(&outdir).map_err(|e| Stop::Crash(format!("{}: {e}", outdir.display())))?;
     }
@@ -1363,6 +1373,24 @@ mod tests {
 
     /// The Python original's .momd (generated classes: Xcode 27.2's) for a model with every attribute type, defaults (decimal, date, boxed numbers and
     /// strings), relationships, indexes, uniqueness constraints, configurations, fetch requests and two versions
+    #[test]
+    /// A destination named .momd is the bundle (CocoaPods' `momc X.xcdatamodeld App.app/X.momd`), its folder must
+    /// exist; another destination is a folder that must exist (Xcode 27.2's momc, checked on the Mac)
+    fn bundle_destination() {
+        let (src, golden) = (fixtures().join("Model.xcdatamodeld"), fixtures().join("golden"));
+        let out = std::env::temp_dir().join(format!("x86sim-momc-dest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join("App.app")).unwrap();
+        let run = |d: &Path| main(&argv(&["--module", "Mod", src.to_str().unwrap(), d.to_str().unwrap()]));
+        assert_eq!(run(&out.join("App.app/Other.momd")), 0);
+        for f in ["Model 2.mom", "Model.mom", "VersionInfo.plist"] {
+            assert_eq!(std::fs::read(out.join("App.app/Other.momd").join(f)).unwrap(), std::fs::read(golden.join("Model.momd").join(f)).unwrap(), "{f}");
+        }
+        assert_ne!(run(&out.join("new/X.momd")), 0);
+        assert_ne!(run(&out.join("plain")), 0);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn golden_model() {
         let (src, golden) = (fixtures().join("Model.xcdatamodeld"), fixtures().join("golden"));
