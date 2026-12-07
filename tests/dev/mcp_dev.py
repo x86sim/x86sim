@@ -37,10 +37,23 @@ class Mcp:
             args.setdefault("phone", self.phone)
         t0 = time.monotonic()
         r = self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
+        self.last = r
         text = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         self.log.write("### %s %s (%.1f s)\n%s\n\n" % (tool, json.dumps(args), time.monotonic() - t0, text))
         self.log.flush()
         return text, bool(r.get("isError"))
+
+    def data(self):
+        """The last call's JSON answer: its structuredContent (a JSON tool's text may be followed by another text part, a
+        note such as "x86sim: 1 waiting for a device, and this session holds ...": the joined text is not JSON)"""
+        r = self.last
+        if "structuredContent" in r:
+            return r["structuredContent"]
+        return json.loads(next(c["text"] for c in r.get("content", []) if c.get("type") == "text"))
+
+    def must_json(self, tool, **args):
+        self.must(tool, **args)
+        return self.data()
 
     def must(self, tool, **args):
         text, err = self.call(tool, **args)
@@ -95,7 +108,7 @@ def phone_slot():
 
 def phone(m, name):
     """The phones_list entry of NAME, or None"""
-    return next((p for p in json.loads(m.must("phones_list"))["phones"] if p["name"] == name), None)
+    return next((p for p in m.must_json("phones_list")["phones"] if p["name"] == name), None)
 
 
 def ensure_phone(m, name, model):

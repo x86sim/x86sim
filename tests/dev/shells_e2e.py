@@ -31,7 +31,6 @@ Usage: tests/dev/shells_e2e.py --phone NAME [--start] [--mcp PATH] [--only capac
 Exit status: failed checks.
 """
 import argparse
-import json
 import os
 import shutil
 import sys
@@ -67,7 +66,7 @@ class Run:
         return ok
 
     def phone_state(self):
-        for p in json.loads(self.m.call("phones_list")[0])["phones"]:
+        for p in self.m.call("phones_list")[1]["phones"]:
             if p.get("name") == self.m.phone:
                 return p
         return None

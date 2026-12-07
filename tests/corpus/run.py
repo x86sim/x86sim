@@ -181,9 +181,14 @@ def run_app(app, a, work, phone, log):
             return dict(res, status="timeout", detail=str(e))
         res["run_s"] = round(time.monotonic() - t0)
         if err:
+            # the device went away under the app (the host's OOM killer takes a device first): not the app's failure,
+            # and the cause is the answer's first line, ahead of the build log
+            st = (mcp_dev.phone(m, phone) or {}).get("state")
+            if st != "running":
+                return dict(res, status="device-lost", detail="%s was %s after the run: %s" % (phone, st, text.strip().splitlines()[0][:300]))
             stage = "run-failed" if "BUILD SUCCEEDED" in text or "== install" in text else "build-failed"
             return dict(res, status=stage, detail=text.strip()[-2500:])
-        r = json.loads(text)
+        r = m.data()
         t = r.get("result", {})
         run = t.get("run", {})
         res.update(bundle_id=run.get("bundle_id"), app=run.get("app"), build_run_s=run.get("secs"), pid=t.get("pid"),
@@ -282,10 +287,17 @@ def main():
                 print("home screen after %.0f s" % mcp_dev.wait_home(m), flush=True)
                 for app in todo:
                     alog = open(os.path.join(work, "results", app["id"] + ".log"), "w")
-                    try:
-                        r = run_app(app, a, work, phone, alog)
-                    except Exception as e:  # noqa: BLE001
-                        r = {"id": app["id"], "device": kind, "status": "error", "detail": "%s: %s" % (type(e).__name__, e)}
+                    for attempt in (1, 2):
+                        try:
+                            r = run_app(app, a, work, phone, alog)
+                        except Exception as e:  # noqa: BLE001
+                            r = {"id": app["id"], "device": kind, "status": "error", "detail": "%s: %s" % (type(e).__name__, e)}
+                        if r["status"] != "device-lost" or attempt == 2:
+                            break
+                        # once more on a fresh boot of the device
+                        print("restarting %s (%s)" % (phone, r["detail"][:160]), flush=True)
+                        m.must("sim_start")
+                        print("home screen after %.0f s" % mcp_dev.wait_home(m), flush=True)
                     json.dump(r, open(os.path.join(work, "results", app["id"] + ".json"), "w"), indent=1)
                     failed += r["status"] != "ok"
                     print("%-6s %-22s %s %s" % ("ok" if r["status"] == "ok" else "FAIL", app["id"], r["status"],

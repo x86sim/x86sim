@@ -19,7 +19,6 @@ Usage: tests/ax/devices_e2e.py --phone NAME [--mcp PATH] [--only delete,...] [--
 Exit status: failed checks.
 """
 import argparse
-import json
 import os
 import re
 import sys
@@ -55,7 +54,7 @@ class Run:
             self.fails.append(name)
 
     def phone_state(self, name):
-        for p in json.loads(self.m.call("phones_list")[0])["phones"]:
+        for p in self.m.call("phones_list")[1]["phones"]:
             if p.get("name") == name:
                 return p
         return None

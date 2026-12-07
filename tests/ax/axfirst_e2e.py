@@ -52,7 +52,7 @@ def main():
     m = Mcp(a.mcp, a.phone, open(os.path.join(a.out, "mcp-%s.log" % a.phone), "w"))
     try:
         def dev():
-            return [p for p in json.loads(m.call("phones_list")[0])["phones"] if p.get("name") == a.phone]
+            return [p for p in m.call("phones_list")[1]["phones"] if p.get("name") == a.phone]
 
         d = dev()
         if not d or d[0].get("state") != "off":
