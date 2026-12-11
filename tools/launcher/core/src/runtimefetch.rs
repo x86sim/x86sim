@@ -282,6 +282,7 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     if link.symlink_metadata().is_err() {
         std::os::unix::fs::symlink(&rr, &link)?;
     }
+    crate::cachefw::ensure_or_warn(&link, &crate::aot::scratch());
     Ok(dst)
 }
 

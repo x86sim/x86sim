@@ -369,7 +369,7 @@ impl Boot {
             }
         }
         crate::log::to_file("prefetch", &st.join("prefetch.log"), false);
-        let mtlvk_bin = self.gpu_helper(&st, &prefix, &scratch);
+        let mtlvk_bin = self.gpu_helper(&st, &prefix);
         if self.platform == "xros" && !self.metal() {
             return Err(fail(1, "x86sim boot: visionOS needs Metal (X86SIM_METAL=all and a working mtlvk); not booting without it"));
         }
@@ -467,7 +467,7 @@ impl Boot {
     }
 
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
-    fn gpu_helper(&mut self, st: &Path, prefix: &Path, scratch: &Path) -> Option<PathBuf> {
+    fn gpu_helper(&mut self, st: &Path, prefix: &Path) -> Option<PathBuf> {
         let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
         let m = st.join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
@@ -493,10 +493,6 @@ impl Boot {
                 Some(_) => self.cfg.set("A64_MTLVK_SOCKET", sock(&w).to_string_lossy()),
                 None => info!("no mtlvk at {} after 30 s: starting this boot's own", w.display()),
             }
-        }
-        // On-disk Metal binary so xpc_bundle can find MTLCompilerService.xpc
-        if let Err(e) = prep::metal_framework(&self.runtime, scratch) {
-            warn!("Metal.framework: {e:#}; pipelines will not compile");
         }
         let bin = PathBuf::from(self.cfg.or("MTLVK", &self.cfg.var("X86SIM_MTLVK")));
         let shared = self.cfg.var("A64_MTLVK_SOCKET");
