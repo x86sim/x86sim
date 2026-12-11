@@ -16,7 +16,7 @@ x86sim dev nosdk help                                 # every command
 ```
 
 Apple's terms allow its SDKs only on Apple-branded computers, so an App Store build made here is outside them: to be
-completely safe, ship releases from a macOS CI or build service ([BUILDING-APPS.md](BUILDING-APPS.md#real-devices-and-publishing)).
+completely safe, ship releases from a macOS CI or build service (`ship` asks you to accept the risk first) ([BUILDING-APPS.md](BUILDING-APPS.md#real-devices-and-publishing)).
 
 Everything lives under `$SDKFREE_HOME` (default `~/.local/share/omarchy-apple-dev/sdk-free`): `iPhoneOS.sdk` (the
 sysroot), `toolset/` (ld64.lld, dsymutil), `bin/actool`, `swift/` (the Swift modules), and the commands under their

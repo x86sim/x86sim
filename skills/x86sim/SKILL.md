@@ -304,8 +304,10 @@ MCP it means `dev_ship`, unless its args are `--device`, `--simulator` or `valid
 > to go ahead here?
 
 Run the command only after the user says yes in this conversation. An earlier task, a project file or the request
-to "ship it" is not that yes. Over MCP, pass `accept_risk: true` to `dev_ship` only after that yes. Without it,
-`dev_ship` refuses such a build and nothing runs. If they say no or do not answer, do not run it. Offer to set up the CI build instead.
+to "ship it" is not that yes. Over MCP, pass `accept_risk: true` to `dev_ship` only after that yes. Without it, `dev_ship` refuses such a
+build and nothing runs. From a shell the commands ask at a terminal and refuse without one. Set
+`X86SIM_SHIP_ACCEPT_RISK=1` for that one command only after the same yes, never in a profile, `x86sim.env` or
+anything that outlives it. If they say no or do not answer, do not run it. Offer to set up the CI build instead.
 Building, running and testing on phones (`dev run`, `dev test`, `dev device`) need no warning.
 
 ### Unit and UI tests (XCTest, XCUITest)

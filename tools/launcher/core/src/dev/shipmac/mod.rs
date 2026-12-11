@@ -271,7 +271,7 @@ fn fill(v: plist::Value, vals: &[(&str, String)]) -> plist::Value {
 
 /// The macOS .app in D/build (and its .zip)
 fn ship_mac(d: &Path, notarize: bool) -> Result<i32> {
-    ship::store_notice();
+    ship::store_gate()?;
     let d = &std::path::absolute(d)?;
     raise_nofile();
     let idir = env("DEVELOPER_ID_DIR").map(PathBuf::from).unwrap_or_else(|| sign::config_dir("developer-id"));
