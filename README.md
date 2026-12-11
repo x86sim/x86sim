@@ -244,8 +244,9 @@ checked.
 ```sh
 git lfs install                                  # Darling's ICU keeps its data in Git LFS
 git config --global url.https://github.com/.insteadOf git@github.com:   # only without an SSH key on GitHub
-git clone --recursive https://github.com/x86sim/x86sim.git
+git clone https://github.com/x86sim/x86sim.git
 cd x86sim
+make submodules                                  # the submodules the build uses (build/submodules.sh)
 cp x86sim.env.example x86sim.env
 
 make darling-install                             # the system layer; asks for sudo

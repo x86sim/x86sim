@@ -61,7 +61,8 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    ```sh
    git config --global url."https://github.com/".insteadOf "git@github.com:"   # only without an SSH key
    git lfs install
-   git clone --recursive https://github.com/x86sim/x86sim.git && cd x86sim
+   git clone https://github.com/x86sim/x86sim.git && cd x86sim
+   make submodules                       # what the build uses; `clone --recursive` also fetches ~270 MB it never reads
    cp x86sim.env.example x86sim.env      # then edit if needed: paths, GPU settings
    ```
 2. **Build the command-line tools and the hub** (`cli/x86sim` links to the `x86sim` binary built here):

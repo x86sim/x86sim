@@ -26,8 +26,7 @@ help:
 submodules:
 	git submodule sync --recursive
 	git submodule update --init external/metal2vulkan
-	git submodule update --init --recursive external/dynarmic
-	git submodule update --init --recursive external/darling
+	build/submodules.sh external/dynarmic external/darling   # without the nested ones nothing builds
 
 mtlvk:
 	cd linux/mtlvk && cargo build --release
@@ -38,12 +37,11 @@ lavapipe:
 darling-configure:
 	@test -f "$(DBUILD)/build.ninja" || cmake -S external/darling -B "$(DBUILD)" -G Ninja \
 		-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-		-DCMAKE_INSTALL_PREFIX="$(PREFIX)" -DTARGET_i386=OFF -DCOMPONENTS=stock -DENABLE_METAL=OFF \
+		-DCMAKE_INSTALL_PREFIX="$(PREFIX)" -DTARGET_i386=OFF -DENABLE_METAL=OFF \
 		-DCMAKE_C_FLAGS=-fno-objc-constant-literals -DCMAKE_CXX_FLAGS=-fno-objc-constant-literals \
-		-DDARLING_ASSETKIT=OFF
-	@# darling-swift's AssetKit library: nothing in x86Sim uses it (x86sim dev's actool builds its own); a build dir
-	@# configured before the option existed is switched off too
-	@grep -q '^DARLING_ASSETKIT:BOOL=OFF' "$(DBUILD)/CMakeCache.txt" || cmake -DDARLING_ASSETKIT=OFF "$(DBUILD)" >/dev/null
+		$(shell build/darling-options.sh --args | sed "s/.*/'&'/" | tr '\n' ' ')
+	@# Darling as x86Sim uses it (build/darling-options.sh): a build dir configured before is switched over too
+	@build/darling-options.sh "$(DBUILD)"
 
 darling: darling-configure
 	ninja -C "$(DBUILD)"

@@ -15,6 +15,8 @@ DARLING_NONROOT=1 ninja install > $X86SIM_SCRATCH/dinst.log 2>&1 || echo "instal
 # Helpers injected into iOS simulator processes must carry the iOS-simulator platform
 # macOS has /private/var/tmp; launchd_sim keeps its state there
 mkdir -p $X86SIM_PREFIX/libexec/darling/private/var/tmp && chmod 1777 $X86SIM_PREFIX/libexec/darling/private/var/tmp
+# /private/var/log (syslogd, aslmanager): only cups installed it, and x86Sim does not build cups
+mkdir -p $X86SIM_PREFIX/libexec/darling/private/var/log
 python3 -I $X/tools/debug/set_macho_platform.py $X86SIM_PREFIX/libexec/darling/usr/lib/darling/libkqueue_sim.dylib >/dev/null
 s chown root:root $D; s chmod u+s $D
 # The first command after a container (re)start can hang; start it now
