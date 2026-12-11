@@ -192,9 +192,10 @@ static thread_local int tl_open_fd = -1;
 // Perf 1: the sim cache records no inode/mtime for its images (all 0) and expects them on disk, so dyld_sim takes any
 // file at a cached image's path for a root: it loads that copy instead of the cache's and counts an overridden cached
 // dylib, which turns off libswiftCore's use of the cache's precomputed conformance tables in every process (see
-// dyldsim.cpp patch_overridden). The boot (core boot/prep.rs metal_framework) puts such a copy at Metal.framework/Metal (CFBundle and the
-// MTLCompilerService XPC lookup need the file; dyld must not use it). dyld_sim's stat and open answer ENOENT for every
-// path under the runtime root that names an image of the cache, so dyld takes the cache's copy (one copy of Metal's
+// dyldsim.cpp patch_overridden). Device setup (core cachefw.rs) puts such a copy in every framework with XPC services
+// (Metal.framework/Metal, MobileInstallation.framework/MobileInstallation, ...: CFBundle and the XPC lookups of their
+// services need the file; dyld must not use it). dyld_sim's stat and open answer ENOENT for every path under the
+// runtime root that names an image of the cache, so dyld takes the cache's copy (one copy of Metal's
 // ObjC classes, already translated in the image); everything else in the process (CFBundle, xpc) uses the native calls
 // and still finds the file. The libsystem stub dylibs are answered before this (stub_fd_for_path).
 // X86SIM_A64_DYLD_HIDE_CACHED=0 shows those files to dyld_sim again.

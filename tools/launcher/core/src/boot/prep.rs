@@ -390,30 +390,6 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
     }
 }
 
-/// iOS 27 ships Metal.framework's executable only in the dyld shared cache; its on-disk tree has the Info.plist,
-/// metallibs and XPCServices/MTLCompilerService.xpc. Without the on-disk executable CFBundle / xpc_bundle cannot
-/// resolve the framework for the embedded XPC service, so MTLCompilerService lookups fail ("No such process"; a
-/// LaunchDaemon for the label breaks multi-instance create-copy). So Metal is extracted from the cache into the
-/// framework (libarm64jit hides it from dyld_sim, which keeps the cache's copy: linux/arm64jit/host.cpp). runtimes/ is
-/// never committed.
-pub fn metal_framework(runtime: &Path, scratch: &Path) -> Result<()> {
-    let out = runtime.join("System/Library/Frameworks/Metal.framework/Metal");
-    if std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
-        return Ok(());
-    }
-    let cache = runtime.join("System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64");
-    anyhow::ensure!(cache.is_file(), "missing cache {}", cache.display());
-    let tmp = scratch.join("metal-framework-extract");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
-    info!("extracting Metal from the dyld cache...");
-    let ok = std::process::Command::new("ipsw").args(["dyld", "extract"]).arg(&cache).args(["Metal", "-o"]).arg(&tmp).status().map_err(|e| anyhow::anyhow!("need ipsw (dyld extract): {e}"))?;
-    anyhow::ensure!(ok.success() && tmp.join("Metal").is_file(), "ipsw dyld extract gave no Metal binary");
-    std::fs::copy(tmp.join("Metal"), &out)?;
-    std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

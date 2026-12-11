@@ -679,6 +679,8 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let dev = realpath(dev);
     let (runtime, state) = env.config()?;
     runtime_root_shape(&runtime);
+    // once per runtime (a boot reads the marker): executables for the frameworks whose XPC services must resolve (#279)
+    crate::cachefw::ensure_or_warn(&runtime, &crate::aot::scratch());
     let platform = Platform::of_runtime(&runtime);
     let udid = udid(&dev);
     let data = dev.join("data");

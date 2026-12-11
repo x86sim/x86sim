@@ -107,7 +107,7 @@ x86sim dev run HelloApp               # build it, install it on a device and lau
   existing Xcode projects.
 - **Install what you already have.** Drop a simulator build, an `.ipa` or an `.xcarchive` on a device.
 - **Go to a real iPhone and the App Store.** Pair an iPhone, install and debug on it, then sign and upload to
-  TestFlight and App Store Connect, all from Linux.
+  TestFlight and App Store Connect, all from Linux (for releases, see [Apple's software and terms](#apples-software-and-terms)).
 
 See [Building and shipping apps](docs/BUILDING-APPS.md).
 
@@ -263,7 +263,9 @@ x86Sim contains no Apple software, and Apple's simulator runtimes, SDKs and Xcod
 runtimes download on your own machine from Apple's public catalogue, and SDK pieces come from your own copy of Xcode.
 Apple's Xcode and Apple SDKs Agreement allows its SDKs and simulators only on Apple-branded computers, so running them
 on any other PC is outside Apple's terms. If you publish to the App Store or run a commercial service with x86Sim,
-read the Apple Developer Program License Agreement too.
+read the Apple Developer Program License Agreement too. To be completely safe, build and ship your releases on Apple
+hardware, from a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise, ...), and
+use x86Sim to develop and test; `x86sim dev ship` and the other publishing commands print this as a notice.
 
 *This is not legal advice.*
 

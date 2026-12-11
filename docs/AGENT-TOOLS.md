@@ -269,6 +269,11 @@ their recent calls.
 | Web content | `web_targets`, `web_eval`, `web_console`, `web_dom`, `web_network` (Safari's pages and inspectable WKWebViews, see [Web Inspector](DEBUGGING.md#web-inspector)) |
 | Develop | `dev_status`, `dev_setup`, `dev_setup_cancel`, `dev_new`, `dev_projects`, `dev_build`, `dev_run`, `dev_test`, `dev_reload`, `dev_device`, `dev_ship`, `dev_convert` |
 
+`dev_ship` makes App Store, TestFlight and notarized builds. It refuses one (store build, `upload`, `publish`, any
+`ship_mac`; not `--device`, `--simulator` or `validate`) unless the call has `accept_risk: true`. Its description,
+the server's instructions and the skill file tell agents to stop, warn the user about Apple's SDK terms and pass it
+only if the user accepts the risk ([BUILDING-APPS.md](BUILDING-APPS.md#real-devices-and-publishing)).
+
 Over 120 tools in all (over HTTP also `file_upload_url`). `tools/list` gives the exact list; to count them:
 `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | x86sim mcp | jq '.result.tools | length'`.
 

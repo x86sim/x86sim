@@ -204,6 +204,15 @@ Notes per toolchain:
 
 ## Real devices and publishing
 
+> **Apple's terms.** Apple's Xcode and Apple SDKs Agreement allows its SDKs only on Apple-branded computers. An app
+> signed, uploaded or notarized from a Linux PC (`x86sim dev ship`, `ship-mac`, `flutter ship`, `nosdk ship`) is built
+> outside those terms, which could put your Apple Developer Program membership at risk. To be completely safe, build
+> and ship releases on Apple hardware: a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners,
+> Codemagic, Bitrise, ...) does it without a Mac of your own, and x86Sim stays for developing and testing. Every
+> store or notarized build prints this notice. The MCP `dev_ship` tool refuses one unless the call has
+> `accept_risk: true`, which agents pass only after the user accepts the risk, and returns the notice as `notice`. *This is not
+> legal advice.*
+
 - **Run on a device**: `x86sim dev device` (core `dev/device/`) builds, signs, installs and launches the app on an
   iPhone over USB or the tailnet, attaches LLDB, streams its console and symbolicates crash reports. It drives
   pymobiledevice3 (its venv), xtool, ipsw and lldb, which `x86sim dev setup` installs. Sign in once with `x86sim dev auth`.
