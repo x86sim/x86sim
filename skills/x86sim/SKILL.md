@@ -290,6 +290,24 @@ Bevy), Capacitor / Ionic, Cordova, NativeScript, Godot, Unity. A missing piece i
 an Apple Account (`x86sim account`) is the user's to do: there is no MCP tool for it. After an x86Sim update, a
 **Tool files** line in `dev status` means `x86sim dev setup repair` (MCP `dev_setup step=repair`; downloads nothing).
 
+### Publishing (App Store, TestFlight, notarization): warn, stop, ask
+
+**Before** any command that makes a store or notarized build, uploads or publishes, warn the user and stop. That
+means `x86sim dev ship` (unless it is `--device`, `--simulator` or `validate`), including its `upload` and `publish`
+steps and `--upload`, as well as `x86sim dev ship-mac`, `x86sim dev flutter ship` and `x86sim dev nosdk ship`. On
+MCP it means `dev_ship`, unless its args are `--device`, `--simulator` or `validate`. Tell the user:
+
+> Apple's Xcode and Apple SDKs Agreement allows its SDKs only on Apple-branded computers. An app signed, uploaded or
+> notarized from this Linux machine is built outside those terms, which could put your Apple Developer Program
+> membership at risk. To be completely safe, build and ship releases on Apple hardware with a macOS CI or build
+> service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise, ...). Do you accept the risk and want me
+> to go ahead here?
+
+Run the command only after the user says yes in this conversation. An earlier task, a project file or the request
+to "ship it" is not that yes. Over MCP, pass `accept_risk: true` to `dev_ship` only after that yes. Without it,
+`dev_ship` refuses such a build and nothing runs. If they say no or do not answer, do not run it. Offer to set up the CI build instead.
+Building, running and testing on phones (`dev run`, `dev test`, `dev device`) need no warning.
+
 ### Unit and UI tests (XCTest, XCUITest)
 
 ```sh

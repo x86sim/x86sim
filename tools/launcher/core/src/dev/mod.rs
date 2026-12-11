@@ -626,8 +626,8 @@ pub fn mcp_tools() -> Vec<serde_json::Value> {
                "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "start": {"type": "boolean"}, "secs": {"type": "integer"}, "screenshot": {"type": "string"}}, "required": ["project"]}}),
         json!({"name": "dev_device", "description": "x86sim dev device in the project: build, sign, install and launch on a real iPhone over USB or the tailnet (needs a paired iPhone and xtool auth). args are x86sim dev device's (e.g. [\"--rsd\", HOST, PORT, \"App.ipa\", \"--console\", \"20\", \"--symbolicate\"], [\"--over-tailnet\", \"100.x.y.z\", \"App.ipa\"], [\"symbolicate\", \"crash.ips\", \"--binary\", \"App\"]); interactive LLDB is not available here (LLDB_CMDS scripts it). A Flutter app: its release device build (build/ios-linux/Runner.ipa) installed with xtool; args are KEY=VALUE dart defines. Runs up to 30 minutes; returns the output's tail.",
                "inputSchema": {"type": "object", "properties": {"project": project, "args": args}, "required": ["project"]}}),
-        json!({"name": "dev_ship", "description": "x86sim dev ship in the project (a Flutter app: its device build from dev_device or x86sim dev flutter build): an App Store .ipa, signed (the local TEST identity unless ASC_KEY_ID is set) and validated offline; args [\"--upload\"] uploads to TestFlight (needs ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH in the environment), [\"--device\", TEAMID] a device build, [\"--simulator\"], [\"--xcarchive\"] an .xcarchive too; or a step on its own: [\"validate\", IPA], [\"upload\", IPA], [\"publish\", IPA, NOTES_JSON], [\"xcarchive\", APP], [\"provision-dev\", \"--bundle-id\", ID], [\"sign-dev\", APP, OUT_IPA], [\"fill-team-prefix\", \"--team\", TEAMID, APP] (x86sim dev ship --help lists them). ship_mac=true builds the package's macOS .app instead (x86sim dev ship-mac: signed with the Developer ID identity in DEVELOPER_ID_DIR, else ad hoc, zipped; args [\"--notarize\"] notarizes and staples it (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH); [\"provision\"] makes its Developer ID profiles). Returns the output's tail.",
-               "inputSchema": {"type": "object", "properties": {"project": project, "args": args, "ship_mac": {"type": "boolean"}}, "required": ["project"]}}),
+        json!({"name": "dev_ship", "description": "x86sim dev ship in the project (a Flutter app: its device build from dev_device or x86sim dev flutter build): an App Store .ipa, signed (the local TEST identity unless ASC_KEY_ID is set) and validated offline; args [\"--upload\"] uploads to TestFlight (needs ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH in the environment), [\"--device\", TEAMID] a device build, [\"--simulator\"], [\"--xcarchive\"] an .xcarchive too; or a step on its own: [\"validate\", IPA], [\"upload\", IPA], [\"publish\", IPA, NOTES_JSON], [\"xcarchive\", APP], [\"provision-dev\", \"--bundle-id\", ID], [\"sign-dev\", APP, OUT_IPA], [\"fill-team-prefix\", \"--team\", TEAMID, APP] (x86sim dev ship --help lists them). ship_mac=true builds the package's macOS .app instead (x86sim dev ship-mac: signed with the Developer ID identity in DEVELOPER_ID_DIR, else ad hoc, zipped; args [\"--notarize\"] notarizes and staples it (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH); [\"provision\"] makes its Developer ID profiles). Returns the output's tail (and the notice below as `notice`). BEFORE calling this for a store or notarized build (any args but --device, --simulator or validate; ship_mac=true; upload; publish), stop and warn the user: Apple's Xcode and Apple SDKs Agreement allows its SDKs only on Apple-branded computers, so a build signed, uploaded or notarized from this Linux machine is outside those terms and could put their Apple Developer Program membership at risk; a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise) is the completely safe way. Call it only after the user accepts that risk in this conversation, then with accept_risk=true: without it such a call is refused and nothing runs.",
+               "inputSchema": {"type": "object", "properties": {"project": project, "args": args, "ship_mac": {"type": "boolean"}, "accept_risk": {"type": "boolean", "description": "true only after the user, asked in this conversation, accepted the Apple SDK terms risk of a store, upload, publish or notarized build from this machine; without it such a call is refused"}}, "required": ["project"]}}),
         json!({"name": "dev_reload", "description": "Reload the JavaScript of the React Native / Expo apps connected to Metro (what pressing r in Metro does; edits already arrive by Fast Refresh). dev_run starts Metro for a Debug build.",
                "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "dev_convert", "description": "Convert an Xcode project to an xtool package (Package.swift, xtool.yml, Info.plist, Sources/ links) in <project dir>/omarchy-xtool. args: x86sim dev convert's options (--out DIR, --target NAME, --configuration NAME, --bundle-id ID).",
@@ -743,8 +743,21 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
             } else {
                 "ship"
             };
-            let (rc, out) = captured(passthrough(verb, Path::new(&s("project")), &strs("args"))?, 1800)?;
-            json!({"exit": rc, "ok": rc == 0, "output_tail": last_lines(&out, 60)})
+            let args = strs("args");
+            let dir = PathBuf::from(s("project"));
+            if !a["accept_risk"].as_bool().unwrap_or(false) && ship::needs_acceptance(verb, &dir, &args) {
+                bail!(
+                    "refused: a store, upload, publish or notarized build needs accept_risk=true. Nothing ran. Show the user this and ask whether they accept the risk; call again with accept_risk=true only if they say yes in this conversation.\n\n{}",
+                    ship::STORE_NOTICE.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+                );
+            }
+            let (rc, out) = captured(passthrough(verb, Path::new(&s("project")), &args)?, 1800)?;
+            let mut r = json!({"exit": rc, "ok": rc == 0, "output_tail": last_lines(&out, 60)});
+            // the store / notarized builds' notice, which the output's tail may have scrolled past
+            if out.iter().any(|l| l == ship::STORE_NOTICE.lines().next().unwrap_or_default()) {
+                r["notice"] = json!(ship::STORE_NOTICE.lines().map(str::trim).collect::<Vec<_>>().join(" "));
+            }
+            r
         }
         "dev_reload" => {
             build::pods::reload()?;

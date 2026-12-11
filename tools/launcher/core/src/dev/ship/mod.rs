@@ -251,6 +251,39 @@ fn make_dsyms(d: &Path, app: &Path, out: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Apple's terms for a build made here for the App Store, TestFlight or notarization (README "Apple's software and
+/// terms", docs/BUILDING-APPS.md "Real devices and publishing")
+pub const STORE_NOTICE: &str = "notice: Apple's Xcode and Apple SDKs Agreement allows its SDKs only on Apple-branded computers. If this
+  machine is not one, an app signed, uploaded or notarized from it is built outside those terms, which could put
+  your Apple Developer Program membership at risk. To be completely safe, build and ship releases on Apple hardware:
+  a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise, ...) does it without a
+  Mac of your own. This is not legal advice.";
+
+/// Whether `x86sim dev VERB [DIR] ARGS` (an MCP dev_ship call, run in DIR) makes a store or notarized build, uploads
+/// or publishes: what MCP refuses without accept_risk. Every ship-mac; every ship but --device, --simulator and the
+/// validate step. A call it cannot place counts as one.
+pub fn needs_acceptance(verb: &str, dir: &Path, args: &[String]) -> bool {
+    if verb != "ship" {
+        return verb == "ship-mac";
+    }
+    if args.iter().any(|a| a == "--device" || a.starts_with("--device=") || a == "--simulator") {
+        return false;
+    }
+    // the first positional is the step, after a directory the CLI takes first (take_dir)
+    let mut pos = args.iter().filter(|a| !a.starts_with('-'));
+    let first = pos.next();
+    let step = match first {
+        Some(f) if args.first() == Some(f) && dir.join(f).is_dir() => pos.next(),
+        f => f,
+    };
+    step.is_none_or(|s| s != "validate")
+}
+
+/// STORE_NOTICE on stderr, as a store or notarized build starts
+pub fn store_notice() {
+    eprintln!("{STORE_NOTICE}\n");
+}
+
 /// The default CFBundleVersion: UTC yyyymmddHHMM, always increasing
 pub(crate) fn utc_stamp() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -259,6 +292,9 @@ pub(crate) fn utc_stamp() -> String {
 
 fn ship(d: &Path, a: &Args) -> Result<i32> {
     let env = env_file(d);
+    if a.device.is_none() && !a.simulator {
+        store_notice();
+    }
     if a.upload {
         for k in ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_PATH"] {
             ensure!(std::env::var_os(k).is_some_and(|v| !v.is_empty()), "--upload needs {k}{}", if k == "ASC_KEY_PATH" { " (the .p8 file)" } else { "" });
@@ -372,8 +408,14 @@ pub fn main(dir: &Path, args: &[String]) -> Result<i32> {
         Cmd::GivenIdentity { app, out } => sign::given(&app, &out)?,
         Cmd::TestIdentity { app, out } => sign::test(&app, &out)?,
         Cmd::Validate { ipa } => return validate::validate(&ipa),
-        Cmd::Upload { ipa } => asc::upload(&ipa)?,
-        Cmd::Publish { target, notes } => asc::publish(&target, &notes)?,
+        Cmd::Upload { ipa } => {
+            store_notice();
+            asc::upload(&ipa)?
+        }
+        Cmd::Publish { target, notes } => {
+            store_notice();
+            asc::publish(&target, &notes)?
+        }
         Cmd::Xcarchive(o) => out(archive::write(&o))?,
         Cmd::Appintents(o) => appintents::run(&o)?.iter().for_each(|l| println!("{l}")),
         Cmd::FillTeamPrefix { source, bundles } => sign::fill_team_prefix(&bundles, &source.team()?)?,
@@ -410,5 +452,30 @@ mod tests {
         assert_eq!(module_name("My-App 2"), "My_App_2");
         assert_eq!(module_name("2fa"), "_2fa");
         assert_eq!(utc_stamp().len(), 12);
+    }
+
+    #[test]
+    fn acceptance() {
+        let n = |verb: &str, args: &[&str]| needs_acceptance(verb, Path::new("/nonexistent"), &args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(n("ship", &[]));
+        assert!(n("ship", &["--upload"]));
+        assert!(n("ship", &["--xcarchive"]));
+        assert!(n("ship", &["upload", "A.ipa"]));
+        assert!(n("ship", &["publish", "A.ipa", "notes.json"]));
+        assert!(n("ship-mac", &[]));
+        assert!(n("ship-mac", &["--notarize"]));
+        assert!(!n("ship", &["--device", "ABCDE12345"]));
+        assert!(!n("ship", &["--device=ABCDE12345"]));
+        assert!(!n("ship", &["--simulator"]));
+        assert!(!n("ship", &["validate", "A.ipa"]));
+        assert!(!n("device", &[]));
+        // a directory first, as the CLI takes it
+        let d = std::env::temp_dir();
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        let parent = d.parent().unwrap();
+        let v = |args: &[&str]| needs_acceptance("ship", parent, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(!v(&[&name, "validate", "A.ipa"]));
+        assert!(v(&[&name, "upload", "A.ipa"]));
+        assert!(v(&[&name]));
     }
 }
