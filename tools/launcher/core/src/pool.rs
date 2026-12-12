@@ -1415,11 +1415,64 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
     r
 }
 
-/// What a lease may leave on a phone besides its apps: its orientation (portrait again; #293: a run ended in landscape
-/// and every launch of the next lease was sideways) and its appearance (the template's, light unless it was made
-/// dark). An iPhone or iPad only (the others have neither). The appearance is set on one that is off too (at its next
-/// boot).
+/// #317: sweep uncleaned XCTest attachments (`com.apple.testmanagerd/tmp/Attachments/*`) and stale install staging
+/// (`data/tmp/x86sim-install/*`, `data/tmp/NSIRD_installd_*`) left behind by a completed lease.
+fn sweep_temp_leaks(dev: &Path, say: &dyn Fn(&str)) -> usize {
+    let data = dev.join("data");
+    let mut removed = 0usize;
+    let rm_entry = |p: &Path| -> bool {
+        if p.is_dir() && !p.is_symlink() {
+            std::fs::remove_dir_all(p).is_ok()
+        } else {
+            std::fs::remove_file(p).is_ok()
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(data.join("Containers/Data/InternalDaemon")) {
+        for ent in rd.flatten() {
+            let dir = ent.path();
+            let meta = dir.join(".com.apple.mobile_container_manager.metadata.plist");
+            let att = dir.join("tmp/Attachments");
+            if !att.is_dir() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&meta) else { continue };
+            if !bytes.windows(b"com.apple.testmanagerd".len()).any(|w| w == b"com.apple.testmanagerd") {
+                continue;
+            }
+            if let Ok(files) = std::fs::read_dir(&att) {
+                for f in files.flatten() {
+                    if rm_entry(&f.path()) {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(data.join("tmp/x86sim-install")) {
+        for ent in rd.flatten() {
+            if rm_entry(&ent.path()) {
+                removed += 1;
+            }
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(data.join("tmp")) {
+        for ent in rd.flatten() {
+            if ent.file_name().to_string_lossy().starts_with("NSIRD_installd_") && rm_entry(&ent.path()) {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        say(&format!("swept {removed} temp leak item(s) (testmanagerd attachments / install staging)"));
+    }
+    removed
+}
+
+/// What a lease may leave on a phone besides its apps: leaked XCTest/install temp files (#317), its orientation
+/// (portrait again; #293: a run ended in landscape and every launch of the next lease was sideways) and its appearance
+/// (the template's, light unless it was made dark). Orientation and appearance are iOS/iPadOS only.
 fn tidy(d: &Instance, tpl: Option<&Instance>, say: &dyn Fn(&str)) {
+    sweep_temp_leaks(&d.dir, say);
     if d.platform != "ios" {
         return;
     }
@@ -2030,5 +2083,35 @@ mod tests {
         assert!(check_name("wt-pool").is_ok());
         assert!(check_name("../x").is_err());
         assert!(check_name("").is_err());
+    }
+
+    /// #317: sweep_temp_leaks removes com.apple.testmanagerd attachments and stale install staging without touching
+    /// other daemon containers or unrelated tmp dirs
+    #[test]
+    fn sweep_temp_leaks_cleans_testmanagerd_and_install_staging() {
+        let t = std::env::temp_dir().join(format!("x86sim-pool-leak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let tm = t.join("data/Containers/Data/InternalDaemon/UUID-TM");
+        let other = t.join("data/Containers/Data/InternalDaemon/UUID-OTHER");
+        std::fs::create_dir_all(tm.join("tmp/Attachments")).unwrap();
+        std::fs::create_dir_all(other.join("tmp/Attachments")).unwrap();
+        std::fs::write(tm.join(".com.apple.mobile_container_manager.metadata.plist"), b"bplist00com.apple.testmanagerd").unwrap();
+        std::fs::write(other.join(".com.apple.mobile_container_manager.metadata.plist"), b"bplist00com.apple.otherd").unwrap();
+        std::fs::write(tm.join("tmp/Attachments/shot-1"), b"png").unwrap();
+        std::fs::write(other.join("tmp/Attachments/keep-1"), b"keep").unwrap();
+        std::fs::create_dir_all(t.join("data/tmp/x86sim-install/Foo.app")).unwrap();
+        std::fs::write(t.join("data/tmp/x86sim-install/Foo.app/bin"), b"app").unwrap();
+        std::fs::create_dir_all(t.join("data/tmp/NSIRD_installd_abc123")).unwrap();
+        std::fs::create_dir_all(t.join("data/tmp/com.apple.backboardd")).unwrap();
+
+        let n = sweep_temp_leaks(&t, &|_| {});
+        assert_eq!(n, 3);
+        assert!(tm.join("tmp/Attachments").is_dir());
+        assert!(!tm.join("tmp/Attachments/shot-1").exists());
+        assert!(other.join("tmp/Attachments/keep-1").exists());
+        assert!(!t.join("data/tmp/x86sim-install/Foo.app").exists());
+        assert!(!t.join("data/tmp/NSIRD_installd_abc123").exists());
+        assert!(t.join("data/tmp/com.apple.backboardd").is_dir());
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

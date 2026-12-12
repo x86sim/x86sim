@@ -136,7 +136,10 @@ fn install_app(dev: &Path, app: &Path) -> Result<String> {
     let _ = std::fs::remove_dir_all(stage.join(&base));
     let st = Command::new("cp").arg("-a").arg(app).arg(&stage).status()?;
     anyhow::ensure!(st.success(), "copying {} into the device failed", app.display());
-    let answer = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120)?;
+    let res = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120);
+    // #317: remove the staged .app copy once installd finishes (or fails) so data/tmp/x86sim-install does not accumulate
+    let _ = std::fs::remove_dir_all(stage.join(&base));
+    let answer = res?;
     let Some((jc, mode)) = app_aot_jc(dev) else { return Ok(answer) };
     // the installed copy: the newest container holding it
     let Some(inst) = std::fs::read_dir(data.join("Containers/Bundle/Application"))?
