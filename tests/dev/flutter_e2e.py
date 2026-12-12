@@ -38,7 +38,7 @@ from devrig import write  # noqa: E402
 
 FX = os.path.join(devrig.FIXTURES, "flutter")
 EXPECT = os.path.join(FX, "expect.json")
-BUNDLE = os.path.join(devrig.REAL["XDG_CONFIG_HOME"], "swiftpm/swift-sdks/darwin.artifactbundle")
+BUNDLE = devrig.SDK_BUNDLE
 SDK = f"{BUNDLE}/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
 SIM_SDK = f"{BUNDLE}/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk"
 PODS = os.path.join(devrig.REAL["XDG_DATA_HOME"], "omarchy-apple-dev/cocoapods")

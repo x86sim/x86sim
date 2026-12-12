@@ -41,7 +41,7 @@ SAMPLES = os.path.join(HERE, "samples/ship")
 FX = os.path.join(devrig.FIXTURES, "ship")
 EXPECT = os.path.join(FX, "expect.json")
 RCODESIGN = os.path.join(REAL_HOME, ".local/bin/rcodesign")
-BUNDLE = os.path.join(devrig.REAL["XDG_CONFIG_HOME"], "swiftpm/swift-sdks/darwin.artifactbundle")
+BUNDLE = devrig.SDK_BUNDLE
 
 
 class Ship:
