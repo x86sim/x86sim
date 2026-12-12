@@ -196,6 +196,11 @@ x86sim pool down --delete
   device limit; the next take that waits boots it again.
 - **Reset on release** (`--reset` at take or release): `apps` (default: uninstall the apps installed during the
   lease, with their data, then Home), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`.
+- **Polling**: `pool status` reads only its own members' processes, and a device process's memory (PSS) read in
+  the last 12 s by any x86sim command is reused, so CI workers polling for a free device cost little; it answers an
+  error after 60 s rather than hang. Installs return once installd has the app; its pre-translation runs in the
+  background, one image per batch of installs ([ARCHITECTURE.md](ARCHITECTURE.md#pre-translation-toolslauncher-x86sim-aot),
+  `X86SIM_APP_AOT`).
 - **Hung devices**: a device whose SpringBoard stops answering (its simax reader, asked on SpringBoard's main
   thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
   `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
