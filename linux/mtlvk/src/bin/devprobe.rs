@@ -1,6 +1,7 @@
 //! x86Sim RAM 2: the idle cost of a metal2vulkan device on this host: PSS by mapping kind and malloc's figures
 //! before and after the runtime's `Device::new`, and after a raw Vulkan instance + device without the runtime.
 //! Usage: devprobe [raw|runtime]
+#[cfg(unix)]
 fn pss() -> String {
     let s = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
     let get = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) >> 10;
@@ -9,6 +10,7 @@ fn pss() -> String {
     format!("pss {} MB (anon {} file {} shmem {}) malloc in use {} MB", get("Pss:"), get("Pss_Anon:"), get("Pss_File:"), get("Pss_Shmem:"), m.uordblks >> 20)
 }
 
+#[cfg(unix)]
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "runtime".into());
     println!("start: {}", pss());
@@ -56,6 +58,7 @@ fn main() {
 }
 
 /// A raw Vulkan device on the first discrete GPU, its first queue and a 1 MB buffer the fills write.
+#[cfg(unix)]
 struct Rig {
     entry: ash::Entry,
     inst: ash::Instance,
@@ -65,6 +68,7 @@ struct Rig {
     mem: ash::vk::DeviceMemory,
 }
 
+#[cfg(unix)]
 unsafe fn rig() -> Rig {
     use ash::vk;
     let entry = ash::Entry::load().unwrap();
@@ -82,6 +86,7 @@ unsafe fn rig() -> Rig {
     Rig { entry, inst, dev, queue, buf, mem }
 }
 
+#[cfg(unix)]
 fn nvctl() -> u64 {
     let s = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     let mut on = false;
@@ -101,6 +106,7 @@ fn nvctl() -> u64 {
 
 /// Command pool memory on this driver: 30 pools, each one primary recording N fills; then reset with
 /// RELEASE_RESOURCES, trim, free the command buffers, destroy.
+#[cfg(unix)]
 fn cbtest() {
     use ash::vk;
     unsafe {
@@ -148,6 +154,7 @@ fn cbtest() {
 
 /// x86Sim RAM 5: the driver's host malloc per command buffer: 10 pools x N primaries (each recorded with a few fills
 /// and submitted), then free / trim / destroy, malloc's in-use and PSS after each.
+#[cfg(unix)]
 fn cbmalloc() {
     use ash::vk;
     unsafe {
@@ -198,6 +205,7 @@ fn cbmalloc() {
 /// small one? 40 pools each record a big command buffer (BIG fills), one at a time (submitted, waited, the pool
 /// reset with RELEASE_RESOURCES when RELEASE=1, else plainly); then all 40 record a small one (10 fills) at once,
 /// in flight together. nvctl after each phase.
+#[cfg(unix)]
 fn cbgrow() {
     use ash::vk;
     unsafe {
@@ -241,6 +249,7 @@ fn cbgrow() {
 /// x86Sim RAM 10: where NVIDIA's command memory high water lives. 40 pools record BIG commands at once (on THREADS
 /// threads), submitted together; then every pool destroyed; then the recording threads ended; then a fresh pool of
 /// small work. nvctl after each step.
+#[cfg(unix)]
 fn cbhigh() {
     use ash::vk;
     use ash::vk::Handle;
@@ -315,4 +324,10 @@ fn cbhigh() {
             dev.destroy_device(None);
         }
     }
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("devprobe: Linux only");
+    std::process::exit(1);
 }
