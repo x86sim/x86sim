@@ -149,6 +149,8 @@ fn warn_user_tools(say: Say) {
     let pc = Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status();
     if !pc.is_ok_and(|s| s.success()) {
         say("WARNING: libimobiledevice or openssl headers are missing (xtool build); ask an admin for them");
+    } else if let Some(why) = super::status::imobiledevice_too_old() {
+        say(&format!("WARNING: {why}"));
     }
     // lldb links one libpython3.x (3.12 for Swift 6.4); device runs with LLDB need it
     if let Ok(root) = sdk::toolchain_root() {

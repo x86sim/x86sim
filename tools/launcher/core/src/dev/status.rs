@@ -4,6 +4,7 @@ use super::setup::{self, job::Job};
 use super::{dev_home, home, linux_id, output, pins, sdk_bundle, swift, which, SWIFT_VERSION};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -61,6 +62,27 @@ pub fn packages_command() -> String {
 
 fn pkg_config_ok() -> bool {
     Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        && imobiledevice_too_old().is_none()
+}
+
+/// Why the installed libimobiledevice can't build xtool, when it can't: xtool subscribes to device events with
+/// idevice_events_subscribe, which libimobiledevice 1.3.0 (Ubuntu 24.04's, Debian 12's) lacks. Its build then stops
+/// minutes in with "cannot find 'idevice_events_subscribe' in scope". Read from the header (a git build reports
+/// 1.3.0-N too, so the version can't tell); None when it has the call or no header is found.
+pub fn imobiledevice_too_old() -> Option<String> {
+    let pc = |a: &str| output(Path::new("pkg-config"), &[a, "libimobiledevice-1.0"]).unwrap_or_default();
+    let mut dirs: Vec<String> = pc("--cflags-only-I").split_whitespace().filter_map(|f| f.strip_prefix("-I")).map(String::from).collect();
+    dirs.push(pc("--variable=includedir").trim().to_string());
+    let h = dirs.iter().filter(|d| !d.is_empty()).map(|d| Path::new(d).join("libimobiledevice/libimobiledevice.h")).find(|h| h.is_file())?;
+    let text = std::fs::read_to_string(&h).ok()?;
+    (!text.contains("idevice_events_subscribe")).then(|| {
+        let v = pc("--modversion");
+        format!(
+            "libimobiledevice {} ({}) is too old for xtool: it needs 1.4.0 or newer (idevice_events_subscribe); build libimobiledevice-glue and libimobiledevice from source into /usr/local (docs/BUILDING-APPS.md)",
+            v.trim(),
+            h.display()
+        )
+    })
 }
 
 pub fn status() -> Status {
@@ -120,6 +142,8 @@ pub fn status() -> Status {
             if ok { "ok" } else { "missing" },
             if ok {
                 "compiler, git, libimobiledevice, openssl".to_string()
+            } else if let Some(why) = miss.is_empty().then(imobiledevice_too_old).flatten() {
+                why
             } else if miss.is_empty() {
                 "libimobiledevice or openssl development files missing".to_string()
             } else {

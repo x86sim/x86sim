@@ -232,10 +232,16 @@ pub fn explicit_targets(app: Option<&str>, bundles: &[String], runner: Option<&s
 
 /// Xcode's <name>.platform (holding Developer/Library/Frameworks/XCTest.framework)
 pub fn find_platform(name: &str, given: Option<&str>) -> Result<PathBuf> {
-    let xtool = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms");
+    // the Darwin SDK `x86sim dev setup sdk --xip` registered, where SwiftPM keeps it (~/.swiftpm when there is no
+    // XDG_CONFIG_HOME and no ~/.config/swiftpm, as on a stock Ubuntu), then ~/.config's
+    let registered = crate::dev::sdk_bundle().join("Developer/Platforms");
+    let xdg = crate::dev::home().join(".config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms");
     let env = std::env::var("X86SIM_XCTEST_PLATFORMS").ok();
-    let cands: Vec<PathBuf> =
-        [given.map(PathBuf::from), env.map(PathBuf::from), Some(crate::aot::repo_root().join("sdks")), Some(xtool)].into_iter().flatten().filter(|c| !c.as_os_str().is_empty()).collect();
+    let cands: Vec<PathBuf> = [given.map(PathBuf::from), env.map(PathBuf::from), Some(crate::aot::repo_root().join("sdks")), Some(registered), Some(xdg)]
+        .into_iter()
+        .flatten()
+        .filter(|c| !c.as_os_str().is_empty())
+        .collect();
     for c in cands {
         for p in [c.join(format!("{name}.platform")), c.clone()] {
             if p.join("Developer/Library/Frameworks/XCTest.framework").is_dir() {
@@ -440,7 +446,7 @@ pub fn fetch_platform(args: &[String]) -> Result<i32> {
 
 /// swift package describe (an empty object when it can't say)
 fn spm_describe(d: &Path) -> serde_json::Value {
-    let o = Command::new("swift").args(["package", "--package-path"]).arg(d).args(["describe", "--type", "json"]).output();
+    let o = crate::dev::command("swift").args(["package", "--package-path"]).arg(d).args(["describe", "--type", "json"]).output();
     o.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).filter(|v| v.is_object()).unwrap_or(serde_json::json!({}))
 }
 
@@ -485,9 +491,14 @@ pub struct SpmFailed {
 }
 
 /// --spm DIR: the package's tests built for the simulator with the Darwin Swift SDK, its one bundle linked again per
-/// test target (spm_split), each run as Xcode runs a package's tests. shown: where SwiftPM's output goes as it comes
+/// test target (spm_split), each run as Xcode runs a package's tests. Swift runs with the dev toolchain's environment
+/// (crate::dev::env: the Swift `dev setup` installed first on PATH, SwiftPM's SDK dir), as `dev build` runs it. shown: where SwiftPM's output goes as it comes
 pub fn spm_targets(dir: &str, p: &Platform, given: Option<&str>, coverage: bool, shown: &mut dyn std::io::Write) -> Result<std::result::Result<SpmBuild, SpmFailed>> {
     let d = crate::devlife::realpath(Path::new(dir));
+    anyhow::ensure!(
+        crate::dev::which("swift").is_some(),
+        fail(2, "x86sim test: --spm needs Swift and there is none on PATH: x86sim dev setup swift (swift.org's toolchain, no root)")
+    );
     let desc = spm_describe(&d);
     let project = desc["name"].as_str().map(String::from).unwrap_or_else(|| file_name(&d));
     let mut cmd: Vec<String> =
@@ -510,7 +521,7 @@ pub fn spm_targets(dir: &str, p: &Platform, given: Option<&str>, coverage: bool,
         cmd.extend(["-Xswiftc".into(), "-target".into(), "-Xswiftc".into(), format!("arm64-apple-xros{v}-simulator")]);
     }
     eprintln!("x86sim test: {}", cmd[1..].join(" "));
-    let mut child = Command::new(&cmd[0]).args(&cmd[1..]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let mut child = crate::dev::command(&cmd[0]).args(&cmd[1..]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
     let err = child.stderr.take();
     let errs = std::thread::spawn(move || {
         let mut b = vec![];
@@ -546,7 +557,7 @@ pub fn spm_targets(dir: &str, p: &Platform, given: Option<&str>, coverage: bool,
         }
         return Ok(Err(SpmFailed { project, issues }));
     }
-    let o = Command::new(&cmd[1]).args(&cmd[2..]).arg("--show-bin-path").output()?;
+    let o = crate::dev::command(&cmd[1]).args(&cmd[2..]).arg("--show-bin-path").output()?;
     let bindir = String::from_utf8_lossy(&o.stdout).trim().lines().last().map(PathBuf::from).unwrap_or_else(|| d.join(".build").join(p.triple).join("debug"));
     let mut found: Vec<PathBuf> = std::fs::read_dir(&bindir).into_iter().flatten().flatten().map(|e| e.path()).filter(|x| file_name(x).ends_with(".xctest")).collect();
     found.sort();
@@ -680,7 +691,7 @@ fn spm_split(bindir: &Path, bundle: &Path, tests: &[(String, String)]) -> Option
         std::fs::write(&mine, target_objects(&objs, bindir, tests, m, &name).iter().map(|o| format!("{o}\n")).collect::<String>()).ok()?;
         let skip: Vec<String> = tests.iter().filter(|t| &t.0 != m).map(|t| format!("{}.swiftmodule", t.0)).collect();
         let cmd = split_link_args(&args, &mine.display().to_string(), &flat.join(m).display().to_string(), &skip);
-        let r = Command::new(&cmd[0]).args(&cmd[1..]).output().ok()?;
+        let r = crate::dev::command(&cmd[0]).args(&cmd[1..]).output().ok()?;
         if !r.status.success() {
             let o = String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr);
             eprintln!("x86sim test: linking {m} alone failed:\n{}", &o[o.len().saturating_sub(2000)..]);

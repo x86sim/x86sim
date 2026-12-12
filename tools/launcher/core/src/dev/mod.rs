@@ -226,27 +226,67 @@ pub fn stream(mut cmd: Command, say: &mut dyn FnMut(&str)) -> Result<i32> {
     }
     let _done = DoneOnDrop(done);
     let mut buf = vec![0u8; 8192];
-    let mut line = Vec::new();
+    let mut lines = Lines::default();
     loop {
         let n = r.read(&mut buf)?;
         if n == 0 {
             break;
         }
         for &b in &buf[..n] {
-            if b == b'\n' {
-                say(&String::from_utf8_lossy(&line));
-                line.clear();
-            } else {
-                line.push(b);
-            }
+            lines.push(b, &mut *say);
         }
     }
-    if !line.is_empty() {
-        say(&String::from_utf8_lossy(&line));
-    }
+    lines.finish(say);
     let rc = child.wait()?.code().unwrap_or(-1);
     crate::cancel::check()?;
     Ok(rc)
+}
+
+/// stream()'s lines. A progress display redraws one line with \r (xtool's "\r[Installing SDKs] N%" once per file
+/// copied, "\r[Extracting XIP] N%" once per chunk, curl's bar): each redraw is a line of its own, shown as it comes,
+/// and a redraw that repeats the last one is dropped. Passed through whole, an `xtool sdk build` was one line of
+/// several MB that came out only at its end.
+#[derive(Default)]
+struct Lines {
+    line: Vec<u8>,
+    /// the last redraw passed on
+    shown: Option<Vec<u8>>,
+    after_cr: bool,
+}
+
+impl Lines {
+    fn push(&mut self, b: u8, say: &mut dyn FnMut(&str)) {
+        match b {
+            b'\r' => {
+                if !self.line.is_empty() && self.shown.as_ref() != Some(&self.line) {
+                    say(&String::from_utf8_lossy(&self.line));
+                    self.shown = Some(std::mem::take(&mut self.line));
+                }
+                self.line.clear();
+                self.after_cr = true;
+            }
+            b'\n' => {
+                // (the \n of a \r\n, or the final redraw again)
+                let repeat = (self.after_cr && self.line.is_empty()) || self.shown.as_ref() == Some(&self.line);
+                if !repeat {
+                    say(&String::from_utf8_lossy(&self.line));
+                }
+                self.line.clear();
+                self.shown = None;
+                self.after_cr = false;
+            }
+            _ => {
+                self.line.push(b);
+                self.after_cr = false;
+            }
+        }
+    }
+
+    fn finish(&mut self, say: &mut dyn FnMut(&str)) {
+        if !self.line.is_empty() && self.shown.as_ref() != Some(&self.line) {
+            say(&String::from_utf8_lossy(&self.line));
+        }
+    }
 }
 
 /// Sets the flag when dropped (a watcher thread's "stop now")
@@ -788,4 +828,41 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
         }
         _ => bail!("unknown tool {name}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lines;
+
+    fn split(out: &[u8]) -> Vec<String> {
+        let mut v = vec![];
+        let mut l = Lines::default();
+        for &b in out {
+            l.push(b, &mut |s| v.push(s.to_string()));
+        }
+        l.finish(&mut |s| v.push(s.to_string()));
+        v
+    }
+
+    #[test]
+    fn lines_keep_plain_output() {
+        assert_eq!(split(b"a\n\nb\nc"), ["a", "", "b", "c"]);
+        assert_eq!(split(b"crlf\r\nnext\r\n"), ["crlf", "next"]);
+    }
+
+    #[test]
+    fn lines_collapse_progress_redraws() {
+        // xtool sdk build: one redraw per file, the same percentage thousands of times, then the 100% and a \n
+        let mut out = b"[Extracting XIP]\n".to_vec();
+        for i in 0..50_000 {
+            out.extend(format!("\r[Installing SDKs] {}%", i / 500).as_bytes());
+        }
+        out.extend(b"\r[Installing SDKs] 100%\n[Cleaning up]\n");
+        let v = split(&out);
+        assert_eq!(v.len(), 1 + 100 + 1 + 1, "{:?}", &v[..5]);
+        assert_eq!(v[1], "[Installing SDKs] 0%");
+        assert_eq!(v[101], "[Installing SDKs] 100%");
+        assert_eq!(v.last().unwrap(), "[Cleaning up]");
+        assert!(v.iter().all(|l| !l.contains('\r')));
+    }
 }

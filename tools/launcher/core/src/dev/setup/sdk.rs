@@ -190,6 +190,10 @@ pub fn install_xtool(say: Say) -> Result<()> {
     let dest = home().join(".local/lib/omarchy-apple-dev").join(format!("xtool-{}", p.commit));
     // the runtime libraries are copied after xtool: checking libswiftCore.so too finishes a run that stopped there
     if !dest.join("xtool").is_file() || !dest.join("libswiftCore.so").exists() {
+        // (before the build, which would stop minutes in)
+        if let Some(why) = super::super::status::imobiledevice_too_old() {
+            bail!("{why}");
+        }
         fetch_commit(&p.repo, &p.commit, &src)?;
         say(&format!("Building xtool {} (first run: about 7 minutes)", p.commit));
         swift_build(&src, &["-c", "release", "--product", "xtool", "-Xswiftc", "-no-toolchain-stdlib-rpath"], say)?;
