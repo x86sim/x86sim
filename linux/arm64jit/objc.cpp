@@ -116,8 +116,9 @@ static u64 g_objc_text_lo, g_objc_text_hi;  // libobjc's __TEXT (objc_cache_gc_g
 void native_objc_prepare(const std::string &cache_path) {
     cache_exports(cache_path, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", nullptr,
                   &g_bks_text, &g_bks_hi);
+    // optional: a runtime whose cache has no RenderBox (one not checked: tvOS, visionOS) runs unpatched, not killed
     cache_exports(cache_path, "/System/Library/PrivateFrameworks/RenderBox.framework/RenderBox", nullptr,
-                  &g_rb_text, &g_rb_hi);
+                  &g_rb_text, &g_rb_hi, /*optional=*/true);
     cache_exports(cache_path, "/usr/lib/libobjc.A.dylib", nullptr, &g_objc_text_lo, &g_objc_text_hi);
     // X86SIM_A64_GUEST_OBJC=1: leave guest A64 msgSend alone (baseline).
     const char *guest = getenv("X86SIM_A64_GUEST_OBJC");
