@@ -268,6 +268,40 @@ fn proc_pids() -> Vec<String> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|p| p.parse::<u32>().is_ok()).collect()
 }
 
+/// #308: when jetsam runs inside the phone's own systemd cgroup v2 scope (e.g. `.../x86sim-42024.scope`), reading
+/// `cgroup.procs` returns only that phone's ~50-100 PIDs instead of scanning thousands of host PIDs in `/proc` every 2 s.
+fn parse_phone_cgroup_procs(cgroup_text: &str) -> Option<PathBuf> {
+    for line in cgroup_text.lines() {
+        if let Some(rel) = line.strip_prefix("0::") {
+            if rel.contains("/x86sim-") && rel.ends_with(".scope") {
+                let trimmed = rel.trim_start_matches('/');
+                if !trimmed.is_empty() {
+                    return Some(PathBuf::from("/sys/fs/cgroup").join(trimmed).join("cgroup.procs"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn self_phone_cgroup_procs() -> Option<PathBuf> {
+    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let p = parse_phone_cgroup_procs(&text)?;
+    p.is_file().then_some(p)
+}
+
+fn candidate_pids(cgroup_procs: Option<&Path>) -> Vec<String> {
+    if let Some(p) = cgroup_procs {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            let pids: Vec<String> = text.lines().map(str::trim).filter(|l| l.parse::<u32>().is_ok()).map(String::from).collect();
+            if !pids.is_empty() {
+                return pids;
+            }
+        }
+    }
+    proc_pids()
+}
+
 /// The phone: /proc, the container's marks, openurl's answers, SIGKILL
 pub struct Live {
     cfg: Config,
@@ -276,6 +310,7 @@ pub struct Live {
     start: f64,
     ns: Option<String>,
     ns_t: f64,
+    cgroup_procs: Option<PathBuf>,
 }
 
 impl Live {
@@ -283,7 +318,7 @@ impl Live {
         let up: f64 = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
         // SAFETY: sysconf has no preconditions
         let clk = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-        Live { cfg, boot: now() - up, clk, start, ns: None, ns_t: 0.0 }
+        Live { cfg, boot: now() - up, clk, start, ns: None, ns_t: 0.0, cgroup_procs: self_phone_cgroup_procs() }
     }
 
     /// The pid namespace of this prefix's container (most of its darlingserver's children are in it: several phones'
@@ -307,11 +342,11 @@ impl Live {
         }
     }
 
-    fn container_ns_scan(&self) -> Option<String> {
+    fn container_ns_scan_in(&self, pids: Vec<String>) -> Option<String> {
         let prefix = realpath(&self.cfg.prefix);
         let mut servers: Vec<String> = Vec::new();
         let mut kids: HashMap<String, Vec<String>> = HashMap::new();
-        for p in proc_pids() {
+        for p in pids {
             let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
             let Some(ppid) = stat_fields(&st).and_then(|f| f.get(1).map(|s| s.to_string())) else { continue };
             kids.entry(ppid).or_default().push(p.clone());
@@ -331,6 +366,15 @@ impl Live {
         // the first of the largest (max_by_key keeps the last)
         count.into_iter().rev().max_by_key(|c| c.1).map(|c| c.0)
     }
+
+    fn container_ns_scan(&self) -> Option<String> {
+        if let Some(cg) = self.cgroup_procs.as_deref() {
+            if let Some(ns) = self.container_ns_scan_in(candidate_pids(Some(cg))) {
+                return Some(ns);
+            }
+        }
+        self.container_ns_scan_in(proc_pids())
+    }
 }
 
 impl World for Live {
@@ -341,7 +385,7 @@ impl World for Live {
     fn procs(&mut self) -> Procs {
         let mut out: IndexMap<i64, Proc> = IndexMap::new();
         let want = self.container_ns();
-        for p in proc_pids() {
+        for p in candidate_pids(self.cgroup_procs.as_deref()) {
             if let Some(w) = &want {
                 if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == w.as_str()) {
                     continue;
@@ -940,5 +984,15 @@ mod tests {
         assert_eq!(name_of("/Volumes/SystemRoot/x/Foo.app/Foo"), "Foo");
         assert_eq!(name_of("/usr/libexec/trustd/"), "trustd");
         assert_eq!(host_path("/Volumes/SystemRoot/a/b"), "/a/b");
+    }
+
+    #[test]
+    fn phone_cgroup_procs_parsed() {
+        assert_eq!(
+            parse_phone_cgroup_procs("0::/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-42024.scope\n"),
+            Some(PathBuf::from("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-42024.scope/cgroup.procs"))
+        );
+        assert_eq!(parse_phone_cgroup_procs("0::/user.slice/user-1000.slice/session-2.scope\n"), None);
+        assert_eq!(parse_phone_cgroup_procs("1:name=systemd:/user.slice/x86sim-42.scope\n"), None);
     }
 }
