@@ -202,40 +202,75 @@ static thread_local int tl_open_fd = -1;
 // X86SIM_A64_DYLD_HIDE_CACHED=0 shows those files to dyld_sim again.
 static std::string g_sim_root;
 static std::unordered_set<std::string> g_cached_paths;
+// iOS 26.x locally-built sim caches set formatFlags bit 8 (dylibsExpectedOnDisk = 1) and record the Mac APFS
+// (mtime, inode) for every image. On Linux, hiding those paths makes dyld_sim fail with "Library not loaded", and
+// exposing Linux's real inodes causes dyld_sim to treat every cached dylib as overridden on disk. Returning the
+// cache's recorded (mtime, inode) in h_helper_stat lets dyld_sim accept the shared cache verbatim without touching
+// the cache file (except the three host libsystem stubs, which remain overridden).
+struct CachedStat { uint64_t mtime, ino; };
+static bool g_cache_expected_on_disk = false;
+static std::unordered_map<std::string, CachedStat> g_cached_stats;
+static bool is_host_libsystem(const char *p) {
+    return !strcmp(p, "/usr/lib/system/libsystem_kernel.dylib") ||
+           !strcmp(p, "/usr/lib/system/libsystem_platform.dylib") ||
+           !strcmp(p, "/usr/lib/system/libsystem_pthread.dylib");
+}
 static void load_cached_paths(const std::string &cache, const std::string &root) {
     if (const char *e = getenv("X86SIM_A64_DYLD_HIDE_CACHED"); e && atoi(e) == 0) return;
     int fd = d_open(cache.c_str(), O_RDONLY);
     if (fd < 0) return;
     uint8_t h[0x200];
     if (pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h) {
-        uint32_t io, ic;  // dyld_cache_header.imagesOffset / imagesCount (0x1c0 / 0x1c4)
+        uint32_t fl = 0, io = 0, ic = 0;  // formatFlags (0xdc), imagesOffset / imagesCount (0x1c0 / 0x1c4)
+        memcpy(&fl, h + 0xdc, 4);
         memcpy(&io, h + 0x1c0, 4);
         memcpy(&ic, h + 0x1c4, 4);
+        g_cache_expected_on_disk = (fl & 0x100u) != 0;
         if (io && ic && ic < 20000) {
             std::vector<uint8_t> raw((size_t)ic * 32);
             if (pread(fd, raw.data(), raw.size(), io) == (ssize_t)raw.size()) {
-                g_cached_paths.reserve(ic);
+                if (g_cache_expected_on_disk) g_cached_stats.reserve(ic);
+                else g_cached_paths.reserve(ic);
                 for (uint32_t i = 0; i < ic; i++) {
-                    uint32_t po;  // dyld_cache_image_info.pathFileOffset
+                    uint64_t mtime, ino;
+                    uint32_t po;  // dyld_cache_image_info: address(0), modTime(8), inode(16), pathFileOffset(24)
+                    memcpy(&mtime, raw.data() + (size_t)i * 32 + 8, 8);
+                    memcpy(&ino, raw.data() + (size_t)i * 32 + 16, 8);
                     memcpy(&po, raw.data() + (size_t)i * 32 + 24, 4);
                     char p[512];
                     ssize_t n = pread(fd, p, sizeof p - 1, po);
                     if (n <= 0) continue;
                     p[n] = 0;
-                    g_cached_paths.emplace(p);
+                    if (g_cache_expected_on_disk) {
+                        if (!is_host_libsystem(p) && (mtime || ino)) g_cached_stats.emplace(p, CachedStat{mtime, ino});
+                    } else {
+                        g_cached_paths.emplace(p);
+                    }
                 }
             }
         }
     }
     close(fd);
-    if (!g_cached_paths.empty()) g_sim_root = root;
+    if (!g_cached_paths.empty() || !g_cached_stats.empty()) g_sim_root = root;
+}
+static const char *rel_under_sim_root(const char *path) {
+    if (g_sim_root.empty() || strncmp(path, g_sim_root.c_str(), g_sim_root.size()) != 0) return nullptr;
+    const char *rel = path + g_sim_root.size();
+    while (rel[0] == '/' && rel[1] == '/') rel++;
+    return *rel == '/' ? rel : nullptr;
 }
 // path names a shared-cache image under the runtime root (the cache's own copy is used, not this file)
 static bool dyld_hides(const char *path) {
-    if (g_sim_root.empty() || strncmp(path, g_sim_root.c_str(), g_sim_root.size()) != 0) return false;
-    const char *rel = path + g_sim_root.size();
-    while (rel[0] == '/' && rel[1] == '/') rel++;
-    return *rel == '/' && g_cached_paths.count(rel);
+    if (g_cache_expected_on_disk) return false;
+    const char *rel = rel_under_sim_root(path);
+    return rel && g_cached_paths.count(rel);
+}
+static const CachedStat *cached_stat_for(const char *path) {
+    if (!g_cache_expected_on_disk) return nullptr;
+    const char *rel = rel_under_sim_root(path);
+    if (!rel) return nullptr;
+    auto it = g_cached_stats.find(rel);
+    return it == g_cached_stats.end() ? nullptr : &it->second;
 }
 static void set_guest_errno(int e) {
     static auto *derr = (int *(*)())dsym("__error");
@@ -364,11 +399,30 @@ static void h_helper_mmap(GuestThread &t, u32 i) {
 static void h_helper_stat(GuestThread &t, u32) {
     static auto *dstat = (int (*)(const char *, void *))dsym("stat$INODE64");
     static auto *dfstat = (int (*)(int, void *))dsym("fstat$INODE64");
-    int fd = stub_fd_for_path((const char *)t.x(0));
+    const char *path = (const char *)t.x(0);
+    auto *buf = (uint8_t *)t.x(1);
+    int fd = stub_fd_for_path(path);
     int r;
-    if (fd >= 0) { r = dfstat(fd, (void *)t.x(1)); close(fd); }
-    else if (dyld_hides((const char *)t.x(0))) { set_guest_errno(2); r = -1; }  // ENOENT: dyld uses the cache's copy
-    else r = dstat((const char *)t.x(0), (void *)t.x(1));
+    if (fd >= 0) { r = dfstat(fd, buf); close(fd); }
+    else if (const CachedStat *cs = cached_stat_for(path)) {
+        if (dstat(path, buf) != 0) {
+            memset(buf, 0, 144);
+            uint16_t mode = 0100755, nlink = 1;
+            uint64_t size = 65536;
+            uint32_t blksize = 4096;
+            memcpy(buf + 4, &mode, 2);
+            memcpy(buf + 6, &nlink, 2);
+            memcpy(buf + 96, &size, 8);
+            memcpy(buf + 112, &blksize, 4);
+        }
+        uint64_t zero = 0;
+        memcpy(buf + 8, &cs->ino, 8);       // Darwin struct stat64 st_ino
+        memcpy(buf + 48, &cs->mtime, 8);    // st_mtimespec.tv_sec
+        memcpy(buf + 56, &zero, 8);         // st_mtimespec.tv_nsec
+        r = 0;
+    }
+    else if (dyld_hides(path)) { set_guest_errno(2); r = -1; }  // ENOENT: dyld uses the cache's copy
+    else r = dstat(path, buf);
     t.set_x(0, (u64)(int64_t)r);
 }
 // fcntl(fd, cmd, ...): F_GETPATH (50) on a stub dylib answers its real copy's path (stub_real_copy)
@@ -1799,8 +1853,9 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     double t_stubs = ms_since(g_t0);
 
-    // Keep the cache's fixed range free for dyld_sim's MAP_FIXED mappings (RAM 13: and placed files up to 0x300000000).
-    mmap((void *)0x1C0000000ull, 0x300000000ull - 0x1C0000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    // Keep the cache's fixed range free for dyld_sim's MAP_FIXED mappings (0x180000000 for iOS 26 / tvOS / watchOS,
+    // 0x1C0000000 for iOS 27, plus placed files up to 0x300000000).
+    mmap((void *)0x180000000ull, 0x300000000ull - 0x180000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     map_commpage();
     Mapped main_exe = map_macho(exe, false);
     Mapped dyld = map_macho(root + "/usr/lib/dyld_sim", true);
