@@ -1416,12 +1416,15 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
 }
 
 /// #317: sweep uncleaned XCTest attachments (`com.apple.testmanagerd/tmp/Attachments/*`) and stale install staging
-/// (`data/tmp/x86sim-install/*`, `data/tmp/NSIRD_installd_*`) left behind by a completed lease.
+/// (`data/tmp/x86sim-install/*`, `data/tmp/NSIRD_installd_*`) left behind by a completed lease. x86sim test collects
+/// its attachments on the host (libsimshim, X86SIM_XCTEST_ATTACHMENTS), never from testmanagerd's container. A
+/// directory on the way that is a symlink is not followed (only what is in the device's data dir goes).
 fn sweep_temp_leaks(dev: &Path, say: &dyn Fn(&str)) -> usize {
     let data = dev.join("data");
     let mut removed = 0usize;
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     let rm_entry = |p: &Path| -> bool {
-        if p.is_dir() && !p.is_symlink() {
+        if real_dir(p) {
             std::fs::remove_dir_all(p).is_ok()
         } else {
             std::fs::remove_file(p).is_ok()
@@ -1432,11 +1435,11 @@ fn sweep_temp_leaks(dev: &Path, say: &dyn Fn(&str)) -> usize {
             let dir = ent.path();
             let meta = dir.join(".com.apple.mobile_container_manager.metadata.plist");
             let att = dir.join("tmp/Attachments");
-            if !att.is_dir() {
+            if !(real_dir(&dir) && real_dir(&dir.join("tmp")) && real_dir(&att)) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&meta) else { continue };
-            if !bytes.windows(b"com.apple.testmanagerd".len()).any(|w| w == b"com.apple.testmanagerd") {
+            let id = plist::Value::from_file(&meta).ok().and_then(|v| v.into_dictionary()?.get("MCMMetadataIdentifier")?.as_string().map(str::to_string));
+            if id.as_deref() != Some("com.apple.testmanagerd") {
                 continue;
             }
             if let Ok(files) = std::fs::read_dir(&att) {
@@ -1448,15 +1451,16 @@ fn sweep_temp_leaks(dev: &Path, say: &dyn Fn(&str)) -> usize {
             }
         }
     }
-    if let Ok(rd) = std::fs::read_dir(data.join("tmp/x86sim-install")) {
-        for ent in rd.flatten() {
+    let (tmp, stage) = (data.join("tmp"), data.join("tmp/x86sim-install"));
+    if real_dir(&tmp) && real_dir(&stage) {
+        for ent in std::fs::read_dir(&stage).into_iter().flatten().flatten() {
             if rm_entry(&ent.path()) {
                 removed += 1;
             }
         }
     }
-    if let Ok(rd) = std::fs::read_dir(data.join("tmp")) {
-        for ent in rd.flatten() {
+    if real_dir(&tmp) {
+        for ent in std::fs::read_dir(&tmp).into_iter().flatten().flatten() {
             if ent.file_name().to_string_lossy().starts_with("NSIRD_installd_") && rm_entry(&ent.path()) {
                 removed += 1;
             }
@@ -2095,19 +2099,39 @@ mod tests {
         let other = t.join("data/Containers/Data/InternalDaemon/UUID-OTHER");
         std::fs::create_dir_all(tm.join("tmp/Attachments")).unwrap();
         std::fs::create_dir_all(other.join("tmp/Attachments")).unwrap();
-        std::fs::write(tm.join(".com.apple.mobile_container_manager.metadata.plist"), b"bplist00com.apple.testmanagerd").unwrap();
-        std::fs::write(other.join(".com.apple.mobile_container_manager.metadata.plist"), b"bplist00com.apple.otherd").unwrap();
+        let meta = |d: &Path, id: &str| {
+            let mut m = plist::Dictionary::new();
+            m.insert("MCMMetadataIdentifier".into(), id.into());
+            plist::Value::Dictionary(m).to_file_binary(d.join(".com.apple.mobile_container_manager.metadata.plist")).unwrap();
+        };
+        meta(&tm, "com.apple.testmanagerd");
+        // a container whose identifier only contains the name is not testmanagerd's
+        meta(&other, "com.apple.testmanagerd.other");
         std::fs::write(tm.join("tmp/Attachments/shot-1"), b"png").unwrap();
         std::fs::write(other.join("tmp/Attachments/keep-1"), b"keep").unwrap();
+        // a link in a container (to a dir outside the device) is removed as a link, never followed
+        let outside = t.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, tm.join("tmp/Attachments/link")).unwrap();
+        // testmanagerd's container whose tmp is a link: not swept
+        let linked = t.join("data/Containers/Data/InternalDaemon/UUID-LINKED");
+        std::fs::create_dir_all(outside.join("Attachments")).unwrap();
+        std::fs::write(outside.join("Attachments/keep-2"), b"keep").unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        meta(&linked, "com.apple.testmanagerd");
+        std::os::unix::fs::symlink(&outside, linked.join("tmp")).unwrap();
         std::fs::create_dir_all(t.join("data/tmp/x86sim-install/Foo.app")).unwrap();
         std::fs::write(t.join("data/tmp/x86sim-install/Foo.app/bin"), b"app").unwrap();
         std::fs::create_dir_all(t.join("data/tmp/NSIRD_installd_abc123")).unwrap();
         std::fs::create_dir_all(t.join("data/tmp/com.apple.backboardd")).unwrap();
 
         let n = sweep_temp_leaks(&t, &|_| {});
-        assert_eq!(n, 3);
+        assert_eq!(n, 4);
         assert!(tm.join("tmp/Attachments").is_dir());
         assert!(!tm.join("tmp/Attachments/shot-1").exists());
+        assert!(std::fs::symlink_metadata(tm.join("tmp/Attachments/link")).is_err());
+        assert!(outside.join("keep").exists() && outside.join("Attachments/keep-2").exists());
         assert!(other.join("tmp/Attachments/keep-1").exists());
         assert!(!t.join("data/tmp/x86sim-install/Foo.app").exists());
         assert!(!t.join("data/tmp/NSIRD_installd_abc123").exists());

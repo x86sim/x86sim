@@ -137,8 +137,12 @@ fn install_app(dev: &Path, app: &Path) -> Result<String> {
     let st = Command::new("cp").arg("-a").arg(app).arg(&stage).status()?;
     anyhow::ensure!(st.success(), "copying {} into the device failed", app.display());
     let res = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120);
-    // #317: remove the staged .app copy once installd finishes (or fails) so data/tmp/x86sim-install does not accumulate
-    let _ = std::fs::remove_dir_all(stage.join(&base));
+    // #317: the staged copy goes once installd answered (ok or failed: it copied it or gave up), so
+    // data/tmp/x86sim-install does not accumulate. Not on our timeout: the bridge may still be installing from it (it
+    // waits up to 300 s); a pool reset sweeps what is left (pool.rs sweep_temp_leaks).
+    if !matches!(&res, Err(e) if e.to_string().starts_with("no answer in")) {
+        let _ = std::fs::remove_dir_all(stage.join(&base));
+    }
     let answer = res?;
     let Some((jc, mode)) = app_aot_jc(dev) else { return Ok(answer) };
     // the installed copy: the newest container holding it
