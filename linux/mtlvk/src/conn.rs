@@ -477,50 +477,40 @@ impl Mirror {
     }
 }
 
-/// Optional `MTLVK_SYNC_STATS=1`: logs `EV_BUF_SYNC` and `BUF_WRITE` raw vs LZ4 wire MB and sync CPU ms every 100 CBs.
+/// Optional `MTLVK_SYNC_STATS=1`: logs `EV_BUF_SYNC` and `BUF_WRITE` synced MB and diff CPU ms every 100 CBs.
 static SYNC_STATS_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MTLVK_SYNC_STATS").is_some());
-/// `MTLVK_SYNC_LZ4=0` disables LZ4 compression on `EV_BUF_SYNC` (useful for high-bandwidth `hvsocket` A/B testing).
-static SYNC_LZ4_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("MTLVK_SYNC_LZ4").ok().as_deref() != Some("0"));
-static SYNC_STATS: Mutex<(u32, u64, u64, u64, u64, u64, u32)> = Mutex::new((0, 0, 0, 0, 0, 0, 0));
+static SYNC_STATS: Mutex<(u32, u64, u64, u64, u32)> = Mutex::new((0, 0, 0, 0, 0));
 
-fn sync_stats_uplink(raw: u64, wire: u64) {
+fn sync_stats_uplink(bytes: u64) {
     if !*SYNC_STATS_ON {
         return;
     }
     let mut g = SYNC_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    g.4 += raw;
-    g.5 += wire;
+    g.3 += bytes;
 }
 
-fn sync_stats_add(raw: u64, wire: u64, us: u64, skipped: u32) {
+fn sync_stats_add(down_bytes: u64, us: u64, skipped: u32) {
     let mut g = SYNC_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     g.0 += 1;
-    g.1 += raw;
-    g.2 += wire;
-    g.3 += us;
-    g.6 += skipped;
+    g.1 += down_bytes;
+    g.2 += us;
+    g.4 += skipped;
     if g.0 >= 100 {
-        let ratio = if g.2 > 0 { g.1 as f64 / g.2 as f64 } else { 1.0 };
-        let up_ratio = if g.5 > 0 { g.4 as f64 / g.5 as f64 } else { 1.0 };
         eprintln!(
-            "mtlvk sync ({} cbs): down {:.1}->{:.1} MB ({:.2}x) | up {:.1}->{:.1} MB ({:.2}x) | diff+lz4 {:.2} ms/cb | skipped_offscreen {}",
+            "mtlvk sync ({} cbs): down {:.1} MB | up {:.1} MB | diff {:.2} ms/cb | skipped_offscreen {}",
             g.0,
             g.1 as f64 / (1024.0 * 1024.0),
-            g.2 as f64 / (1024.0 * 1024.0),
-            ratio,
-            g.4 as f64 / (1024.0 * 1024.0),
-            g.5 as f64 / (1024.0 * 1024.0),
-            up_ratio,
-            (g.3 as f64 / g.0 as f64) / 1000.0,
-            g.6
+            g.3 as f64 / (1024.0 * 1024.0),
+            (g.2 as f64 / g.0 as f64) / 1000.0,
+            g.4
         );
-        *g = (0, 0, 0, 0, 0, 0, 0);
+        *g = (0, 0, 0, 0, 0);
     }
 }
 
-/// A buffer mirrored across the Unix <-> TCP bridge (e.g. WSL 2 -> Windows native Vulkan).
+/// A buffer mirrored across the Unix <-> remote bridge (e.g. WSL 2 -> Windows native Vulkan).
 /// `shadow` records the bytes last known to the bridge so only 4 KiB-dirty GPU writes are streamed
-/// back via `EV_BUF_SYNC` / `EV_BUF_SYNC_LZ4` right before `EV_CB_DONE`.
+/// back via `EV_BUF_SYNC` right before `EV_CB_DONE`.
 struct RemoteMirror {
     buffer: Buffer,
     shadow: Vec<u8>,
@@ -528,47 +518,27 @@ struct RemoteMirror {
 }
 
 impl RemoteMirror {
-    fn build_raw_sync_frame(id: u64, off: u64, chunk: &[u8]) -> Vec<u8> {
-        let body_len = 24 + chunk.len();
-        let mut frame = Vec::with_capacity(16 + body_len);
-        frame.extend_from_slice(&EV_BUF_SYNC.to_le_bytes());
-        frame.extend_from_slice(&(body_len as u32).to_le_bytes());
-        frame.extend_from_slice(&0u64.to_le_bytes());
-        frame.extend_from_slice(&id.to_le_bytes());
-        frame.extend_from_slice(&off.to_le_bytes());
-        frame.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
-        frame.extend_from_slice(chunk);
-        frame
-    }
-
-    fn sync_stripe(cur: &[u8], shadow: &mut [u8], base_off: usize, id: u64, conn: usize, ob: &TcpOutbox, use_lz4: bool) -> (u64, u64) {
-        let (mut raw_total, mut wire_total) = (0u64, 0u64);
+    fn sync_stripe(cur: &[u8], shadow: &mut [u8], base_off: usize, id: u64, conn: usize, ob: &TcpOutbox) -> u64 {
+        let mut total = 0u64;
         diff_dirty_pages(cur, shadow, |off, chunk| {
-            raw_total += chunk.len() as u64;
+            total += chunk.len() as u64;
             let abs_off = (base_off + off) as u64;
-            if use_lz4 {
-                let mut frame = Vec::new();
-                let (_, wire_len) = encode_sync_frame(&mut frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, id, abs_off, chunk);
-                wire_total += wire_len as u64;
-                ob.send(conn, frame);
-            } else {
-                wire_total += chunk.len() as u64;
-                ob.send(conn, Self::build_raw_sync_frame(id, abs_off, chunk));
-            }
+            let mut frame = Vec::new();
+            encode_raw_sync_frame(&mut frame, EV_BUF_SYNC, id, abs_off, chunk);
+            ob.send(conn, frame);
         });
-        (raw_total, wire_total)
+        total
     }
 
-    fn sync_gpu_to_remote(&mut self, id: u64, conn: usize, out: &Sink, raw_out: Option<&Arc<TcpOutbox>>) -> (u64, u64) {
-        let Some(c) = self.buffer.contents() else { return (0, 0) };
+    fn sync_gpu_to_remote(&mut self, id: u64, conn: usize, out: &Sink, raw_out: Option<&Arc<TcpOutbox>>) -> u64 {
+        let Some(c) = self.buffer.contents() else { return 0 };
         if self.len == 0 {
-            return (0, 0);
+            return 0;
         }
         // SAFETY: `self.len` bytes within the runtime's own shared buffer.
         let cur = unsafe { std::slice::from_raw_parts(c.as_ptr(), self.len) };
         if let Some(ob) = raw_out {
-            let use_lz4 = *SYNC_LZ4_ON;
-            // Parallelize dirty-page scan + LZ4 across 4 page-aligned stripes on large (>= 2 MiB) surfaces
+            // Parallelize dirty-page scan across 4 page-aligned stripes on large (>= 2 MiB) surfaces
             // (e.g. 12.6 MB display framebuffers during 60 FPS scrolling). Each stripe enqueues directly into
             // `TcpOutbox` so I/O pipelines immediately while sibling stripes finish; `EV_CB_DONE` is only
             // enqueued after `thread::scope` joins.
@@ -578,12 +548,12 @@ impl RemoteMirror {
                 1
             };
             if stripes <= 1 {
-                return Self::sync_stripe(cur, &mut self.shadow, 0, id, conn, ob, use_lz4);
+                return Self::sync_stripe(cur, &mut self.shadow, 0, id, conn, ob);
             }
             let pages = self.len.div_ceil(SYNC_PAGE);
             let pages_per = pages.div_ceil(stripes).max(1);
             let stripe_bytes = pages_per * SYNC_PAGE;
-            let (mut raw_total, mut wire_total) = (0u64, 0u64);
+            let mut total = 0u64;
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(stripes);
                 let mut cur_rest = cur;
@@ -598,32 +568,28 @@ impl RemoteMirror {
                     let off = base_off;
                     base_off += take;
                     if cur_rest.is_empty() {
-                        let (r, w) = Self::sync_stripe(c_part, s_part, off, id, conn, ob, use_lz4);
-                        raw_total += r;
-                        wire_total += w;
+                        total += Self::sync_stripe(c_part, s_part, off, id, conn, ob);
                     } else {
-                        handles.push(s.spawn(move || Self::sync_stripe(c_part, s_part, off, id, conn, ob, use_lz4)));
+                        handles.push(s.spawn(move || Self::sync_stripe(c_part, s_part, off, id, conn, ob)));
                     }
                 }
                 for h in handles {
-                    if let Ok((r, w)) = h.join() {
-                        raw_total += r;
-                        wire_total += w;
+                    if let Ok(b) = h.join() {
+                        total += b;
                     }
                 }
             });
-            return (raw_total, wire_total);
+            return total;
         }
         // In-process selftest path (`Sink` expects raw EV_BUF_SYNC payload without 16B header).
-        let (mut raw_total, mut wire_total) = (0u64, 0u64);
+        let mut total = 0u64;
         diff_dirty_pages(cur, &mut self.shadow, |off, chunk| {
-            raw_total += chunk.len() as u64;
-            wire_total += chunk.len() as u64;
+            total += chunk.len() as u64;
             let mut ev = Wr::default();
             ev.u64(id).u64(off as u64).u64(chunk.len() as u64).bytes(chunk);
             out(EV_BUF_SYNC, 0, ev.0);
         });
-        (raw_total, wire_total)
+        total
     }
 }
 
@@ -1171,7 +1137,7 @@ impl State {
                 if let Ok(b) = self.buf(id) {
                     if let (Some(c), true) = (b.contents(), off < b.length()) {
                         let n = (len as usize).min(data.len()).min((b.length() - off) as usize);
-                        sync_stats_uplink(n as u64, n as u64);
+                        sync_stats_uplink(n as u64);
                         // SAFETY: n bytes inside the buffer's contents.
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
                         if let Some(rm) = self.remote_mirrors.get(&id) {
@@ -1180,30 +1146,6 @@ impl State {
                                 let sn = n.min(g.len.saturating_sub(o));
                                 if sn > 0 {
                                     g.shadow[o..o + sn].copy_from_slice(&data[..sn]);
-                                }
-                            }
-                        }
-                    }
-                }
-                None
-            }
-            BUF_WRITE_LZ4 => {
-                let (id, off, raw_len) = (r.u64(), r.u64(), r.u64());
-                let comp = r.rest();
-                if let Ok(b) = self.buf(id) {
-                    if let (Some(c), true) = (b.contents(), off.checked_add(raw_len).is_some_and(|e| e <= b.length())) {
-                        let n = raw_len as usize;
-                        // SAFETY: `off..off+n` is inside the buffer's live shared contents.
-                        let dst = unsafe { std::slice::from_raw_parts_mut(c.as_ptr().add(off as usize), n) };
-                        if let Ok(dec) = lz4_flex::block::decompress_into(comp, dst) {
-                            sync_stats_uplink(dec as u64, comp.len() as u64);
-                            if let Some(rm) = self.remote_mirrors.get(&id) {
-                                if let Ok(mut g) = rm.lock() {
-                                    let o = off as usize;
-                                    let sn = dec.min(g.len.saturating_sub(o));
-                                    if sn > 0 {
-                                        g.shadow[o..o + sn].copy_from_slice(&dst[..sn]);
-                                    }
                                 }
                             }
                         }
@@ -2236,16 +2178,14 @@ impl State {
                 m.to_host();
             }
             let sync_t0 = (*SYNC_STATS_ON && (!remote_mirrors.is_empty() || skipped_offscreen > 0)).then(std::time::Instant::now);
-            let (mut raw_b, mut wire_b) = (0u64, 0u64);
+            let mut down_bytes = 0u64;
             for (bid, rm) in &remote_mirrors {
                 if let Ok(mut g) = rm.lock() {
-                    let (r, w) = g.sync_gpu_to_remote(*bid, conn_id, &out, raw_out.as_ref());
-                    raw_b += r;
-                    wire_b += w;
+                    down_bytes += g.sync_gpu_to_remote(*bid, conn_id, &out, raw_out.as_ref());
                 }
             }
             if let Some(t0) = sync_t0 {
-                sync_stats_add(raw_b, wire_b, t0.elapsed().as_micros() as u64, skipped_offscreen);
+                sync_stats_add(down_bytes, t0.elapsed().as_micros() as u64, skipped_offscreen);
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             let mut w = Wr::default();

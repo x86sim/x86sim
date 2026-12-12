@@ -238,7 +238,7 @@ fn spawn_stdio_server(exe: &str) -> Result<Child, String> {
         cmd.stderr(Stdio::inherit());
     }
     // Forward MTLVK_* knobs across WSL 2 interop into the Windows child via WSLENV.
-    const FORWARD_VARS: &str = "MTLVK_TIMING:MTLVK_SYNC_STATS:MTLVK_SYNC_LZ4:MTLVK_GPU:MTLVK_DEVICE_ID:MTLVK_SKIP_OFFSCREEN_SYNC:MTLVK_VRAM_TARGETS:MTLVK_LOG:MTLVK_HANG_SECS:MTLVK_PIPELINE_CACHE_MB";
+    const FORWARD_VARS: &str = "MTLVK_TIMING:MTLVK_SYNC_STATS:MTLVK_GPU:MTLVK_DEVICE_ID:MTLVK_SKIP_OFFSCREEN_SYNC:MTLVK_VRAM_TARGETS:MTLVK_LOG:MTLVK_HANG_SECS:MTLVK_PIPELINE_CACHE_MB";
     let wslenv = match std::env::var("WSLENV") {
         Ok(cur) if !cur.trim().is_empty() => format!("{cur}:{FORWARD_VARS}"),
         _ => FORWARD_VARS.to_string(),
@@ -431,18 +431,6 @@ impl MappedBuf {
             self.shadow[off..off + data.len()].copy_from_slice(data);
         }
     }
-
-    fn write_synced_lz4(&mut self, off: usize, raw_len: usize, comp: &[u8]) {
-        if off <= self.len && raw_len <= self.len - off && raw_len > 0 {
-            // Decompress directly into `shadow` (zero extra allocation), then copy to the shared mmap.
-            if let Ok(dec) = lz4_flex::block::decompress_into(comp, &mut self.shadow[off..off + raw_len]) {
-                if dec > 0 {
-                    // SAFETY: `off + dec <= self.len` within our live `MAP_SHARED` mapping.
-                    unsafe { std::ptr::copy_nonoverlapping(self.shadow.as_ptr().add(off), self.ptr.add(off), dec) };
-                }
-            }
-        }
-    }
 }
 
 #[derive(Default)]
@@ -487,7 +475,7 @@ impl BridgeConn {
             if res.is_err() {
                 return;
             }
-            encode_sync_frame(scratch, BUF_WRITE, BUF_WRITE_LZ4, id, off as u64, chunk);
+            encode_raw_sync_frame(scratch, BUF_WRITE, id, off as u64, chunk);
             res = remote.write_all(scratch);
         });
         res
@@ -524,24 +512,18 @@ impl BridgeConn {
         // Reuse a single scratch buffer across frames to avoid glibc mmap/munmap page-fault storms.
         let mut body = Vec::new();
         while let Ok((op, seq)) = recv_frame_into(&mut remote, &mut body) {
-            if (op == EV_BUF_SYNC || op == EV_BUF_SYNC_LZ4) && body.len() >= 24 {
+            if op == EV_BUF_SYNC && body.len() >= 24 {
                 let mut r = Rd::new(&body);
                 let (id, off, raw_len) = (r.u64(), r.u64() as usize, r.u64() as usize);
-                let target = {
-                    let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    map.by_id.get(&id).cloned()
-                };
-                if let Some(arc) = target {
-                    if op == EV_BUF_SYNC {
-                        let data = r.bytes(raw_len);
-                        if !r.short {
-                            let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            m.write_synced(off, data);
-                        }
-                    } else {
-                        let comp = r.rest();
+                let data = r.bytes(raw_len);
+                if !r.short {
+                    let target = {
+                        let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        map.by_id.get(&id).cloned()
+                    };
+                    if let Some(arc) = target {
                         let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        m.write_synced_lz4(off, raw_len, comp);
+                        m.write_synced(off, data);
                     }
                 }
                 continue;
@@ -845,7 +827,7 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
     }
 
     #[test]
-    fn bridge_stdio_pipe_roundtrip_ev_buf_sync_lz4() {
+    fn bridge_stdio_pipe_roundtrip_ev_buf_sync() {
         let make_pipe = || -> (std::fs::File, std::fs::File) {
             let mut fds = [0i32; 2];
             // SAFETY: creating an anonymous OS pipe for test transport.
@@ -877,13 +859,13 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             let mut seen_write = false;
             loop {
                 let (op, _, _body) = recv_frame(&mut srv_in).unwrap();
-                if op == BUF_WRITE || op == BUF_WRITE_LZ4 {
+                if op == BUF_WRITE {
                     seen_write = true;
                 } else if op == CB_COMMIT {
                     assert!(seen_write);
                     let mut sync_frame = Vec::new();
                     let gpu_out = vec![0x99u8; SYNC_PAGE];
-                    encode_sync_frame(&mut sync_frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, 7, SYNC_PAGE as u64, &gpu_out);
+                    encode_raw_sync_frame(&mut sync_frame, EV_BUF_SYNC, 7, SYNC_PAGE as u64, &gpu_out);
                     srv_out.write_all(&sync_frame).unwrap();
                     let mut done_ev = Wr::default();
                     done_ev.u64(55).u32(4).u32(0).f64(0.0).f64(0.0);
@@ -1014,7 +996,7 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             rep.i32(0).u32(0).u64(0xDEAD_BEEF);
             send_frame(&mut s, BUF_NEW | REPLY, seq, &rep.0).unwrap();
 
-            // Receive BUF_WRITE / BUF_WRITE_LZ4 frames until CB_COMMIT arrives.
+            // Receive BUF_WRITE frames until CB_COMMIT arrives.
             loop {
                 let (op, _seq, body) = recv_frame(&mut s).unwrap();
                 if op == BUF_WRITE {
@@ -1022,21 +1004,14 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
                     let (bid, off, blen) = (r.u64(), r.u64() as usize, r.u64() as usize);
                     assert_eq!(bid, 42);
                     remote_buf[off..off + blen].copy_from_slice(r.bytes(blen));
-                } else if op == BUF_WRITE_LZ4 {
-                    let mut r = Rd::new(&body);
-                    let (bid, off, blen) = (r.u64(), r.u64() as usize, r.u64() as usize);
-                    assert_eq!(bid, 42);
-                    let dec = lz4_flex::block::decompress_into(r.rest(), &mut remote_buf[off..off + blen]).unwrap();
-                    assert_eq!(dec, blen);
                 } else if op == CB_COMMIT {
                     // Verify both initial page 0 and post-BUF_NEW page 2 writes arrived before CB_COMMIT!
                     assert!(remote_buf[0..16].iter().all(|&b| b == 0x11));
                     assert!(remote_buf[SYNC_PAGE * 2..SYNC_PAGE * 2 + 8].iter().all(|&b| b == 0x22));
-                    // Send LZ4-compressed EV_BUF_SYNC_LZ4 updating page 1 with 0x77, then EV_CB_DONE.
+                    // Send EV_BUF_SYNC updating page 1 with 0x77, then EV_CB_DONE.
                     let gpu_out = vec![0x77u8; SYNC_PAGE];
                     let mut sync_frame = Vec::new();
-                    let (comp, _) = encode_sync_frame(&mut sync_frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, 42, SYNC_PAGE as u64, &gpu_out);
-                    assert!(comp);
+                    encode_raw_sync_frame(&mut sync_frame, EV_BUF_SYNC, 42, SYNC_PAGE as u64, &gpu_out);
                     s.write_all(&sync_frame).unwrap();
                     let mut done_ev = Wr::default();
                     done_ev.u64(99).u32(4).u32(0).f64(0.0).f64(0.0);

@@ -27,22 +27,16 @@ pub const TEX_VIEW: u32 = 22;
 
 pub const EV_CB_DONE: u32 = 100;
 
-/// Bridge-only (Unix bridge <-> remote TCP server; never forwarded to metalhostd; disjoint from
+/// Bridge-only (Unix bridge <-> remote server; never forwarded to metalhostd; disjoint from
 /// vkmtl_proto.h's 1..99 requests and 100..199 async events):
 /// - LIST_GPUS: {} -> {text list_json, text active_gpu_json}
 /// - EV_BUF_SYNC: {u64 id, u64 offset, u64 len, bytes[len]}, sent before EV_CB_DONE
-/// - EV_BUF_SYNC_LZ4: {u64 id, u64 offset, u64 raw_len, lz4_block}, LZ4-compressed EV_BUF_SYNC
-/// - BUF_WRITE_LZ4: {u64 id, u64 offset, u64 raw_len, lz4_block}, LZ4-compressed BUF_WRITE
 pub const LIST_GPUS: u32 = 200;
 pub const EV_BUF_SYNC: u32 = 201;
-pub const EV_BUF_SYNC_LZ4: u32 = 202;
-pub const BUF_WRITE_LZ4: u32 = 203;
 
-/// Page granularity and per-frame payload cap for dirty-page sync over TCP.
+/// Page granularity and per-frame payload cap for dirty-page sync over the bridge.
 pub const SYNC_PAGE: usize = 4096;
 pub const MAX_SYNC_CHUNK: usize = 16 << 20;
-/// Minimum dirty-run size before attempting LZ4 compression (tiny uniform updates stay raw).
-pub const LZ4_MIN_BYTES: usize = 1024;
 
 pub const C_COPY_BB: u32 = 1;
 pub const C_COPY_BT: u32 = 2;
@@ -214,41 +208,21 @@ fn diff_dirty_pages_with_max(cur: &[u8], shadow: &mut [u8], max_chunk: usize, mu
     }
 }
 
-/// Builds a complete wire frame (`[u32 op][u32 size][u64 seq=0][u64 id][u64 off][u64 raw_len][data]`)
-/// into `out` (reusing its capacity), using LZ4 block compression (`op_lz4`) when `chunk.len() >= LZ4_MIN_BYTES`
-/// and compression saves at least 12.5%, otherwise storing raw bytes (`op_raw`).
-/// Returns `(compressed: bool, wire_payload_bytes: usize)`.
-pub fn encode_sync_frame(out: &mut Vec<u8>, op_raw: u32, op_lz4: u32, id: u64, off: u64, chunk: &[u8]) -> (bool, usize) {
+/// Builds a complete wire frame (`[u32 op][u32 size][u64 seq=0][u64 id][u64 off][u64 len][bytes]`)
+/// into `out`, reusing its capacity.
+pub fn encode_raw_sync_frame(out: &mut Vec<u8>, op: u32, id: u64, off: u64, chunk: &[u8]) {
     const HDR: usize = 16 + 24;
     let raw_len = chunk.len();
-    if raw_len >= LZ4_MIN_BYTES {
-        let max_comp = lz4_flex::block::get_maximum_output_size(raw_len);
-        out.resize(HDR + max_comp, 0);
-        if let Ok(comp_len) = lz4_flex::block::compress_into(chunk, &mut out[HDR..]) {
-            if comp_len < raw_len - (raw_len >> 3) {
-                out.truncate(HDR + comp_len);
-                let payload_size = (24 + comp_len) as u32;
-                out[0..4].copy_from_slice(&op_lz4.to_le_bytes());
-                out[4..8].copy_from_slice(&payload_size.to_le_bytes());
-                out[8..16].copy_from_slice(&0u64.to_le_bytes());
-                out[16..24].copy_from_slice(&id.to_le_bytes());
-                out[24..32].copy_from_slice(&off.to_le_bytes());
-                out[32..40].copy_from_slice(&(raw_len as u64).to_le_bytes());
-                return (true, comp_len);
-            }
-        }
-    }
     out.clear();
     out.reserve(HDR + raw_len);
     let payload_size = (24 + raw_len) as u32;
-    out.extend_from_slice(&op_raw.to_le_bytes());
+    out.extend_from_slice(&op.to_le_bytes());
     out.extend_from_slice(&payload_size.to_le_bytes());
     out.extend_from_slice(&0u64.to_le_bytes());
     out.extend_from_slice(&id.to_le_bytes());
     out.extend_from_slice(&off.to_le_bytes());
     out.extend_from_slice(&(raw_len as u64).to_le_bytes());
     out.extend_from_slice(chunk);
-    (false, raw_len)
 }
 
 /// Extracts the buffer and texture IDs referenced by a `CB_COMMIT` payload so the Unix <-> TCP
@@ -429,24 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn encode_sync_frame_compresses_compressible_and_keeps_random_raw() {
+    fn encode_raw_sync_frame_encodes_header_and_payload() {
         let mut frame = Vec::new();
-        // Highly compressible UI-like buffer
-        let ui = vec![0x20u8; 16384];
-        let (comp, wire_len) = encode_sync_frame(&mut frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, 7, 4096, &ui);
-        assert!(comp && wire_len < 512);
-        assert_eq!(u32::from_le_bytes(frame[0..4].try_into().unwrap()), EV_BUF_SYNC_LZ4);
-        assert_eq!(u64::from_le_bytes(frame[32..40].try_into().unwrap()), 16384);
-        let mut decoded = vec![0u8; 16384];
-        let n = lz4_flex::block::decompress_into(&frame[40..], &mut decoded).unwrap();
-        assert_eq!(n, 16384);
-        assert_eq!(decoded, ui);
-
-        // Small buffer stays raw
-        let small = vec![0xAAu8; 256];
-        let (comp2, wire_len2) = encode_sync_frame(&mut frame, BUF_WRITE, BUF_WRITE_LZ4, 9, 0, &small);
-        assert!(!comp2 && wire_len2 == 256);
-        assert_eq!(u32::from_le_bytes(frame[0..4].try_into().unwrap()), BUF_WRITE);
-        assert_eq!(&frame[40..], &small[..]);
+        let data = vec![0x5Au8; 4096];
+        encode_raw_sync_frame(&mut frame, EV_BUF_SYNC, 7, 4096, &data);
+        assert_eq!(frame.len(), 16 + 24 + 4096);
+        assert_eq!(u32::from_le_bytes(frame[0..4].try_into().unwrap()), EV_BUF_SYNC);
+        assert_eq!(u32::from_le_bytes(frame[4..8].try_into().unwrap()), (24 + 4096) as u32);
+        assert_eq!(u64::from_le_bytes(frame[16..24].try_into().unwrap()), 7);
+        assert_eq!(u64::from_le_bytes(frame[24..32].try_into().unwrap()), 4096);
+        assert_eq!(u64::from_le_bytes(frame[32..40].try_into().unwrap()), 4096);
+        assert_eq!(&frame[40..], &data[..]);
     }
 }

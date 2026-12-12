@@ -322,9 +322,8 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
     Non-loopback binds such as `0.0.0.0:7390` for WSL 2 NAT mode require `MTLVK_ALLOW_REMOTE=1` because VKMTL over TCP
     has no authentication), and in WSL 2 set `MTLVK_REMOTE=127.0.0.1:7390` (or `MTLVK_REMOTE=auto`, which prefers a
     discovered `mtlvk.exe` via `--stdio`, then `127.0.0.1:7390`, then the WSL 2 default gateway on port `7390`) or run
-    `mtlvk --bridge <exec:mtlvk.exe|host:port|auto> <socket>`. Both modes sync 4 KiB dirty pages with adaptive LZ4
-    compression and skip readback for offscreen GPU-consumed IOSurfaces; devices explicitly set to `cpu` still render
-    on local lavapipe.
+    `mtlvk --bridge <exec:mtlvk.exe|host:port|auto> <socket>`. Both modes sync 4 KiB dirty pages and skip readback for
+    offscreen GPU-consumed IOSurfaces; devices explicitly set to `cpu` still render on local lavapipe.
 
 ## NixOS and containers
 
