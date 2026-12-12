@@ -267,9 +267,10 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
         v.push(format!("com.x86sim.nisimhost={}|mach:com.apple.CoreSimulator.NearbyInteraction", h("nisimhost")));
     }
     v.push(format!("com.x86sim.fseventsd={}|mach:com.apple.FSEvents", h("fseventsd")));
-    // Input: Apple's SimulatorHID (from the user's Xcode.xip, x86sim ctl applesim; mksimdevice points backboardd at
-    // it) registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by that registration) as a Mac's
-    // SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages (docs/protocols/SIMHID.md)
+    // Input with Apple's SimulatorHID (from the user's Xcode.xip, x86sim ctl applesim; mksimdevice points backboardd at
+    // it): it registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by that registration) as a
+    // Mac's SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages (docs/protocols/SIMHID.md).
+    // x86Sim's own SimulatorHID (host/simhid, the fallback) listens on simhid.sock itself: no job then.
     if hid {
         v.push(format!("com.x86sim.indigohid={}|mach:IndigoHIDRegistrationPort|mach:com.x86sim.indigohid.port", h("indigohid")));
     }
@@ -536,8 +537,9 @@ mod tests {
         for j in ["com.apple.homed", "com.apple.gamed", "com.apple.managedappdistributiond", "com.apple.PosterBoard", "com.apple.campo"] {
             assert!(f.drop.contains(&j.to_string()), "{j} {:?}", f.drop);
         }
-        // assistantd: the keyboard's (dictation availability); sharingd, iconservicesagent, diagnosticd: no feature's
-        for j in ["com.apple.assistantd", "com.apple.sharingd", "com.apple.iconservices.iconservicesagent", "com.apple.diagnosticd"] {
+        // assistantd: the keyboard's (dictation availability); searchd: Files' (still on); sharingd, iconservicesagent,
+        // diagnosticd: no feature's
+        for j in ["com.apple.assistantd", "com.apple.searchd", "com.apple.sharingd", "com.apple.iconservices.iconservicesagent", "com.apple.diagnosticd"] {
             assert!(!f.drop.contains(&j.to_string()), "{j}");
         }
         assert_eq!(crate::features::preset_of(&crate::features::load(&dev)).as_deref(), Some("lean"));

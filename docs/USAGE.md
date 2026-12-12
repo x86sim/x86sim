@@ -245,7 +245,7 @@ x86sim pool down --delete
   |---|---|---|---|---|
   | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
   | Widgets (chronod) | off | off | off | no home screen widgets |
-  | Search (Spotlight, searchd) | on | off | off | search shows nothing |
+  | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd) | on | off | off | Siri doesn't open |
   | Home (homed) | on | off | off | HMHomeManager never reports its homes |
   | Game Center (gamed) | on | off | off | GKLocalPlayer sign-in fails at once (GKError 6) |
