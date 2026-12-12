@@ -55,8 +55,10 @@ pub fn appimage() -> Option<PathBuf> {
     std::env::var_os("X86SIM_APP").map(PathBuf::from)
 }
 
+/// This x86Sim's version: the AppImage's (AppRun's X86SIM_VERSION), else the checkout's from git when it was built
+/// ("0.12.9-24-ga0a94e08 (checkout)": a build past the 0.12.9 tag; update.rs never compares a checkout's)
 pub fn version() -> String {
-    std::env::var("X86SIM_VERSION").unwrap_or_else(|_| format!("{} (checkout)", env!("CARGO_PKG_VERSION")))
+    std::env::var("X86SIM_VERSION").unwrap_or_else(|_| format!("{} (checkout)", env!("X86SIM_GIT_VERSION")))
 }
 
 fn on_path(cmd: &str) -> bool {
