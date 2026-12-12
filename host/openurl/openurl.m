@@ -297,6 +297,8 @@ static NSDictionary* addMedia(NSArray* paths) {
 // x86Sim: simctl ui / status_bar / pbcopy / pbpaste / keychain, language (cli/libexec/devctl.py)
 #include "devctl.m"
 
+static NSDictionary* dispatchRequest(NSDictionary* q);
+
 static void request(NSString* rest) {
 	NSRange sp = [rest rangeOfString:@" "];
 	if (sp.location == NSNotFound) return;
@@ -304,6 +306,18 @@ static void request(NSString* rest) {
 	NSData* j = [[rest substringFromIndex:sp.location + 1] dataUsingEncoding:NSUTF8StringEncoding];
 	NSDictionary* q = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil];
 	if (![q isKindOfClass:NSDictionary.class]) { answer(rid, @{ @"ok": @NO, @"error": @"bad request" }); return; }
+	// a request a handler can't take (a field of the wrong type: an Objective-C exception) is answered as an error;
+	// uncaught it ended this job, and every app command after it went unanswered until the next boot
+	NSDictionary* r;
+	@try {
+		r = dispatchRequest(q);
+	} @catch (NSException* e) {
+		r = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"%@: %@ (%@)", q[@"cmd"], e.reason ?: @"?", e.name] };
+	}
+	answer(rid, r);
+}
+
+static NSDictionary* dispatchRequest(NSDictionary* q) {
 	NSString* c = q[@"cmd"];
 	NSDictionary* r;
 	BOOL own = ownParts();
@@ -326,7 +340,7 @@ static void request(NSString* rest) {
 	}
 	else if ((r = devctlRequest(c, q))) {}
 	else r = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"unknown cmd %@", c] };
-	answer(rid, r);
+	return r;
 }
 
 // x86Sim: a Linux system call (Darling processes are Linux processes): under libarm64jit, "svc #0xfffe" is one, with

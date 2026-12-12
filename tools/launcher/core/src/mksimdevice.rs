@@ -942,9 +942,9 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     // all of it itself. X86SIM_HID=0 leaves input out.
     let hid = env.get(crate::applesim::HID_USE).and_then(crate::applesim::Hid::parse)
         .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()));
-    // the record of both choices, for later commands (applesim::recorded: health, ...)
-    sim.put(crate::applesim::HID_USE, hid.record());
-    sim.put(crate::applesim::BRIDGE_USE, bridge.record());
+    // the record of both choices, for later commands (applesim::recorded: health, ...): in the sim.env file only (below),
+    // not in the device's processes' environment
+    let records = format!("{}={}\n{}={}\n", crate::applesim::HID_USE, hid.record(), crate::applesim::BRIDGE_USE, bridge.record());
     match hid {
         crate::applesim::Hid::Apple(hid) => match host("host/indigohid/X86SimHinge.framework").filter(|_| disp > 1) {
             Some(hinge) => {
@@ -988,7 +988,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         bootstrap.extend(dict([("LogIPC", true.into()), ("LogAllBootstrapErrors", true.into())]));
     }
     write_xml(&data.join("var/run/launchd_bootstrap.plist"), bootstrap)?;
-    std::fs::write(dev.join("sim.env"), sim.0.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
+    std::fs::write(dev.join("sim.env"), sim.0.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>() + &records)?;
     // the last boot's leftovers: its orientation (the device boots upright), Web Inspector and simax sockets
     let _ = std::fs::remove_file(data.join("orientation"));
     let rwi = rwi_socket(&ring, &udid);

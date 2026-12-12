@@ -20,14 +20,24 @@ static NSDictionary* ownFail(NSString* what, NSError* err) {
 		@"nserror": jsonable(err) };
 }
 
+// a request's field of the expected class, else nil (a request is JSON from the host: anything can come)
+static id ownField(NSDictionary* q, NSString* key, Class c) {
+	id v = q[key];
+	return [v isKindOfClass:c] ? v : nil;
+}
+
 static NSString* ownAppForURL(NSURL* url) {
 	id w = MSG(id, id, SEL)(NSClassFromString(@"LSApplicationWorkspace"), sel_getUid("defaultWorkspace"));
 	NSArray* apps = MSG(id, id, SEL, id)(w, sel_getUid("applicationsAvailableForHandlingURLScheme:"), url.scheme);
 	for (id proxy in apps) {
 		NSString* bid = MSG(id, id, SEL)(proxy, sel_getUid("bundleIdentifier"));
-		if (bid.length) return bid;
+		if ([bid isKindOfClass:NSString.class] && bid.length) return bid;
 	}
-	if ([url.scheme hasPrefix:@"http"]) return @"com.apple.mobilesafari";
+	// web links: Safari, where there is one (no Safari on an Apple TV or a watch: LaunchServices' error 115 there)
+#if !TARGET_OS_TV && !TARGET_OS_WATCH
+	NSString* s = url.scheme.lowercaseString;
+	if ([s isEqual:@"http"] || [s isEqual:@"https"]) return @"com.apple.mobilesafari";
+#endif
 	return nil;
 }
 
@@ -120,6 +130,7 @@ static void ownUninstall(NSString* bid) {
 // FrontBoard had answered). So the answer also waits for FrontBoard's completion, up to 1 s more.
 // Not running: the Bridge's own answer (NSPOSIXErrorDomain 3, "found nothing to terminate": rbsTerminateApp's).
 static NSDictionary* ownTerminate(NSString* bid) {
+	if (![bid isKindOfClass:NSString.class] || !bid.length) return @{ @"ok": @NO, @"error": @"no bundle id" };
 	if (!bridgeRunning(bid)) return rbsTerminateApp(bid);
 	dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
 	id svc = MSG(id, id, SEL)(NSClassFromString(@"FBSSystemService"), sel_getUid("sharedService"));
@@ -166,8 +177,16 @@ static NSDictionary* ownTerminate(NSString* bid) {
 // suspended: in the background (__ActivateSuspended, the Bridge's activate_suspended); url: launched with it
 // (__PayloadURL, the Bridge's payload_url); terminate: terminate_running_process.
 static NSDictionary* ownLaunch(NSDictionary* q) {
-	NSString* bid = q[@"bundle"];
-	if (![bid isKindOfClass:NSString.class] || !bid.length) return @{ @"ok": @NO, @"error": @"no bundle id" };
+	NSString* bid = ownField(q, @"bundle", NSString.class);
+	if (!bid.length) return @{ @"ok": @NO, @"error": @"no bundle id" };
+	if ((q[@"args"] && !ownField(q, @"args", NSArray.class)) || (q[@"env"] && !ownField(q, @"env", NSDictionary.class)) ||
+		(q[@"stdout"] && !ownField(q, @"stdout", NSString.class)) || (q[@"stderr"] && !ownField(q, @"stderr", NSString.class)))
+		return @{ @"ok": @NO, @"error": @"launch: args is a list, env an object, stdout / stderr paths" };
+	NSMutableArray* args = [NSMutableArray array];
+	for (id a in ownField(q, @"args", NSArray.class)) [args addObject:[a description]];
+	NSMutableDictionary* env = [NSMutableDictionary dictionary];
+	NSDictionary* qenv = ownField(q, @"env", NSDictionary.class);
+	for (id k in qenv) env[[k description]] = [qenv[k] description];
 	if ([q[@"terminate"] boolValue] && bridgeRunning(bid)) ownTerminate(bid);
 	NSMutableDictionary* d = [@{ @"__UnlockDevice": @YES, @"__ActivateSuspended": @([q[@"suspended"] boolValue]) } mutableCopy];
 	if ([q[@"url"] isKindOfClass:NSString.class]) {
@@ -176,8 +195,8 @@ static NSDictionary* ownLaunch(NSDictionary* q) {
 		d[@"__PayloadURL"] = u;
 	}
 	NSMutableDictionary* dbg = [NSMutableDictionary new];
-	if ([q[@"args"] count]) d[@"__Arguments"] = dbg[@"__Arguments"] = q[@"args"];
-	if ([q[@"env"] count]) dbg[@"__Environment"] = q[@"env"];
+	if (args.count) d[@"__Arguments"] = dbg[@"__Arguments"] = args;
+	if (env.count) dbg[@"__Environment"] = env;
 	if (q[@"stdout"]) dbg[@"__StandardOutPath"] = devPath(q[@"stdout"]);
 	if (q[@"stderr"]) dbg[@"__StandardErrorPath"] = devPath(q[@"stderr"]);
 	// with __WaitForDebugger FrontBoard answers only once the app runs (after a debugger resumed it): don't hold this
@@ -253,7 +272,9 @@ static NSDictionary* ownContainer(NSString* bid) {
 // +[UNNotificationRequest requestWithIdentifier:pushPayload:bundleIdentifier:] added through a UNUserNotificationCenter
 // for that bundle (entitlement com.apple.private.usernotifications.notification-simulator)
 static NSDictionary* ownPush(NSString* bid, NSDictionary* payload) {
-	NSDictionary* aps = [payload isKindOfClass:NSDictionary.class] ? payload[@"aps"] : nil;
+	if (![bid isKindOfClass:NSString.class] || !bid.length || ![payload isKindOfClass:NSDictionary.class])
+		return @{ @"ok": @NO, @"error": @"push: a bundle id and a payload object" };
+	NSDictionary* aps = payload[@"aps"];
 	if ([aps isKindOfClass:NSDictionary.class] && [aps[@"content-available"] isKindOfClass:NSNumber.class] && [aps[@"content-available"] boolValue])
 		ownLaunch(@{ @"bundle": bid ?: @"", @"suspended": @YES });
 	dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", RTLD_NOW);

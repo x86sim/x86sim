@@ -915,7 +915,9 @@ impl Boot {
         if self.platform != "ios" || self.cfg.var("A64_BOOTSTRAP_DONE") == "1" {
             pre += "SIMHOST_BOOTSTRAP_DONE=1 ";
         }
-        let envs: String = senv.iter().map(|l| format!("\"{l}\" ")).collect();
+        // (sim.env's records of the boot's choices are for x86sim's own commands, not launchd_sim's environment)
+        let records = [crate::applesim::HID_USE, crate::applesim::BRIDGE_USE].map(|k| format!("{k}="));
+        let envs: String = senv.iter().filter(|l| !records.iter().any(|r| l.starts_with(r.as_str()))).map(|l| format!("\"{l}\" ")).collect();
         let cmd = format!(
             "{pre}exec \"{DV}{}/host/simhost/simhost\" /usr/bin/env {envs}{} \"{DV}{}/sbin/launchd_sim\" \"{DV}{}/data/var/run/launchd_bootstrap.plist\"\n",
             root.display(),
