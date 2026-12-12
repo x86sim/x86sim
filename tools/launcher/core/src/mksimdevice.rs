@@ -698,17 +698,32 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let _ = std::fs::remove_dir_all(&angels);
     std::fs::create_dir_all(&angels)?;
     let ring = frame_ring(env, &dev);
+    // simctl's app commands: Apple's CoreSimulatorBridge or x86Sim's own in host/openurl (applesim::bridge), as the boot
+    // chose it (BRIDGE_USE: the parts may have changed since its check), else decided here (device create, ...). Apple's
+    // parts gone in between (a concurrent download-xcode replacing them): x86Sim's own, so the phone still has them
+    let bridge = env.get(crate::applesim::BRIDGE_USE).and_then(crate::applesim::Bridge::parse)
+        .unwrap_or_else(|| crate::applesim::bridge(platform.key(), env.get("X86SIM_BRIDGE").unwrap_or_default()));
+    let bridge = match bridge {
+        crate::applesim::Bridge::Apple(p) if !p.join("Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist").is_file() => crate::applesim::Bridge::Own,
+        b => b,
+    };
     let mut flags = Flags { runtime: &runtime, data: &data, domains: HashMap::new() };
     for job in jobs {
         match Job::parse(job) {
             Job::Runtime(label) => runtime_job(&c, &mut flags, label, &angels, &udid, &ring)?,
-            Job::Ours { label, program, args, mach, env: envs, load } => LaunchJob {
+            Job::Ours { label, program, args, mach, env: mut envs, load } => LaunchJob {
                 run_at_load: Some(load || mach.is_empty()),
                 // X86SIM_KEEPALIVE=1: respawn every 10 s (to attach debuggers)
                 keep_alive: Some(env.is("X86SIM_KEEPALIVE", "1")),
                 throttle_interval: Some(10),
                 mach_services: services(mach),
-                environment_variables: envs.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+                // host/openurl serves the app commands through the Bridge chosen above (X86SIM_BRIDGE=apple|own|none)
+                environment_variables: {
+                    if label == "com.x86sim.openurl" {
+                        envs.insert("X86SIM_BRIDGE", bridge.job_mode());
+                    }
+                    envs.into_iter().map(|(k, v)| (k.into(), v.into())).collect()
+                },
                 ..c.job(label, std::iter::once(c.program(&std::path::absolute(program)?)).chain(args.iter().map(|a| a.to_string())).collect())
             }
             .write(&daemons)?,
@@ -716,11 +731,10 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
 
     // Apple's CoreSimulatorBridge (the user's Xcode.xip) as the device's job, as CoreSimulator adds it: simctl's launch,
-    // install, openurl talk to its host_support. X86SIM_BRIDGE=0 leaves it out.
-    let pdir = crate::applesim::platform_dir(platform.key());
-    let bridge = pdir.join("Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist");
-    if !env.is("X86SIM_BRIDGE", "0") && bridge.is_file() {
-        let mut v = Value::from_file(&bridge)?;
+    // install, openurl talk to its host_support. Without it (not set up, X86SIM_BRIDGE=own or 0) host/openurl serves
+    // them with x86Sim's own code.
+    if let crate::applesim::Bridge::Apple(pdir) = &bridge {
+        let mut v = Value::from_file(pdir.join("Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist"))?;
         if let Some(p) = v.as_dictionary_mut() {
             if let Some(a) = p.get_mut("ProgramArguments").and_then(Value::as_array_mut).and_then(|a| a.first_mut()) {
                 *a = c.program(&pdir.join("usr/libexec/CoreSimulatorBridge")).into();
@@ -921,11 +935,17 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if let Some(fb) = host("host/simfb/SimFramebuffer.framework/SimFramebuffer") {
         sim.put("SIMULATOR_FRAMEBUFFER_FRAMEWORK", fb);
     }
-    // backboardd's SimulatorHID (applesim::hid, decided at every boot; the boot passes its choice as X86SIM_HID):
-    // Apple's from the user's Xcode.xip when it is set up, with host/indigohid as its host side (the boot's job), and a
-    // device with two integrated displays (iPhone Duo) gets host/indigohid's hinge bundle, which runs Apple's and adds
-    // the hinge; else x86Sim's own (host/simhid), which does all of it itself. X86SIM_HID=0 leaves input out.
-    match crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()) {
+    // backboardd's SimulatorHID (applesim::hid, decided at every boot; the boot passes its choice, path and all, as
+    // HID_USE; else decided here from X86SIM_HID): Apple's from the user's Xcode.xip when it is set up, with
+    // host/indigohid as its host side (the boot's job), and a device with two integrated displays (iPhone Duo) gets
+    // host/indigohid's hinge bundle, which runs Apple's and adds the hinge; else x86Sim's own (host/simhid), which does
+    // all of it itself. X86SIM_HID=0 leaves input out.
+    let hid = env.get(crate::applesim::HID_USE).and_then(crate::applesim::Hid::parse)
+        .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()));
+    // the record of both choices, for later commands (applesim::recorded: health, ...)
+    sim.put(crate::applesim::HID_USE, hid.record());
+    sim.put(crate::applesim::BRIDGE_USE, bridge.record());
+    match hid {
         crate::applesim::Hid::Apple(hid) => match host("host/indigohid/X86SimHinge.framework").filter(|_| disp > 1) {
             Some(hinge) => {
                 sim.put("SIMULATOR_HID_SYSTEM_MANAGER", hinge);

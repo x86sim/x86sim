@@ -97,8 +97,9 @@ pub fn check(r: Value, what: &str) -> Result<Value> {
     Ok(r)
 }
 
-/// An answer of Apple's CoreSimulatorBridge (host/openurl bridge.m): its error as simctl prints it ("Simulator device
-/// failed to <verb> <bid>.", the failure reason, the Bridge's error underneath) with simctl's exit status
+/// An answer of Apple's CoreSimulatorBridge (host/openurl bridge.m) or x86Sim's own (own.m): its error as simctl
+/// prints it ("Simulator device failed to <verb> <bid>.", the failure reason, the Bridge's error underneath) with
+/// simctl's exit status
 pub fn check_bridge(r: Value, verb: &str, bid: Option<&str>) -> Result<Value> {
     let Some(e) = r.get("nserror").filter(|e| !ok(&r) && e.is_object()) else { return check(r, verb) };
     let dom = e["error_domain"].as_str().unwrap_or("?");
@@ -268,6 +269,18 @@ pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
         pid = pidof(dev, b, 5.0)?.map(|p| p as i64).with_context(|| format!("x86sim launch: {b}: no process started (pid -1); see x86sim app-state {b} / x86sim logs {b}"))?;
     }
     Ok(pid)
+}
+
+/// Opens a URL as `simctl openurl` (in the app that claims its scheme; http/https: Safari) and waits for the device's
+/// answer: one it cannot open (no app for the scheme, LaunchServices refusing, no CoreSimulatorBridge with x86Sim's own
+/// off, ...) is an error, as simctl's "Simulator device failed to open <url>."
+pub fn open_url(dev: &Dev, url: &str) -> Result<()> {
+    // (x86Sim's own waits up to 120 s for FrontBoard on arm64; the Bridge's open_url up to 120 s)
+    let r = request(dev, "openurl", json!({"url": url}), 130)?;
+    if r["nserror"].is_object() {
+        return check_bridge(r, "open", Some(url)).map(|_| ());
+    }
+    check(r, "openurl").map(|_| ())
 }
 
 /// Stops a running app (simctl terminate)
