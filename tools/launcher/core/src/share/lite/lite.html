@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x86Sim Lite</title>
+  <link rel="stylesheet" href="/lite.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <strong>x86Sim</strong><span class="tag">Lite</span>
+      <a class="link" href="/" title="Open full interactive Hub">Full Hub ↗</a>
+    </div>
+    <div class="metrics" id="metrics">Loading host…</div>
+    <div class="bar-right">
+      <select id="poll" title="Refresh interval">
+        <option value="3000" selected>3s</option>
+        <option value="5000">5s</option>
+        <option value="10000">10s</option>
+        <option value="0">Manual</option>
+      </select>
+      <button id="refresh" type="button">↻</button>
+    </div>
+  </header>
+
+  <section class="controls">
+    <div class="pills" id="filters">
+      <button type="button" data-f="running" class="on">Running <span id="c-running">0</span></button>
+      <button type="button" data-f="leased">Leased <span id="c-leased">0</span></button>
+      <button type="button" data-f="off">Off <span id="c-off">0</span></button>
+      <button type="button" data-f="all">All <span id="c-all">0</span></button>
+    </div>
+    <div class="right-ctl">
+      <input id="q" type="search" placeholder="Filter name, model, holder…" autocomplete="off">
+      <div class="pills" id="views">
+        <button type="button" data-v="grid" class="on" title="Visible-only ETag thumbnails">Grid</button>
+        <button type="button" data-v="table" title="Text only (zero image CPU)">Table</button>
+      </div>
+    </div>
+  </section>
+
+  <main id="root" class="grid"></main>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <strong id="m-title"></strong>
+          <span id="m-meta" class="muted"></span>
+        </div>
+        <div class="modal-actions" id="m-actions"></div>
+      </div>
+      <div class="modal-body">
+        <img id="m-img" alt="Live screen">
+      </div>
+    </div>
+  </div>
+
+  <script src="/lite.js"></script>
+</body>
+</html>

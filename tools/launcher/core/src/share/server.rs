@@ -75,8 +75,18 @@ fn web_build() -> String {
     .clone()
 }
 
-/// Dashboard thumbnails: (device, width) -> (made at, JPEG)
-type Thumbs = HashMap<(String, u32), (Instant, Vec<u8>)>;
+/// Dashboard thumbnails: (device, width) -> (made at, frame seq, rotation, JPEG)
+type Thumbs = HashMap<(String, u32), (Instant, u64, u32, Vec<u8>)>;
+
+const LITE_HTML: &[u8] = include_bytes!("lite/lite.html");
+const LITE_CSS: &[u8] = include_bytes!("lite/lite.css");
+const LITE_JS: &[u8] = include_bytes!("lite/lite.js");
+const LITE_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+fn etag_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(h) = header else { return false };
+    h.split(',').map(str::trim).any(|v| v == "*" || v == etag || v.strip_prefix("W/") == Some(etag))
+}
 
 pub struct Server {
     pub opts: Options,
@@ -248,6 +258,7 @@ pub(super) fn respond(s: &mut TcpStream, code: u16, ctype: &str, extra: &[(&str,
         200 => "OK",
         204 => "No Content",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -255,9 +266,11 @@ pub(super) fn respond(s: &mut TcpStream, code: u16, ctype: &str, extra: &[(&str,
         409 => "Conflict",
         _ => "Error",
     };
+    let has_cc = extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control"));
     let mut h = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n",
-        body.len()
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n{}Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n",
+        body.len(),
+        if has_cc { "" } else { "Cache-Control: no-store\r\n" }
     );
     for (k, v) in extra {
         h.push_str(&format!("{k}: {v}\r\n"));
@@ -865,6 +878,15 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             }
             return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map(|f| f.1).unwrap_or_default());
         }
+        "/lite" | "/lite/" => {
+            let mut extra = vec![("Content-Security-Policy", LITE_CSP.to_string())];
+            if let (Some(t), Some(_)) = (req.query.get("t"), srv.grant(&req)) {
+                extra.push(token_cookie(&req, t));
+            }
+            return respond(&mut s, 200, "text/html; charset=utf-8", &extra, LITE_HTML);
+        }
+        "/lite.css" => return respond(&mut s, 200, "text/css; charset=utf-8", &[("Cache-Control", "public, max-age=300".into())], LITE_CSS),
+        "/lite.js" => return respond(&mut s, 200, "application/javascript; charset=utf-8", &[("Cache-Control", "public, max-age=300".into())], LITE_JS),
         "/favicon.ico" => return respond(&mut s, 204, "image/x-icon", &[], b""),
         _ => {}
     }
@@ -1008,17 +1030,28 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
                 "thumb.jpg" => {
                     let w: u32 = req.query.get("w").and_then(|v| v.parse().ok()).unwrap_or(240).clamp(64, 720);
                     let key = (inst.id.clone(), w);
-                    let cached = srv.thumbs.lock().unwrap().get(&key).filter(|(t, _)| t.elapsed() < Duration::from_millis(900)).map(|(_, b)| b.clone());
-                    let jpg = cached.or_else(|| {
-                        let j = video::snapshot_jpeg(&inst, w, 70)?;
-                        let mut t = srv.thumbs.lock().unwrap();
-                        // stale ones go (a widths sweep otherwise kept hundreds of JPEGs a phone)
-                        t.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(10));
-                        t.insert(key, (Instant::now(), j.clone()));
-                        Some(j)
-                    });
-                    match jpg {
-                        Some(j) => respond(&mut s, 200, "image/jpeg", &[], &j),
+                    // Zero-CPU fast path: check the ring's atomic sequence number + rotation before scaling/encoding.
+                    // Unchanged frames return 304 Not Modified (or reuse the cached JPEG indefinitely with no re-encode).
+                    let cur = video::frame_seq_and_rot(&inst);
+                    if let Some((seq, rot)) = cur {
+                        let etag = format!("\"s{seq}-r{rot}-w{w}\"");
+                        let hdrs = [("ETag", etag.clone()), ("Cache-Control", "no-cache".into())];
+                        if etag_matches(req.headers.get("if-none-match").map(String::as_str), &etag) {
+                            return respond(&mut s, 304, "image/jpeg", &hdrs, b"");
+                        }
+                        if let Some(j) = srv.thumbs.lock().unwrap().get(&key).filter(|(_, s0, r0, _)| *s0 == seq && *r0 == rot).map(|(_, _, _, b)| b.clone()) {
+                            return respond(&mut s, 200, "image/jpeg", &hdrs, &j);
+                        }
+                    }
+                    let encoded = video::snapshot_jpeg_with_seq(&inst, w, 70);
+                    match encoded {
+                        Some((seq, rot, j)) => {
+                            let etag = format!("\"s{seq}-r{rot}-w{w}\"");
+                            let mut t = srv.thumbs.lock().unwrap();
+                            t.retain(|_, (at, _, _, _)| at.elapsed() < Duration::from_secs(60));
+                            t.insert(key, (Instant::now(), seq, rot, j.clone()));
+                            respond(&mut s, 200, "image/jpeg", &[("ETag", etag), ("Cache-Control", "no-cache".into())], &j);
+                        }
                         None => respond(&mut s, 204, "image/jpeg", &[], b""),
                     }
                 }
@@ -2035,5 +2068,32 @@ mod tests {
         assert_eq!(pct_decode("a%20b+c%2F"), "a b c/");
         assert_eq!(host_only("[::1]:7380"), "[::1]");
         assert!(is_loopback_name("localhost:1"));
+    }
+
+    #[test]
+    fn lite_dashboard_and_etag_matching() {
+        assert!(etag_matches(Some("\"s42-r0-w220\""), "\"s42-r0-w220\""));
+        assert!(etag_matches(Some("W/\"s42-r0-w220\""), "\"s42-r0-w220\""));
+        assert!(etag_matches(Some("\"other\", \"s42-r0-w220\""), "\"s42-r0-w220\""));
+        assert!(etag_matches(Some("*"), "\"s42-r0-w220\""));
+        assert!(!etag_matches(Some("\"s41-r0-w220\""), "\"s42-r0-w220\""));
+        assert!(!etag_matches(None, "\"s42-r0-w220\""));
+
+        let srv = Server::new(Options::default(), 0);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let s2 = srv.clone();
+        std::thread::spawn(move || run(s2, l));
+
+        let (code, body) = raw(port, "GET /lite HTTP/1.1", "");
+        assert_eq!(code, 200);
+        assert!(body.contains("x86Sim Lite"), "{body}");
+        let (c_css, css) = raw(port, "GET /lite.css HTTP/1.1", "");
+        assert_eq!(c_css, 200);
+        assert!(css.contains(".grid"), "{css}");
+        let (c_js, js) = raw(port, "GET /lite.js HTTP/1.1", "");
+        assert_eq!(c_js, 200);
+        assert!(js.contains("If-None-Match"), "{js}");
+        srv.stop.store(true, Ordering::Relaxed);
     }
 }
