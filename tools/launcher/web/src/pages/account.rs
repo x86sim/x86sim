@@ -36,6 +36,8 @@ pub struct Acct {
     pub downloads: String,
     pub signing_ok: bool,
     pub signing_line: String,
+    /// why the last sign-in's xtool part didn't work
+    pub signing_error: Option<String>,
     pub apple_id: String,
     pub signed_in_on: String,
     pub trusted_until: String,
@@ -65,6 +67,7 @@ pub fn acct(v: &Value) -> Acct {
         downloads: g("downloads"),
         signing_ok: s && st["signing_ok"] == true,
         signing_line: g("signing_line"),
+        signing_error: v["signing_error"].as_str().filter(|e| !e.is_empty()).map(String::from),
         apple_id: if s && st["signed_in"] == true { g("apple_id") } else { v["apple_id"].as_str().unwrap_or("").to_string() },
         signed_in_on: g("signed_in_on"),
         trusted_until: g("trusted_until"),
@@ -96,7 +99,7 @@ fn Terms(a: Acct, post: EventHandler<(&'static str, Value)>) -> Element {
 /// The sign-in's steps after the terms: a running sign-in (its line, the code, a choice), its error, or the form.
 /// `form`: show the form (otherwise only a running sign-in shows). `xtool_only`: offer xtool's sign-in alone.
 #[component]
-pub fn SignIn(a: Acct, post: EventHandler<(&'static str, Value)>, #[props(default)] form: bool, #[props(default)] xtool_only: bool) -> Element {
+pub fn SignIn(a: Acct, post: EventHandler<(&'static str, Value)>, #[props(default)] form: bool, #[props(default)] xtool_only: bool, #[props(default)] xtool: bool) -> Element {
     let mut id = use_signal(|| None::<String>);
     let mut pw = use_signal(String::new);
     let mut code = use_signal(String::new);
@@ -169,7 +172,7 @@ pub fn SignIn(a: Acct, post: EventHandler<(&'static str, Value)>, #[props(defaul
             }
         } else if form {
             // one sign-in for both: the developer downloads, and xtool's (signing) with the same password entry
-            form { "aria-label": "Apple Account sign-in", class: "divide-y", autocomplete: "on", onsubmit: move |e| { e.prevent_default(); login(false) },
+            form { "aria-label": if xtool { "xtool sign-in" } else { "Apple Account sign-in" }, class: "divide-y", autocomplete: "on", onsubmit: move |e| { e.prevent_default(); login(xtool) },
                 div { class: "grid grid-cols-1 gap-4 p-4 sm:grid-cols-2",
                     FormField { label: "Apple ID", tip: "Any free Apple ID", for_id: "acct-id",
                         input { id: "acct-id", class: "input", r#type: "email", name: "username", spellcheck: "false", required: true, autocomplete: "username", placeholder: "you@example.com", value: "{apple_id}", oninput: move |e| id.set(Some(e.value())) }
@@ -179,8 +182,8 @@ pub fn SignIn(a: Acct, post: EventHandler<(&'static str, Value)>, #[props(defaul
                     }
                 }
                 CardFooter {
-                    if xtool_only { Tip { text: "Signing only (xtool): device builds and installs", button { class: "btn outline sm", r#type: "button", disabled: !ready, onclick: move |_| l2(true), "Sign in xtool only" } } }
-                    button { class: "btn sm", r#type: "submit", disabled: !ready, Icon { name: "log-in" } if a.expired { "Sign in again" } else { "Sign in" } }
+                    if xtool_only && !xtool { Tip { text: "Signing only (xtool): device builds and installs", button { class: "btn outline sm", r#type: "button", disabled: !ready, onclick: move |_| l2(true), "Sign in xtool only" } } }
+                    button { class: "btn sm", r#type: "submit", disabled: !ready, Icon { name: "log-in" } if xtool { "Sign in xtool" } else if a.expired { "Sign in again" } else { "Sign in" } }
                 }
             }
         }
@@ -201,6 +204,7 @@ fn AcctFacts(a: Acct) -> Element {
                 if a.signed_in { KV { k: "Next sign-in", v: next, tip: "Apple ends the session after about a day; Download Xcode signs in again" } }
                 KV { k: "Signing", v: signing, tip: "xtool: device builds and installs; its sign-in lasts about a year" }
             }
+            if let Some(e) = a.signing_error.clone().filter(|_| !a.signing_ok) { div { class: "mt-2", ErrorLine { text: format!("xtool: {e}") } } }
         }
     }
 }
@@ -246,11 +250,13 @@ pub fn AccountSection() -> Element {
     // Check pressed: busy at once (the server's own "checking" comes with the next poll), at least a moment
     let mut clicked = use_signal(|| false);
     let mut want_form = use_signal(|| false);
+    // the form for xtool's sign-in alone (Sign in xtool)
+    let mut xtool_form = use_signal(|| false);
     let Some(v) = data.get() else { return rsx! { Section { title: "Apple Account", div { class: "p-4", Busy { text: "Checking the Apple Account…" } } } } };
     let a = acct(&v);
-    let show_form = a.terms_ok && (!a.signed_in || a.expired || (a.known && !a.signing_ok) || want_form());
+    let show_form = a.terms_ok && (!a.signed_in || a.expired || want_form() || xtool_form());
     let xtool_only = a.signed_in && !a.expired && !a.signing_ok;
-    let p = EventHandler::new(move |(w, b): (&'static str, Value)| { if w == "login" { want_form.set(false) } post(w, b) });
+    let p = EventHandler::new(move |(w, b): (&'static str, Value)| { if w == "login" { want_form.set(false); xtool_form.set(false) } post(w, b) });
     rsx! {
         Section { title: "Apple Account",
             actions: rsx! {
@@ -275,13 +281,14 @@ pub fn AccountSection() -> Element {
                 Row { icon: (if a.expired { "user-round" } else { "user-round-check" }), title: a.apple_id.clone(), detail: format!("Signed in {}", a.signed_in_on),
                     tip: if a.store == "keyring" { "Kept in the Secret Service keyring" } else { "Kept in a 0600 file in ~/.config/x86sim" },
                     trailing: rsx! {
-                        if !show_form && !a.running { button { class: "btn outline sm", r#type: "button", onclick: move |_| want_form.set(true), "Sign in again" } }
+                        if !show_form && !a.running && xtool_only { Tip { text: "Signing (xtool) with this Apple ID: device builds and installs", button { class: "btn outline sm", r#type: "button", onclick: move |_| xtool_form.set(true), "Sign in xtool" } } }
+                        else if !show_form && !a.running { button { class: "btn outline sm", r#type: "button", onclick: move |_| want_form.set(true), "Sign in again" } }
                         Tip { text: "Forgets the session; xtool's sign-in stays", button { class: "btn outline sm", r#type: "button", onclick: move |_| post("logout", json!({})), "Sign out" } }
                     }
                 }
             } else if !a.known { div { class: "px-4 py-3", Busy { text: "Checking the Apple Account…" } } }
             if a.known { AcctFacts { a: a.clone() } }
-            SignIn { a: a.clone(), post: p, form: show_form, xtool_only }
+            SignIn { a: a.clone(), post: p, form: show_form, xtool_only, xtool: xtool_form() && !want_form() }
         }
     }
 }
