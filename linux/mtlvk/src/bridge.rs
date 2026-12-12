@@ -233,7 +233,7 @@ struct MappedBuf {
     shadow: Vec<u8>,
 }
 
-// SAFETY: `MappedBuf` owns a `MAP_SHARED` mapping and is only accessed while holding `BridgeConn::mirrors`.
+// SAFETY: `MappedBuf` owns a `MAP_SHARED` mapping and is only accessed while holding its `Mutex`.
 unsafe impl Send for MappedBuf {}
 
 impl Drop for MappedBuf {
@@ -291,8 +291,32 @@ impl MappedBuf {
     }
 }
 
+#[derive(Default)]
+struct BridgeMirrors {
+    by_id: HashMap<u64, Arc<Mutex<MappedBuf>>>,
+    /// Deduplicates mappings of the same guest memfd `(dev, ino, off, length)` across buffer IDs,
+    /// matching `State::shared_remote_mirrors` on the remote server 1:1 so secondary `BUF_NEW`s over
+    /// an already-synced IOSurface never bounce stale shadow diffs back over TCP.
+    by_key: HashMap<(u64, u64, u64, u64), (Arc<Mutex<MappedBuf>>, usize)>,
+    id_keys: HashMap<u64, (u64, u64, u64, u64)>,
+}
+
+impl BridgeMirrors {
+    fn remove_id(&mut self, id: u64) {
+        self.by_id.remove(&id);
+        if let Some(k) = self.id_keys.remove(&id) {
+            if let Some((_, count)) = self.by_key.get_mut(&k) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.by_key.remove(&k);
+                }
+            }
+        }
+    }
+}
+
 struct BridgeConn {
-    mirrors: Mutex<HashMap<u64, MappedBuf>>,
+    mirrors: Mutex<BridgeMirrors>,
 }
 
 impl BridgeConn {
@@ -316,9 +340,13 @@ impl BridgeConn {
     }
 
     fn push_all_dirty(&self, tcp: &mut TcpStream, scratch: &mut Vec<u8>) -> std::io::Result<()> {
-        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (&id, m) in map.iter_mut() {
-            Self::push_dirty_buf(tcp, scratch, id, m)?;
+        let items: Vec<(u64, Arc<Mutex<MappedBuf>>)> = {
+            let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.by_id.iter().map(|(&id, m)| (id, m.clone())).collect()
+        };
+        for (id, arc) in items {
+            let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::push_dirty_buf(tcp, scratch, id, &mut m)?;
         }
         Ok(())
     }
@@ -327,11 +355,13 @@ impl BridgeConn {
         if ids.is_empty() {
             return Ok(());
         }
-        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for &id in ids {
-            if let Some(m) = map.get_mut(&id) {
-                Self::push_dirty_buf(tcp, scratch, id, m)?;
-            }
+        let items: Vec<(u64, Arc<Mutex<MappedBuf>>)> = {
+            let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            ids.iter().filter_map(|&id| map.by_id.get(&id).map(|m| (id, m.clone()))).collect()
+        };
+        for (id, arc) in items {
+            let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::push_dirty_buf(tcp, scratch, id, &mut m)?;
         }
         Ok(())
     }
@@ -343,18 +373,20 @@ impl BridgeConn {
             if (op == EV_BUF_SYNC || op == EV_BUF_SYNC_LZ4) && body.len() >= 24 {
                 let mut r = Rd::new(&body);
                 let (id, off, raw_len) = (r.u64(), r.u64() as usize, r.u64() as usize);
-                if op == EV_BUF_SYNC {
-                    let data = r.bytes(raw_len);
-                    if !r.short {
-                        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(m) = map.get_mut(&id) {
+                let target = {
+                    let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    map.by_id.get(&id).cloned()
+                };
+                if let Some(arc) = target {
+                    if op == EV_BUF_SYNC {
+                        let data = r.bytes(raw_len);
+                        if !r.short {
+                            let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             m.write_synced(off, data);
                         }
-                    }
-                } else {
-                    let comp = r.rest();
-                    let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(m) = map.get_mut(&id) {
+                    } else {
+                        let comp = r.rest();
+                        let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         m.write_synced_lz4(off, raw_len, comp);
                     }
                 }
@@ -395,8 +427,36 @@ impl BridgeConn {
                     let (dev, ino) = if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 { (st.st_dev as u64, st.st_ino as u64) } else { (0, 0) };
 
                     if shared != 0 {
-                        match MappedBuf::map_memfd(&fd, off, length) {
-                            Ok(m) => {
+                        let dedup_key = (dev != 0 || ino != 0).then_some((dev, ino, off, length));
+                        let reused = dedup_key.and_then(|dk| {
+                            let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            map.remove_id(id);
+                            if let Some((arc, count)) = map.by_key.get_mut(&dk) {
+                                *count += 1;
+                                let arc = arc.clone();
+                                map.by_id.insert(id, arc.clone());
+                                map.id_keys.insert(id, dk);
+                                Some(arc)
+                            } else {
+                                None
+                            }
+                        });
+                        let mapped = match reused {
+                            Some(arc) => Ok((arc, true)),
+                            None => MappedBuf::map_memfd(&fd, off, length).map(|m| {
+                                let arc = Arc::new(Mutex::new(m));
+                                let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                map.remove_id(id);
+                                map.by_id.insert(id, arc.clone());
+                                if let Some(dk) = dedup_key {
+                                    map.by_key.insert(dk, (arc.clone(), 1));
+                                    map.id_keys.insert(id, dk);
+                                }
+                                (arc, false)
+                            }),
+                        };
+                        match mapped {
+                            Ok((arc, was_reused)) => {
                                 drop(fd);
                                 // Extended BUF_NEW: has_fd=0, shared=1, + trailing (dev, ino).
                                 let mut ext = Vec::with_capacity(56);
@@ -408,9 +468,12 @@ impl BridgeConn {
                                 if send_frame(&mut tcp, BUF_NEW, seq, &ext).is_err() {
                                     break;
                                 }
-                                let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let entry = map.entry(id).insert_entry(m).into_mut();
-                                let initial_ok = if entry.as_slice().iter().any(|&b| b != 0) { Self::push_dirty_buf(&mut tcp, &mut scratch, id, entry).is_ok() } else { true };
+                                let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let initial_ok = if was_reused || m.as_slice().iter().any(|&b| b != 0) {
+                                    Self::push_dirty_buf(&mut tcp, &mut scratch, id, &mut m).is_ok()
+                                } else {
+                                    true
+                                };
                                 if !initial_ok {
                                     break;
                                 }
@@ -435,9 +498,13 @@ impl BridgeConn {
                 let tex_id = u64::from_le_bytes(body[0..8].try_into().unwrap());
                 let buf_id = u64::from_le_bytes(body[8..16].try_into().unwrap());
                 tex_buf.insert(tex_id, buf_id);
-                let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(m) = map.get_mut(&buf_id) {
-                    if Self::push_dirty_buf(&mut tcp, &mut scratch, buf_id, m).is_err() {
+                let target = {
+                    let map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    map.by_id.get(&buf_id).cloned()
+                };
+                if let Some(arc) = target {
+                    let mut m = arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if Self::push_dirty_buf(&mut tcp, &mut scratch, buf_id, &mut m).is_err() {
                         break;
                     }
                 }
@@ -467,7 +534,7 @@ impl BridgeConn {
             } else if op == OBJ_DEL && body.len() >= 8 {
                 let id = u64::from_le_bytes(body[0..8].try_into().unwrap());
                 tex_buf.remove(&id);
-                self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+                self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove_id(id);
             }
 
             if send_frame(&mut tcp, op, seq, &body).is_err() {
@@ -491,7 +558,7 @@ fn serve_conn(n: usize, unix: UnixStream, remote: &str) {
         eprintln!("{} mtlvk bridge: conn{n}: failed to clone sockets", crate::conn::log_time());
         return;
     };
-    let state = Arc::new(BridgeConn { mirrors: Mutex::new(HashMap::new()) });
+    let state = Arc::new(BridgeConn { mirrors: Mutex::new(BridgeMirrors::default()) });
     let s2 = state.clone();
     let down = std::thread::Builder::new().name(format!("bridge{n}-down")).spawn(move || s2.run_tcp_to_unix(tcp_down, unix_down));
     state.run_unix_to_tcp(unix, tcp);
@@ -698,10 +765,28 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
                     panic!("unexpected op {op}");
                 }
             }
-            // Expect OBJ_DEL before client closes.
+            // Secondary BUF_NEW (id 43) over the SAME memfd must reuse the synced shadow and send
+            // zero bounce-back BUF_WRITE frames before the next CB_COMMIT.
+            let (op, seq, body) = recv_frame(&mut s).unwrap();
+            assert_eq!(op, BUF_NEW);
+            assert_eq!(Rd::new(&body).u64(), 43);
+            let mut rep = Wr::default();
+            rep.i32(0).u32(0).u64(0xCAFE_BABE);
+            send_frame(&mut s, BUF_NEW | REPLY, seq, &rep.0).unwrap();
+
+            let (op, _, _) = recv_frame(&mut s).unwrap();
+            assert_eq!(op, CB_COMMIT, "secondary BUF_NEW over synced memfd must not re-upload BUF_WRITE");
+            let mut done_ev = Wr::default();
+            done_ev.u64(100).u32(4).u32(0).f64(0.0).f64(0.0);
+            send_frame(&mut s, EV_CB_DONE, 0, &done_ev.0).unwrap();
+
+            // Expect OBJ_DEL for 42 and 43 before client closes.
             let (op, _, body) = recv_frame(&mut s).unwrap();
             assert_eq!(op, OBJ_DEL);
             assert_eq!(Rd::new(&body).u64(), 42);
+            let (op, _, body) = recv_frame(&mut s).unwrap();
+            assert_eq!(op, OBJ_DEL);
+            assert_eq!(Rd::new(&body).u64(), 43);
         });
 
         let (mut client, bridge_unix) = UnixStream::pair().unwrap();
@@ -732,9 +817,29 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         assert_eq!(Rd::new(&done).u64(), 99);
         assert!(mem[SYNC_PAGE..SYNC_PAGE * 2].iter().all(|&b| b == 0x77));
 
+        // Open a second buffer (43) over the exact same memfd and commit referencing 43:
+        // zero BUF_WRITE frames should bounce back to the server.
+        let mut bnew2 = Wr::default();
+        bnew2.u64(43).u64(LEN as u64).u64(0).u64(0).u32(1).u32(1);
+        send_with_fd(&client, BUF_NEW, 2, &bnew2.0, mfd);
+        let (op, seq, _) = recv_frame(&mut client).unwrap();
+        assert_eq!((op, seq), (BUF_NEW | REPLY, 2));
+
+        let mut use_cmd2 = Wr::default();
+        use_cmd2.u64(43).u32(1).u32(0);
+        let mut cb2 = Wr::default();
+        cb2.u64(1).u64(100).u32(1).u32(0).u32(C_CS_USE).u32(use_cmd2.0.len() as u32).bytes(&use_cmd2.0);
+        send_frame(&mut client, CB_COMMIT, 0, &cb2.0).unwrap();
+        let (op, _, done2) = recv_frame(&mut client).unwrap();
+        assert_eq!(op, EV_CB_DONE);
+        assert_eq!(Rd::new(&done2).u64(), 100);
+
         let mut del = Wr::default();
         del.u64(42);
         send_frame(&mut client, OBJ_DEL, 0, &del.0).unwrap();
+        let mut del2 = Wr::default();
+        del2.u64(43);
+        send_frame(&mut client, OBJ_DEL, 0, &del2.0).unwrap();
         drop(client);
 
         mock_srv.join().unwrap();

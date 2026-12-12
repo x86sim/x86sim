@@ -477,27 +477,42 @@ impl Mirror {
     }
 }
 
-/// Optional `MTLVK_SYNC_STATS=1`: logs `EV_BUF_SYNC` raw vs LZ4 wire MB and sync CPU ms every 100 CBs.
+/// Optional `MTLVK_SYNC_STATS=1`: logs `EV_BUF_SYNC` and `BUF_WRITE` raw vs LZ4 wire MB and sync CPU ms every 100 CBs.
 static SYNC_STATS_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MTLVK_SYNC_STATS").is_some());
-static SYNC_STATS: Mutex<(u32, u64, u64, u64)> = Mutex::new((0, 0, 0, 0));
+static SYNC_STATS: Mutex<(u32, u64, u64, u64, u64, u64, u32)> = Mutex::new((0, 0, 0, 0, 0, 0, 0));
 
-fn sync_stats_add(raw: u64, wire: u64, us: u64) {
+fn sync_stats_uplink(raw: u64, wire: u64) {
+    if !*SYNC_STATS_ON {
+        return;
+    }
+    let mut g = SYNC_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.4 += raw;
+    g.5 += wire;
+}
+
+fn sync_stats_add(raw: u64, wire: u64, us: u64, skipped: u32) {
     let mut g = SYNC_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     g.0 += 1;
     g.1 += raw;
     g.2 += wire;
     g.3 += us;
+    g.6 += skipped;
     if g.0 >= 100 {
         let ratio = if g.2 > 0 { g.1 as f64 / g.2 as f64 } else { 1.0 };
+        let up_ratio = if g.5 > 0 { g.4 as f64 / g.5 as f64 } else { 1.0 };
         eprintln!(
-            "mtlvk sync ({} cbs): raw {:.1} MB -> wire {:.1} MB ({:.2}x), diff+lz4 avg {:.2} ms/cb",
+            "mtlvk sync ({} cbs): down {:.1}->{:.1} MB ({:.2}x) | up {:.1}->{:.1} MB ({:.2}x) | diff+lz4 {:.2} ms/cb | skipped_offscreen {}",
             g.0,
             g.1 as f64 / (1024.0 * 1024.0),
             g.2 as f64 / (1024.0 * 1024.0),
             ratio,
-            (g.3 as f64 / g.0 as f64) / 1000.0
+            g.4 as f64 / (1024.0 * 1024.0),
+            g.5 as f64 / (1024.0 * 1024.0),
+            up_ratio,
+            (g.3 as f64 / g.0 as f64) / 1000.0,
+            g.6
         );
-        *g = (0, 0, 0, 0);
+        *g = (0, 0, 0, 0, 0, 0, 0);
     }
 }
 
@@ -603,6 +618,10 @@ pub struct State {
     #[cfg(unix)]
     mirrors: HashMap<u64, Mirror>,
     remote_mirrors: HashMap<u64, Arc<Mutex<RemoteMirror>>>,
+    /// Deduplicates remote mirrors that refer to the same guest memfd `(dev, ino, off, length)` with an
+    /// explicit refcount (matching `BridgeMirrors` 1:1 regardless of in-flight CB completion handlers).
+    shared_remote_mirrors: HashMap<(u64, u64, u64, u64), (Arc<Mutex<RemoteMirror>>, usize)>,
+    remote_mirror_keys: HashMap<u64, (u64, u64, u64, u64)>,
     helper: CommandQueue,
     out: Sink,
     raw_out: Option<Arc<TcpOutbox>>,
@@ -628,6 +647,12 @@ pub struct State {
     /// x86Sim RAM 2: the `shared_vram` key of each proxied texture: the VRAM texture goes with the last proxy of its
     /// surface (it was kept for good: 8 full-screen surfaces, ~100 MB of VRAM, after Settings and Maps).
     proxy_keys: HashMap<u64, VramKey>,
+    /// Consumer-only (`ShaderRead`, non-`RenderTarget`) textures sharing an existing `shared_vram` surface.
+    vram_consumers: HashMap<u64, VramKey>,
+    /// `VramKey`s actively sampled by a GPU compositor consumer texture: on TCP bridges, their pixels stay in VRAM
+    /// without redundant VRAM->host copy-back and `EV_BUF_SYNC` (disable with `MTLVK_SKIP_OFFSCREEN_SYNC=0`).
+    gpu_consumed_vram: RefCell<std::collections::HashSet<VramKey>>,
+    skip_offscreen_sync: bool,
     buf_keys: HashMap<u64, (u64, u64, u64)>,
     /// Backing buffer ID of each `TEX_NEW_BUF` texture (and views of it), for selective remote mirror sync.
     tex_buf: HashMap<u64, u64>,
@@ -793,6 +818,7 @@ impl State {
     pub fn new(device: Device, out: Sink) -> Res<State> {
         let helper = device.new_command_queue(64).map_err(err("helper queue"))?;
         let vram_targets = std::env::var("MTLVK_VRAM_TARGETS").map(|v| v != "0").unwrap_or(true);
+        let skip_offscreen_sync = std::env::var("MTLVK_SKIP_OFFSCREEN_SYNC").map(|v| v != "0").unwrap_or(true);
         if vram_targets {
             eprintln!("mtlvk: render targets over IOSurfaces are drawn in VRAM (MTLVK_VRAM_TARGETS)");
         }
@@ -803,6 +829,8 @@ impl State {
             #[cfg(unix)]
             mirrors: HashMap::new(),
             remote_mirrors: HashMap::new(),
+            shared_remote_mirrors: HashMap::new(),
+            remote_mirror_keys: HashMap::new(),
             helper,
             out,
             raw_out: None,
@@ -816,6 +844,9 @@ impl State {
             proxy_views: HashMap::new(),
             shared_vram: HashMap::new(),
             proxy_keys: HashMap::new(),
+            vram_consumers: HashMap::new(),
+            gpu_consumed_vram: Default::default(),
+            skip_offscreen_sync,
             buf_keys: HashMap::new(),
             tex_buf: HashMap::new(),
             written: Default::default(),
@@ -947,8 +978,17 @@ impl State {
                 #[cfg(unix)]
                 self.mirrors.remove(&id);
                 self.remote_mirrors.remove(&id);
+                if let Some(dk) = self.remote_mirror_keys.remove(&id) {
+                    if let Some((_, count)) = self.shared_remote_mirrors.get_mut(&dk) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.shared_remote_mirrors.remove(&dk);
+                        }
+                    }
+                }
                 self.proxies.remove(&id);
                 self.proxy_views.remove(&id);
+                self.vram_consumers.remove(&id);
                 self.buf_keys.remove(&id);
                 self.tex_buf.remove(&id);
                 // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
@@ -966,6 +1006,7 @@ impl State {
                         }
                         None => {
                             self.shared_vram.remove(&k);
+                            self.gpu_consumed_vram.borrow_mut().remove(&k);
                         }
                     }
                 }
@@ -1057,6 +1098,7 @@ impl State {
                 if let Ok(b) = self.buf(id) {
                     if let (Some(c), true) = (b.contents(), off < b.length()) {
                         let n = (len as usize).min(data.len()).min((b.length() - off) as usize);
+                        sync_stats_uplink(n as u64, n as u64);
                         // SAFETY: n bytes inside the buffer's contents.
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
                         if let Some(rm) = self.remote_mirrors.get(&id) {
@@ -1081,6 +1123,7 @@ impl State {
                         // SAFETY: `off..off+n` is inside the buffer's live shared contents.
                         let dst = unsafe { std::slice::from_raw_parts_mut(c.as_ptr().add(off as usize), n) };
                         if let Ok(dec) = lz4_flex::block::decompress_into(comp, dst) {
+                            sync_stats_uplink(dec as u64, comp.len() as u64);
                             if let Some(rm) = self.remote_mirrors.get(&id) {
                                 if let Ok(mut g) = rm.lock() {
                                     let o = off as usize;
@@ -1097,6 +1140,22 @@ impl State {
             }
             BUF_READ => {
                 let (id, off, len) = (r.u64(), r.u64(), r.u64());
+                // If an offscreen GPU-consumed VRAM proxy skipped copy-back for this buffer, flush it on demand.
+                if self.skip_offscreen_sync && self.raw_out.is_some() {
+                    let flush_ids: Vec<u64> = self
+                        .proxies
+                        .iter()
+                        .filter(|(tid, p)| p.buf_id == id && self.proxy_keys.get(tid).is_some_and(|k| self.gpu_consumed_vram.borrow().contains(k)))
+                        .map(|(&tid, _)| tid)
+                        .collect();
+                    for tid in flush_ids {
+                        if let (Some(p), Ok(v)) = (self.proxies.get(&tid), self.tex(tid)) {
+                            let (w, h) = (v.descriptor().width, v.descriptor().height);
+                            let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                            let _ = self.helper_blit(|e| e.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout));
+                        }
+                    }
+                }
                 match self.buf(id).ok().and_then(|b| b.contents().map(|c| (c, b.length()))) {
                     Some((c, blen)) if off.checked_add(len).is_some_and(|end| end <= blen) => {
                         w.i32(0).u32(0);
@@ -1243,10 +1302,38 @@ impl State {
         // now): every buffer is Shared.
         let _ = options;
         let Some(fd) = fd else {
-            let b = own_buffer(&self.device, length)?;
             if !has_fd && shared {
                 // Bridge-mirrored guest memfd: the bridge holds the Unix mmap and pushes dirty pages via
                 // BUF_WRITE before commit; we stream GPU-written dirty pages back via EV_BUF_SYNC.
+                // Deduplicate buffers sharing the exact same guest memfd `(dev, ino, off, length)` so
+                // cross-process IOSurfaces (e.g. WebKit.GPU + SpringBoard) share one backing buffer on Windows.
+                let dedup_key = remote_key.filter(|&(d, i)| d != 0 || i != 0).map(|(d, i)| (d, i, off, length));
+                if let Some((dev, ino, _, _)) = dedup_key {
+                    if self.vram_targets {
+                        self.buf_keys.insert(id, (dev, ino, off));
+                    }
+                }
+                if let Some(old_dk) = self.remote_mirror_keys.remove(&id) {
+                    if let Some((_, count)) = self.shared_remote_mirrors.get_mut(&old_dk) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.shared_remote_mirrors.remove(&old_dk);
+                        }
+                    }
+                }
+                if let Some(dk) = dedup_key {
+                    if let Some((existing, count)) = self.shared_remote_mirrors.get_mut(&dk) {
+                        *count += 1;
+                        let existing = existing.clone();
+                        let b = existing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).buffer.clone();
+                        self.remote_mirrors.insert(id, existing);
+                        self.remote_mirror_keys.insert(id, dk);
+                        self.objs.insert(id, Obj::Buf(b));
+                        self.kinds.insert(id, (Kind::BufMirror, 0));
+                        return Ok(false);
+                    }
+                }
+                let b = own_buffer(&self.device, length)?;
                 // Zero-initialize so pooled Vulkan memory matches the all-zero shadow.
                 if let Some(c) = b.contents() {
                     if length > 0 {
@@ -1254,17 +1341,18 @@ impl State {
                         unsafe { std::ptr::write_bytes(c.as_ptr(), 0, length as usize) };
                     }
                 }
-                if self.vram_targets {
-                    if let Some((dev, ino)) = remote_key.filter(|&(d, i)| d != 0 || i != 0) {
-                        self.buf_keys.insert(id, (dev, ino, off));
-                    }
+                let rm = Arc::new(Mutex::new(RemoteMirror { buffer: b.clone(), shadow: vec![0u8; length as usize], len: length as usize }));
+                if let Some(dk) = dedup_key {
+                    self.shared_remote_mirrors.insert(dk, (rm.clone(), 1));
+                    self.remote_mirror_keys.insert(id, dk);
                 }
-                self.remote_mirrors.insert(id, Arc::new(Mutex::new(RemoteMirror { buffer: b.clone(), shadow: vec![0u8; length as usize], len: length as usize })));
+                self.remote_mirrors.insert(id, rm);
                 crate::bufstate::mirrored("remote TCP bridge");
                 self.objs.insert(id, Obj::Buf(b));
                 self.kinds.insert(id, (Kind::BufMirror, length));
                 return Ok(false);
             }
+            let b = own_buffer(&self.device, length)?;
             self.objs.insert(id, Obj::Buf(b));
             if has_fd {
                 // Snapshot buffer (shared == 0) or bridge mmap fallback: metalhostd syncs via BUF_WRITE/BUF_READ.
@@ -1519,19 +1607,38 @@ impl State {
             );
         }
         // x86Sim: a large IOSurface render target is drawn in a device-local texture and its texels copied to the
-        // surface's buffer once, at the end of each command buffer that wrote it. The runtime's own copy form of a
-        // texture over a host import copies the whole surface in before every submission that uses it as well.
-        if self.vram_targets
+        // surface's buffer once, at the end of each command buffer that wrote it. If another process (e.g. SpringBoard
+        // compositing WebKit.GPU's WebGL canvas) opens a ShaderRead-only texture over the SAME IOSurface key, reuse
+        // the existing VRAM texture directly so compositor sampling stays 100% in VRAM without host/TCP bounce.
+        let vram_candidate = self.vram_targets
             && iosurface != 0
             && planar == 0
-            && desc.usage.contains(TextureUsage::RENDER_TARGET)
             && desc.texture_type == TextureType::Type2D
             && desc.mipmap_level_count == 1
             && desc.sample_count == 1
-            && desc.array_length == 1
-            && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS
-        {
-            let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
+            && desc.array_length == 1;
+        let vram_key = if vram_candidate {
+            self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()))
+        } else {
+            None
+        };
+        if self.skip_offscreen_sync && self.raw_out.is_some() {
+            if let Some(k) = vram_key {
+                if !desc.usage.contains(TextureUsage::RENDER_TARGET) {
+                    if let Some(v) = self.shared_vram.get(&k).cloned() {
+                        self.proxy_keys.insert(id, k);
+                        self.vram_consumers.insert(id, k);
+                        self.tex_buf.insert(id, buf);
+                        let rid = v.gpu_resource_id().to_bits();
+                        self.objs.insert(id, Obj::Tex(v));
+                        self.kinds.insert(id, (Kind::TexProxy, 0));
+                        return Ok(rid);
+                    }
+                }
+            }
+        }
+        if vram_candidate && desc.usage.contains(TextureUsage::RENDER_TARGET) && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS {
+            let key = vram_key;
             let shared = key.and_then(|k| self.shared_vram.get(&k).cloned());
             let vram = match shared {
                 Some(v) => {
@@ -1596,6 +1703,9 @@ impl State {
         }
         if let Some(&buf_id) = self.tex_buf.get(&parent) {
             self.tex_buf.insert(id, buf_id);
+        }
+        if let Some(&k) = self.vram_consumers.get(&parent) {
+            self.vram_consumers.insert(id, k);
         }
         let pf = PixelFormat::try_from(pf).map_err(err("pixel format"))?;
         let tt = TextureType::try_from(ttype).map_err(err("texture type"))?;
@@ -1984,20 +2094,32 @@ impl State {
         }
         enc.end()?;
         let written = std::mem::take(&mut *self.written.borrow_mut());
+        let mut skipped_offscreen = 0u32;
         if !written.is_empty() {
-            sum.proxy_copies = written.len();
-            let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
-            let mut r = Ok(());
+            let skip_offscreen = self.skip_offscreen_sync && self.raw_out.is_some();
+            let mut to_copy: Vec<u64> = Vec::with_capacity(written.len());
             for id in written {
-                if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
-                    let (w, h) = (v.descriptor().width, v.descriptor().height);
-                    let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
-                    r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
-                    self.mark_buf_written(p.buf_id);
+                if skip_offscreen && self.proxy_keys.get(&id).is_some_and(|k| self.gpu_consumed_vram.borrow().contains(k)) {
+                    skipped_offscreen += 1;
+                    continue;
                 }
+                to_copy.push(id);
             }
-            be.end_encoding();
-            r?;
+            if !to_copy.is_empty() {
+                sum.proxy_copies = to_copy.len();
+                let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
+                let mut r = Ok(());
+                for id in to_copy {
+                    if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
+                        let (w, h) = (v.descriptor().width, v.descriptor().height);
+                        let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                        r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                        self.mark_buf_written(p.buf_id);
+                    }
+                }
+                be.end_encoding();
+                r?;
+            }
         }
         #[cfg(unix)]
         let mirrors: Vec<Mirror> = self.mirrors.values().cloned().collect();
@@ -2040,7 +2162,7 @@ impl State {
             for m in &mirrors {
                 m.to_host();
             }
-            let sync_t0 = (*SYNC_STATS_ON && !remote_mirrors.is_empty()).then(std::time::Instant::now);
+            let sync_t0 = (*SYNC_STATS_ON && (!remote_mirrors.is_empty() || skipped_offscreen > 0)).then(std::time::Instant::now);
             let (mut raw_b, mut wire_b) = (0u64, 0u64);
             for (bid, rm) in &remote_mirrors {
                 if let Ok(mut g) = rm.lock() {
@@ -2050,7 +2172,7 @@ impl State {
                 }
             }
             if let Some(t0) = sync_t0 {
-                sync_stats_add(raw_b, wire_b, t0.elapsed().as_micros() as u64);
+                sync_stats_add(raw_b, wire_b, t0.elapsed().as_micros() as u64, skipped_offscreen);
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             let mut w = Wr::default();
@@ -2465,6 +2587,11 @@ impl State {
                 }
                 let t = if t_id == 0 { None } else { Some(self.tex(t_id)?) };
                 if let Some(t) = t {
+                    if let Some(&k) = self.vram_consumers.get(&t_id) {
+                        if self.gpu_consumed_vram.borrow_mut().insert(k) && *SYNC_STATS_ON {
+                            eprintln!("mtlvk sync: offscreen VRAM surface {}x{} marked GPU-consumed (skipping TCP readback)", k.4, k.5);
+                        }
+                    }
                     let u = t.descriptor().usage;
                     if u.is_empty() || u.contains(TextureUsage::SHADER_WRITE) {
                         self.mark(t_id);
