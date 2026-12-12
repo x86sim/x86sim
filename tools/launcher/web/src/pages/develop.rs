@@ -43,7 +43,8 @@ pub fn Develop() -> Element {
     let mut show_log = use_signal(|| false);
     let data = use_poll::<Value>(move || Some(format!("/api/hub/develop{}", if show_log() { "?log=1" } else { "" })), 1500);
     let mut xip = use_signal(|| None::<String>);
-    let mut keep = use_signal(|| true);
+    // Download Xcode: the dialog (Apple's terms, a sign-in when needed, keep the .xip)
+    let mut xdlg = use_signal(|| false);
     let start = move |kind: String, extra: Value| { spawn(async move {
         let mut b = json!({"kind": kind});
         if let (Some(o), Some(e)) = (b.as_object_mut(), extra.as_object()) { o.extend(e.clone()); }
@@ -54,7 +55,6 @@ pub fn Develop() -> Element {
     let pieces = v["pieces"].as_array().cloned().unwrap_or_default();
     let job = v["job"].clone();
     let busy = job["running"] == true;
-    let signed_in = v["signed_in"] == true;
     let tools: Vec<String> = v["tools"].as_array().cloned().unwrap_or_default().iter().filter_map(|t| t.as_str().map(String::from)).collect();
     let xip_path = xip().unwrap_or_else(|| v["xip"].as_str().unwrap_or("").to_string());
     let swift = v["swift_version"].as_str().unwrap_or("").to_string();
@@ -62,14 +62,14 @@ pub fn Develop() -> Element {
     let log: String = v["log"].as_str().unwrap_or("").lines().rev().take(400).collect::<Vec<_>>().into_iter().rev().map(|l| l.rsplit('\r').find(|s| !s.trim().is_empty()).unwrap_or("")).collect::<Vec<_>>().join("\n");
     rsx! {
         Page {
+            if xdlg() { crate::pages::account::XcodeDialog { xcode, onclose: move |_| xdlg.set(false), onstart: move |k: bool| start("xcode".into(), json!({"keep_xip": k})) } }
             PageHeader { title: "Develop", button { class: "btn outline", r#type: "button", onclick: move |_| data.reload(), Icon { name: "refresh-cw" } "Check again" } }
             Section { title: "Toolchain", list: true,
                 actions: rsx! {
                     div { class: "flex flex-wrap items-center gap-2",
-                        Tip { text: if signed_in { format!("Xcode {xcode} from Apple, then its SDK") } else { "Needs a sign-in: Settings › Apple Account".into() },
-                            button { class: "btn outline sm", r#type: "button", disabled: busy || !signed_in, onclick: move |_| start("xcode".into(), json!({"keep_xip": keep()})), Icon { name: "download" } "Download Xcode" }
+                        Tip { text: format!("Xcode {xcode} from Apple, then its SDK · signs in first when needed"),
+                            button { class: "btn outline sm", r#type: "button", "aria-haspopup": "dialog", disabled: busy, onclick: move |_| xdlg.set(true), Icon { name: "download" } "Download Xcode" }
                         }
-                        label { class: "flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 select-none dark:text-zinc-400", input { class: "check", r#type: "checkbox", checked: keep(), onchange: move |e| keep.set(e.checked()) } "keep the .xip" }
                         Tip { text: "Build a new app end to end", button { class: "btn outline sm", r#type: "button", disabled: busy || v["ready_sim"] != true, onclick: move |_| start("verify".into(), json!({})), Icon { name: "circle-check" } "Verify" } }
                         Tip { text: "Re-register the SDK, rewrite the tool files (after a Swift or x86Sim update)", button { class: "btn outline sm", r#type: "button", disabled: busy, onclick: move |_| start("repair".into(), json!({})), Icon { name: "wrench" } "Repair" } }
                     }
@@ -128,7 +128,7 @@ pub fn Develop() -> Element {
                             Row { icon: jicon, title, detail,
                                 trailing: rsx! {
                                     if busy { button { class: "btn outline sm", r#type: "button", "aria-label": "Cancel the {kind} setup", onclick: move |_| { spawn(async move { if let Err(e) = api::post("/api/hub/develop/cancel", json!({})).await { toast_err(e) } data.reload(); }); }, "Cancel" } }
-                                    if v["sign_in_expired"] == true { Tip { text: "Settings › Apple Account", button { class: "btn sm", onclick: move |_| go(crate::Route::Settings {}), Icon { name: "log-in" } "Sign in again" } } }
+                                    if v["sign_in_expired"] == true { Tip { text: "Signs in, then downloads again", button { class: "btn sm", r#type: "button", "aria-haspopup": "dialog", onclick: move |_| xdlg.set(true), Icon { name: "log-in" } "Sign in again" } } }
                                     button { class: "btn outline sm", r#type: "button", "aria-expanded": "{show_log()}", "aria-controls": "dev-log", onclick: move |_| show_log.set(!show_log()), if show_log() { "Hide log" } else { "Show log" } }
                                 },
                                 below: rsx! {

@@ -91,6 +91,9 @@ fn config_dir() -> PathBuf {
 fn meta_path() -> PathBuf {
     config_dir().join("apple-account.json")
 }
+fn terms_path() -> PathBuf {
+    config_dir().join("apple-terms.json")
+}
 fn file_store_path() -> PathBuf {
     config_dir().join("apple-account.session")
 }
@@ -189,6 +192,58 @@ fn save(s: &Session) -> Result<Meta> {
     let m = Meta { apple_id: s.apple_id.clone(), name: String::new(), store: store.into(), signed_in: s.signed_in, trusted_until: trust_expiry(&s.cookies), renew: false };
     write_private(&meta_path(), &serde_json::to_vec_pretty(&m)?)?;
     Ok(m)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Apple's SDK terms: agreed to once, before the sign-in and the download (the flag in ~/.config/x86sim)
+
+/// What the user agrees to (`x86sim account agree`, the hub's Apple Account): Apple's terms for its SDKs
+pub const TERMS: &str = "Apple's Xcode and Apple SDKs Agreement allows Xcode and Apple's SDKs (the simulators, and the SDK x86Sim builds from Xcode.xip) only on Apple-branded computers. On any other computer, downloading and using them is outside Apple's terms, and the risk is yours.";
+/// Apple's agreement itself
+pub const TERMS_URL: &str = "https://www.apple.com/legal/sla/docs/xcode.pdf";
+/// Accepts the terms without asking (scripts, CI), as `x86sim account agree` does
+pub const TERMS_ENV: &str = "X86SIM_ACCEPT_APPLE_TERMS";
+
+/// When the terms were agreed to (seconds since the epoch), if they were
+pub fn terms_accepted() -> Option<u64> {
+    let v: Value = serde_json::from_slice(&std::fs::read(terms_path()).ok()?).ok()?;
+    v["accepted"].as_u64().filter(|t| *t > 0)
+}
+
+/// Agrees to the terms (the flag with today's date); returns when
+pub fn accept_terms() -> Result<u64> {
+    let t = now();
+    write_private(&terms_path(), &serde_json::to_vec_pretty(&json!({"accepted": t, "terms": TERMS, "url": TERMS_URL}))?)?;
+    Ok(t)
+}
+
+/// The sign-in and the download wait for the terms: not agreed to yet (TermsNotAccepted), or TERMS_ENV=1 agrees now
+fn ensure_terms() -> Result<()> {
+    if terms_accepted().is_some() {
+        return Ok(());
+    }
+    if std::env::var(TERMS_ENV).is_ok_and(|v| v.trim() == "1") {
+        accept_terms()?;
+        return Ok(());
+    }
+    Err(anyhow::Error::new(TermsNotAccepted))
+}
+
+/// Apple's SDK terms have not been agreed to (`x86sim account agree`, the hub's I agree)
+#[derive(Debug)]
+pub struct TermsNotAccepted;
+
+impl std::fmt::Display for TermsNotAccepted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Apple's SDK terms are not agreed to yet: x86sim account agree (or {TERMS_ENV}=1), or I agree in the hub's Settings › Apple Account")
+    }
+}
+
+impl std::error::Error for TermsNotAccepted {}
+
+/// The sign-in or the download is waiting for the terms
+pub fn needs_terms(e: &anyhow::Error) -> bool {
+    e.is::<TermsNotAccepted>()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -527,7 +582,7 @@ fn auth_headers<'a>(key: &'a str, sess: &'a (String, String)) -> Vec<(&'a str, &
 /// Signs in with the Apple ID and password (two-factor through `ask`), keeps the session and returns its status.
 /// `password` is wiped before this returns. With `xtool`, xtool's own sign-in (signing) runs with the same password.
 pub fn login(apple_id: &str, password: &mut String, xtool: bool, ask: &mut dyn Ask) -> Result<Status> {
-    let r = login_inner(apple_id.trim(), password, xtool, ask);
+    let r = ensure_terms().and_then(|_| login_inner(apple_id.trim(), password, xtool, ask));
     wipe(password);
     r
 }
@@ -636,7 +691,7 @@ fn signing_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()
 
 /// Only the signing sign-in (xtool), with the password asked once: for when the account is signed in but xtool isn't
 pub fn login_signing(apple_id: &str, password: &mut String, ask: &mut dyn Ask) -> Result<()> {
-    let r = xtool_login(apple_id.trim(), password, ask);
+    let r = ensure_terms().and_then(|_| xtool_login(apple_id.trim(), password, ask));
     wipe(password);
     r
 }
@@ -897,13 +952,15 @@ pub struct Status {
     pub signing: String,
     /// two-factor is skipped until (YYYY-MM-DD), "" when unknown
     pub trusted_until: String,
+    /// when Apple's SDK terms were agreed to (YYYY-MM-DD; `x86sim account agree`), "" when not yet
+    pub terms_accepted: String,
     /// when the sign-in has to be done again and what it needs (the password only while two-factor is skipped)
     pub renew: String,
 }
 
 /// The account's state; `live` asks Apple whether the session still works and what it can download
 pub fn status(live: bool) -> Result<Status> {
-    let mut st = Status::default();
+    let mut st = Status { terms_accepted: terms_accepted().map(date).unwrap_or_default(), ..Default::default() };
     let xs = xtool_status();
     st.signing = match &xs {
         Some((id, team, exp)) => format!("ok: xtool signed in as {id}, team {team}, token until {exp}"),
@@ -1179,6 +1236,7 @@ fn gb(b: u64) -> String {
 
 /// Downloads the release into DIR (resuming a .part left there), checks it and returns the .xip's path
 pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
+    ensure_terms()?;
     say("== xcode: sign-in");
     let (s, http, all) = listed()?;
     let all = all?;

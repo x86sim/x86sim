@@ -5,6 +5,7 @@ the user's credentials, so this drives the CLI).
     tests/account/account_e2e.py [--offline]
 
 - status --offline --json: the fields the launcher's Settings > Apple Account shows
+- Apple's SDK terms: login waits for them; agree shows them, refuses without a terminal, agree --yes keeps the date
 - login with a made-up Apple ID (example.com) and password: Apple's SRP sign-in runs to the end and fails with
   "wrong Apple ID or password" (needs the network; --offline skips it); --renew is gone (a note); download-xcode
   without a sign-in signs in first (an empty password: no further sign-in reaches Apple, which turns an address away
@@ -54,6 +55,12 @@ def main():
             f.write("not-the-password\n")
         os.chmod(pw, 0o600)
         env = dict(os.environ, XDG_CONFIG_HOME=d)
+        rc, out = run(["login", "nobody.x86sim.test@example.com", "--password-file", pw], env=env, stdin="")
+        check("login waits for Apple's SDK terms", rc == 1 and "terms are not agreed to yet" in out, out.strip().splitlines()[-1] if out.strip() else "")
+        rc, out = run(["agree"], env=env, stdin="")
+        check("agree without a terminal asks for --yes", rc == 1 and "Apple-branded computers" in out and not os.path.exists(os.path.join(d, "x86sim/apple-terms.json")))
+        rc, out = run(["agree", "--yes"], env=env, stdin="")
+        check("agree --yes keeps the date", rc == 0 and os.path.exists(os.path.join(d, "x86sim/apple-terms.json")))
         rc, out = run(["login", "nobody.x86sim.test@example.com", "--password-file", pw], env=env, stdin="")
         check("wrong password is reported", rc == 1 and "wrong Apple ID or password" in out, out.strip().splitlines()[-1] if out.strip() else "")
         check("nothing kept after a failed sign-in", not os.path.exists(os.path.join(d, "x86sim/apple-account.json")))
