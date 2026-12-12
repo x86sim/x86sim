@@ -116,18 +116,6 @@ impl Hub {
                 }
             }
         }
-        // the Apple Account with renewal on: asked every 30 min whether the session still works (it is used, and an
-        // ended one is signed in again with the kept password: crate::account::renew), page open or not
-        {
-            static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let now = now_s();
-            if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 1800 {
-                LAST.store(now, Ordering::Relaxed);
-                if crate::account::renews() {
-                    self.account.lock().unwrap().refresh(true);
-                }
-            }
-        }
         let in_use = self.in_use();
         if !in_use && self.aot_cell.get().is_none() {
             return;
@@ -828,7 +816,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                         _ => String::new(),
                     };
                     let id = b["apple_id"].as_str().unwrap_or("").to_string();
-                    let r = acc.login(&id, &mut pw, b["signing"].as_bool().unwrap_or(false), b["signing_only"].as_bool().unwrap_or(false), b["remember"].as_bool());
+                    let r = acc.login(&id, &mut pw, b["signing"].as_bool().unwrap_or(false), b["signing_only"].as_bool().unwrap_or(false));
                     account::wipe(&mut pw);
                     r
                 }
@@ -839,7 +827,6 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     Ok(())
                 }
                 "logout" => acc.logout(),
-                "renew" if body(req)["on"] == false => acc.renew_off(),
                 _ => Err("unknown".into()),
             };
             match r {

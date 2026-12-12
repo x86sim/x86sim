@@ -129,8 +129,6 @@ pub fn AccountSection() -> Element {
     let data = use_poll::<Value>(|| Some("/api/hub/account".into()), 1500);
     let mut id = use_signal(|| None::<String>);
     let mut pw = use_signal(String::new);
-    // renewal: keep the password in the keyring (None: as it is now); the form also shows to turn it on
-    let mut remember = use_signal(|| None::<bool>);
     let mut want_form = use_signal(|| false);
     // Check pressed: busy at once (the server's own "checking" comes with the next poll), at least a moment
     let mut clicked = use_signal(|| false);
@@ -162,10 +160,6 @@ pub fn AccountSection() -> Element {
     let signing_ok = s.as_ref().is_some_and(|s| s["signing_ok"] == true);
     let run = v["run"].clone();
     let busy_run = run.is_object() && run["done"].is_null();
-    let renews = s.as_ref().is_some_and(|s| s["renews"] == true);
-    let keyring = st["keyring"] == true;
-    let renew_error = s.as_ref().and_then(|s| s["renew_error"].as_str()).filter(|e| !e.is_empty()).map(String::from);
-    let renew_on = remember().unwrap_or(renews);
     let show_form = (!signed_in || expired || (s.is_some() && !signing_ok) || want_form()) && !busy_run;
     let apple_id = id().unwrap_or_else(|| v["apple_id"].as_str().unwrap_or("").to_string());
     let a2 = apple_id.clone();
@@ -174,7 +168,7 @@ pub fn AccountSection() -> Element {
         if a.is_empty() || pw().is_empty() { return; }
         let p = pw();
         pw.set(String::new());
-        post("login", json!({"apple_id": a, "password": p, "signing": true, "signing_only": only, "remember": remember().unwrap_or(renews)}));
+        post("login", json!({"apple_id": a, "password": p, "signing": true, "signing_only": only}));
         want_form.set(false);
     };
     let mut l2 = login.clone();
@@ -238,22 +232,8 @@ pub fn AccountSection() -> Element {
                 Row { icon: "hammer", title: "Signing (xtool)", detail: s["signing_line"].as_str().unwrap_or("").to_string(), tip: s["signing"].as_str().unwrap_or("").to_string(),
                     trailing: rsx! { Badge { tone: if signing_ok { "success" } else { "warning" }, if signing_ok { "Ready" } else { "Off" } } }
                 }
-                Row { icon: "clock", title: "Renewal",
-                    tip: if renews { "The password is in the Secret Service keyring: when Apple ends the session (about daily) the hub signs in again. A two-factor code is needed again once this computer's trust runs out" } else { "Apple ends sign-ins after about a day · On its own: keeps the password in the Secret Service keyring and signs in again" },
-                    detail: match (renews, s["trusted_until"].as_str().filter(|t| !t.is_empty())) {
-                        (true, Some(t)) => format!("On its own · No code until {t}"),
-                        (true, None) => "On its own · Needs a sign-in with a code".into(),
-                        (false, Some(t)) => format!("By hand · No code until {t}"),
-                        (false, None) => "By hand · Password and code".into(),
-                    },
-                    trailing: rsx! {
-                        Tip { text: if keyring { "" } else { "Needs the Secret Service keyring" },
-                            Switch { checked: renews || want_form(), label: "Renewal", disabled: !keyring,
-                                onchange: move |on: bool| if on { remember.set(Some(true)); want_form.set(true) } else { remember.set(Some(false)); want_form.set(false); post("renew", json!({"on": false})) } }
-                        }
-                    },
-                    below: (if let Some(e) = renew_error.clone() { rsx! { ErrorLine { text: format!("Renewal: {e}") } } } else { rsx! {} })
-                }
+                Row { icon: "clock", title: "Next sign-in", tip: "Apple ends the session after about a day; Download Xcode signs in again",
+                    detail: match s["trusted_until"].as_str().filter(|t| !t.is_empty()) { Some(t) => format!("Password only · No code until {t}"), None => "Password and code".into() } }
             } else if st.is_null() { div { class: "px-4 py-3", Busy { text: "Checking the Apple Account…" } } }
             if run.is_object() {
                 Row { icon: "log-in", title: "Signing in", detail: run["last"].as_str().unwrap_or("Contacting Apple…").to_string(),
@@ -302,11 +282,6 @@ pub fn AccountSection() -> Element {
                         FormField { label: "Password", tip: "Sent only to this machine's x86Sim, which turns it into Apple's SRP proof; never stored or logged", for_id: "acct-pw",
                             input { id: "acct-pw", class: "input", r#type: "password", required: true, name: "password", autocomplete: "current-password", value: "{pw}", oninput: move |e| pw.set(e.value()) }
                         }
-                    }
-                    FormRow { label: "Renew on its own", for_id: "acct-renew",
-                        tip: if keyring { "Keeps the password in the Secret Service keyring and signs in again when Apple ends the session (about daily) · Off: the password is never stored" } else { "Needs the Secret Service keyring (the password never goes to a file)" },
-                        if !st.is_null() && !keyring { Badge { tone: "secondary", "Keyring required" } }
-                        Switch { id: "acct-renew", checked: renew_on, disabled: !keyring, onchange: move |b| remember.set(Some(b)) }
                     }
                     CardFooter {
                         if signed_in && !expired { button { class: "btn outline sm", r#type: "button", disabled: pw().is_empty() || apple_id.trim().is_empty(), onclick: move |_| l2(true), "Sign in xtool only" } }

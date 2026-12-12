@@ -10,27 +10,26 @@ const USAGE: &str = "usage: x86sim account <command> [args]
 
   status [--json] [--offline]
                        the Apple ID signed in, what it can do (developer downloads, signing with xtool) and when it
-                       needs renewing; asks Apple whether the session still works (--offline: don't)
-  login [APPLE_ID] [--signing-only] [--renew | --no-renew] [--password-file FILE]
-                       sign in: Apple ID, password (asked without echo; not stored unless --renew) and a two-factor code (from
+                       has to sign in again; asks Apple whether the session still works (--offline: don't)
+  login [APPLE_ID] [--signing-only] [--password-file FILE]
+                       sign in: Apple ID, password (asked without echo; never stored) and a two-factor code (from
                        your trusted devices, or type `sms` for a text message). The session goes into the Secret
                        Service keyring (else a 0600 file in ~/.config/x86sim). xtool is signed in with the same password
                        too (device builds, installs: x86sim dev device / ship), once; an xtool already signed in
                        with this Apple ID is kept. --signing-only: only xtool's sign-in.
                        Two-factor codes are read from the terminal, or from stdin when it is not one.
-                       --renew keeps the password in the Secret Service keyring (never a file) so an ended session
-                       signs in again on its own (no code while this computer is trusted); --no-renew forgets it.
-  renew                sign in again now with the password kept for renewal (login --renew), without a prompt: it
-                       stops if Apple asks for a two-factor code (then sign in once with login)
   logout [--keep-signing]
-                       forget the session and a kept password; xtool's sign-in too unless --keep-signing
+                       forget the session; xtool's sign-in too unless --keep-signing
   download-xcode [VERSION] [--list] [--dir DIR] [--no-setup] [--no-devicetypes] [--update-devicetypes] [--delete-xip]
+                 [--password-file FILE]
                        download Xcode.xip (default: the dev toolchain's Xcode, its newest release; VERSION: 27.2,
                        27, \"27.3 beta 2\") into DIR (default: your download folder; resumes a .part), check Apple's
                        signature and checksums, then build the dev SDK from it (x86sim dev setup sdk --xip), take
                        its 3D device models (the iPhone Duo's, for the 3D phone; kept in ~/.local/share/x86sim) and
                        compare its device types with x86Sim's (--update-devicetypes writes cli/lib). The .xip is kept
-                       unless --delete-xip. --list: the Xcode releases this account can download.
+                       unless --delete-xip. --list: the Xcode releases this account can download. Not signed in, or
+                       Apple ended the sign-in (after about a day): it signs in first (as login; at a terminal, or
+                       with --password-file).
   verify-xip FILE      check a .xip's signature (Apple's certificate chain) and checksums";
 
 /// Reads a line from the terminal (or stdin when there is none), without echo when `secret`
@@ -109,6 +108,27 @@ impl Ask for Term {
     }
 }
 
+/// The Apple ID (given, else asked; `default` offered) and the password (a file's first line, else asked)
+fn credentials(id: Option<String>, pwfile: Option<String>) -> anyhow::Result<(String, String)> {
+    let id = match id.filter(|a| !a.trim().is_empty()) {
+        Some(a) => a,
+        None => read_line("Apple ID: ", false)?,
+    };
+    let pw = match pwfile {
+        // a file the caller made (a secret store's one-use file): its first line
+        Some(f) => std::fs::read_to_string(&f)?.lines().next().unwrap_or("").to_string(),
+        None => read_line(&format!("Password for {}: ", id.trim()), true)?,
+    };
+    Ok((id, pw))
+}
+
+/// The Apple Account sign-in (and xtool's, with the same password), at the terminal
+fn sign_in(id: Option<String>, pwfile: Option<String>) -> anyhow::Result<account::Status> {
+    let (id, mut pw) = credentials(id, pwfile)?;
+    println!("Signing: xtool gets the same password once, for its own sign-in with Apple (it talks to Apple's developer services as a Mac would, using a third-party anisette service for the device identity; the password goes only to Apple)");
+    account::login(&id, &mut pw, true, &mut Term)
+}
+
 fn print_status(s: &account::Status) {
     if !s.signed_in {
         println!("Apple Account: not signed in (x86sim account login)");
@@ -124,7 +144,7 @@ fn print_status(s: &account::Status) {
     }
     println!("  downloads:    {}", s.downloads);
     println!("  signing:      {}", s.signing);
-    println!("  renewal:      {}", s.renew);
+    println!("  sign in again: {}", s.renew);
 }
 
 pub fn main(mut args: Vec<String>) -> ExitCode {
@@ -159,37 +179,17 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
             // signing (xtool) always comes with the sign-in; --signing is still taken (older scripts pass it)
             let _ = take_flag(&mut args, "--signing");
             let signing_only = take_flag(&mut args, "--signing-only");
-            // renewal: keep the password in the keyring (--renew), or forget a kept one (--no-renew)
-            let remember = if take_flag(&mut args, "--renew") {
-                Some(true)
-            } else if take_flag(&mut args, "--no-renew") {
-                Some(false)
-            } else {
-                None
-            };
+            if take_flag(&mut args, "--renew") || take_flag(&mut args, "--no-renew") {
+                eprintln!("note: --renew is gone: the password is never kept, a download signs in again when it needs to");
+            }
             let pwfile = take_opt(&mut args, "--password-file");
-            let id = match args.first().filter(|a| !a.starts_with('-')) {
-                Some(a) => a.clone(),
-                None => read_line("Apple ID: ", false)?,
-            };
-            let mut pw = match pwfile {
-                // a file the caller made (a secret store's one-use file): its first line
-                Some(f) => std::fs::read_to_string(&f)?.lines().next().unwrap_or("").to_string(),
-                None => read_line("Password: ", true)?,
-            };
+            let id = args.first().filter(|a| !a.starts_with('-')).cloned();
             if signing_only {
+                let (id, mut pw) = credentials(id, pwfile)?;
                 account::login_signing(&id, &mut pw, &mut Term)?;
                 return Ok(ExitCode::SUCCESS);
             }
-            println!("Signing: xtool gets the same password once, for its own sign-in with Apple (it talks to Apple's developer services as a Mac would, using a third-party anisette service for the device identity; the password goes only to Apple)");
-            let s = account::login(&id, &mut pw, true, remember, &mut Term)?;
-            print_status(&s);
-            Ok(ExitCode::SUCCESS)
-        }
-        "renew" => {
-            // a background-style renewal now: the kept password, no prompt (a code request stops it)
-            account::renew()?;
-            print_status(&account::status(true)?);
+            print_status(&sign_in(id, pwfile)?);
             Ok(ExitCode::SUCCESS)
         }
         "logout" => {
@@ -211,6 +211,7 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            let pwfile = take_opt(&mut args, "--password-file");
             let o = account::GetXcode {
                 dir: take_opt(&mut args, "--dir").map(PathBuf::from),
                 setup_sdk: !take_flag(&mut args, "--no-setup"),
@@ -220,7 +221,15 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
                 version: args.first().filter(|a| !a.starts_with('-')).cloned(),
             };
             let mut say = |l: &str| println!("{l}");
-            let x = account::get_xcode(&o, &mut say)?;
+            let x = match account::get_xcode(&o, &mut say) {
+                // not signed in, or Apple ended the sign-in: sign in here (a terminal or a password file), then again
+                Err(e) if account::needs_sign_in(&e) && (pwfile.is_some() || std::io::stdin().is_terminal()) => {
+                    println!("{e:#}: signing in first");
+                    sign_in(account::load_meta().map(|m| m.apple_id), pwfile)?;
+                    account::get_xcode(&o, &mut say)?
+                }
+                r => r?,
+            };
             println!("{}", x.display());
             Ok(ExitCode::SUCCESS)
         }

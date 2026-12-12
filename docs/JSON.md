@@ -1669,12 +1669,9 @@ One that waits, as `x86sim limits` shows it
 | `apple_id` | string | always |  |
 | `downloads` | string | always | developer downloads: "ok", or why not |
 | `expired` | boolean | always | Apple ended the sign-in (listDownloads' resultCode 1100): signing in again is the only way back, the password is never kept (with the password only while two-factor is still skipped: `trusted_until`) |
-| `keyring` | boolean | always | a keyring is there to keep the password in |
 | `name` | string | always |  |
-| `renew` | string | always | what to do when (renewal) |
-| `renew_error` | string | always | why the last renewal didn't work ("" when it did or none ran) |
-| `renews` | boolean | always | renewal is on (the password is in the keyring) |
-| `schema` | 1 | always | the layout version of this JSON |
+| `renew` | string | always | when the sign-in has to be done again and what it needs (the password only while two-factor is skipped) |
+| `schema` | 2 | always | the layout version of this JSON |
 | `session_ok` | boolean or null | always | the session still works with Apple (checked live when asked) |
 | `signed_in` | boolean | always |  |
 | `signed_in_on` | string | always |  |
