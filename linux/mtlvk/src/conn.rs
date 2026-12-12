@@ -704,6 +704,15 @@ static MIRROR_ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::
 /// x86Sim: MTLVK_TIMING=1: per command buffer, the time to encode it (CB_COMMIT received -> committed), from commit
 /// to the completed handler, and the GPU's own time; a summary (avg/p50/p95/max in ms) every 300 command buffers.
 static TIMING: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MTLVK_TIMING").is_some());
+/// MTLVK_TIMING=2: a line per command buffer too, its stages on the GPU's clock (CLOCK_MONOTONIC, as the runtime's
+/// GPU timestamps): encode, commit to GPU start, GPU run, GPU end to its completed handler, and its mirror copies.
+static TIMING_CB: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("MTLVK_TIMING").is_ok_and(|v| v == "2"));
+fn mono_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a plain clock read into our own timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
 static TIMES: Mutex<Vec<(f64, f64, f64)>> = Mutex::new(Vec::new());
 fn timing_add(enc: f64, done: f64, gpu: f64) {
     let mut t = TIMES.lock().unwrap();
@@ -718,6 +727,31 @@ fn timing_add(enc: f64, done: f64, gpu: f64) {
         format!("avg {:.2} p50 {:.2} p95 {:.2} max {:.2}", avg, v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
     };
     eprintln!("mtlvk timing ({} cbs, ms): encode {} | commit->done {} | gpu {}", t.len(), col(&|x| x.0), col(&|x| x.1), col(&|x| x.2));
+    t.clear();
+}
+
+/// With MTLVK_TIMING: per command buffer, the mirrors copied to the GPU before it and back after it, in MB and ms;
+/// a summary every 300 command buffers.
+static MIRROR_TIMES: Mutex<Vec<(f64, f64, f64, f64)>> = Mutex::new(Vec::new());
+fn mirror_timing_add(up_mb: f64, up_ms: f64, down_mb: f64, down_ms: f64) {
+    let mut t = MIRROR_TIMES.lock().unwrap();
+    t.push((up_mb, up_ms, down_mb, down_ms));
+    if t.len() < 300 {
+        return;
+    }
+    let col = |f: &dyn Fn(&(f64, f64, f64, f64)) -> f64| {
+        let mut v: Vec<f64> = t.iter().map(f).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        format!("avg {:.2} p50 {:.2} max {:.2}", v.iter().sum::<f64>() / v.len() as f64, v[v.len() / 2], v[v.len() - 1])
+    };
+    eprintln!(
+        "mtlvk mirrors ({} cbs): up MB {} | up ms {} | down MB {} | down ms {}",
+        t.len(),
+        col(&|x| x.0),
+        col(&|x| x.1),
+        col(&|x| x.2),
+        col(&|x| x.3)
+    );
     t.clear();
 }
 
@@ -1484,6 +1518,18 @@ impl State {
                 Err(e) => eprintln!("mtlvk: texture {id:#x}: no VRAM proxy ({e}); drawing into the surface"),
             }
         }
+        // with MTLVK_TIMING (or MTLVK_LOG) only: a video's frames or a layer's surfaces can make one of these per
+        // frame, and mtlvk's log is kept for the life of the helper
+        if (*TIMING || self.log) && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS {
+            eprintln!(
+                "mtlvk: texture {id:#x} over buffer {buf:#x}{}: {:?} {}x{} usage {:?}, in the runtime's copy form",
+                if iosurface != 0 { " (IOSurface)" } else { "" },
+                desc.pixel_format,
+                desc.width,
+                desc.height,
+                desc.usage
+            );
+        }
         let t = self.indexed(id, desc.pixel_format, desc.usage, |_, i| b.new_texture(&desc, i, offset, bpr).map_err(err("buffer new_texture")))?;
         let rid = t.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Tex(t));
@@ -1928,12 +1974,40 @@ impl State {
         } else {
             touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect()
         };
+        let t_up = std::time::Instant::now();
         for m in &mirrors {
             m.to_gpu();
         }
+        let mirror_mb = mirrors.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
+        let up_ms = t_up.elapsed().as_secs_f64() * 1000.0;
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        let desc = TIMING_CB.then(|| {
+            let largest = sum.targets.iter().max_by_key(|t| t.0 as u64 * t.1 as u64).map(|t| format!("{}x{}", t.0, t.1)).unwrap_or_default();
+            let mut big: Vec<String> = touched
+                .iter()
+                .filter_map(|id| self.mirrors.get(id).map(|m| (id, m.len)))
+                .filter(|&(_, len)| len >= 1 << 20)
+                .map(|(id, len)| {
+                    let textures = self.over.iter().filter(|(_, b)| *b == id).count();
+                    format!("{id:#x}:{:.1}MB/{textures}tex", len as f64 / 1048576.0)
+                })
+                .collect();
+            big.sort();
+            format!(
+                "{} pass(es) [largest {largest}] {} draw(s) {} dispatch(es) {} blit(s) {} proxy copy(ies); big mirrors touched [{}]{}",
+                sum.passes,
+                sum.draws,
+                sum.dispatches,
+                sum.blits,
+                sum.proxy_copies,
+                big.join(" "),
+                if self.mirror_all() { " (every mirror copied)" } else { "" }
+            )
+        });
+        let tc_mono = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tc_mono2 = tc_mono.clone();
         let out = self.out.clone();
         let t_commit = std::sync::Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
         let t_commit2 = t_commit.clone();
@@ -1955,8 +2029,27 @@ impl State {
                     let _ = std::fs::write(name, unsafe { std::slice::from_raw_parts(c.as_ptr(), b.length() as usize) });
                 }
             }
+            let t_down = std::time::Instant::now();
             for m in &mirrors {
                 m.to_host();
+            }
+            let down_ms = t_down.elapsed().as_secs_f64() * 1000.0;
+            if *TIMING {
+                mirror_timing_add(mirror_mb, up_ms, mirror_mb, down_ms);
+            }
+            if let Some(desc) = &desc {
+                let (tc, gs, ge, now) = (tc_mono2.load(std::sync::atomic::Ordering::Relaxed), cb.gpu_start_time(), cb.gpu_end_time(), mono_ns());
+                let ms = |a: u64, b: u64| (b as f64 - a as f64) / 1e6;
+                eprintln!(
+                    "mtlvk cb {id:#x}: encode {:.1} | commit->gpu start {:.1} | gpu {:.1} | gpu end->done {:.1} | mirrors {:.1} MB up {:.1} down {:.1} ms | {desc}",
+                    (t_commit2.get().map(|t| (*t - t_recv).as_secs_f64()).unwrap_or(0.0)) * 1000.0,
+                    ms(tc, gs),
+                    ms(gs, ge),
+                    ms(ge, now),
+                    mirror_mb,
+                    up_ms,
+                    down_ms
+                );
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             let mut w = Wr::default();
@@ -1965,6 +2058,7 @@ impl State {
         })
         .map_err(err("completed handler"))?;
         let _ = t_commit.set(std::time::Instant::now());
+        tc_mono.store(mono_ns(), std::sync::atomic::Ordering::Relaxed);
         // noted before the commit: the completed handler can run before commit() returns
         let t = crate::hang::committed(self.conn, id, sum);
         let _ = token.set(t);
