@@ -286,7 +286,8 @@ pub fn fetches() -> Vec<Fetch> {
     let mut out: Vec<Fetch> = vec![];
     let mut groups: std::collections::HashMap<u32, Vec<String>> = std::collections::HashMap::new(); // pgid -> comms
     let mut found: Vec<(u32, u32, String)> = vec![]; // pid, pgid, build
-    // the processes from the /proc snapshot the hub's polls share (#308: the page asks every 2 s)
+    // the processes: in a page's poll (instance::showing) from the hub's shared /proc snapshot (#308: the page asks
+    // every 2 s); a cancel or a discard asks outside one and sees them now
     let table = crate::instance::proc_table();
     for (&pid, r) in table.iter() {
         let (pgid, comm) = (r.pgid, r.comm.clone());

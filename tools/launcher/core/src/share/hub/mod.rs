@@ -282,7 +282,12 @@ pub fn handle(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Opti
         (_, ["api", "hub", ..]) if !owner => err(403, "the server's owner only"),
         (_, ["api", "hub", rest @ ..]) => {
             hub.seen.store(now_s(), Ordering::Relaxed);
-            route(srv, req, rest)
+            // a page's poll (GET) only shows: it may take the shared /proc snapshot; an action (POST) scans afresh
+            if m == "GET" {
+                instance::showing(|| route(srv, req, rest))
+            } else {
+                route(srv, req, rest)
+            }
         }
         // device administration (the desktop launcher's rename / remove / clone / erase / Advanced): owner only
         ("POST", ["api", "phones", id, act @ ("rename" | "remove" | "clone" | "erase" | "settings" | "install")]) if owner => {

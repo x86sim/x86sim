@@ -518,7 +518,9 @@ fn summaries_with(sample_ms: u64, probe: bool, keep: &dyn Fn(&Instance) -> bool)
     static MON: std::sync::Mutex<Option<Monitor>> = std::sync::Mutex::new(None);
     let insts: Vec<Instance> = list().into_iter().filter(|i| keep(i)).collect();
     let mut guard = MON.lock().unwrap_or_else(|e| e.into_inner());
-    let m = guard.get_or_insert_with(Monitor::sharing);
+    let m = guard.get_or_insert_with(Monitor::default);
+    // the shared snapshot only for what shows (a page's poll); a pool's action or decision scans afresh
+    m.share = is_showing();
     let mut st = m.poll(&insts);
     if sample_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(sample_ms));
@@ -747,8 +749,6 @@ pub(crate) struct ProcRow {
     cmd: String,
     ticks: u64,
     start_ticks: u64,
-    /// resident pages (stat's rss: the kernel's counters, no page walk)
-    rss_pages: u64,
 }
 
 /// #308: how long one /proc snapshot may serve the polls of sharing Monitors (`Monitor::sharing`) in this process; 0
@@ -778,10 +778,27 @@ fn snapshot(share: bool) -> Snapshot {
     s
 }
 
-/// Every process (name, parent, group), from the shared snapshot when this process shares scans (`share_scans`): for
-/// what only shows (the hub's limits and downloads), never for a decision that needs this moment's processes
+thread_local! {
+    static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as work that only shows processes (a page's poll): its scans may take the shared snapshot (`share_scans`).
+/// Everything else (an action, a decision on what runs now: a pool's stop, a download's cancel) scans afresh.
+pub fn showing<T>(f: impl FnOnce() -> T) -> T {
+    let was = SHOWING.with(|c| c.replace(true));
+    let out = f();
+    SHOWING.with(|c| c.set(was));
+    out
+}
+
+/// This thread runs work that only shows (`showing`)
+pub fn is_showing() -> bool {
+    SHOWING.with(|c| c.get())
+}
+
+/// Every process (name, parent, group): the shared snapshot inside `showing` (in the hub), else a scan now
 pub(crate) fn proc_table() -> std::sync::Arc<HashMap<u32, ProcRow>> {
-    snapshot(true).1
+    snapshot(is_showing()).1
 }
 
 fn scan() -> HashMap<u32, ProcRow> {
@@ -795,10 +812,9 @@ fn scan() -> HashMap<u32, ProcRow> {
         let pgid = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
         let ticks = f.get(11).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
         let start_ticks = f.get(19).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        let rss_pages = f.get(21).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
         let comm = stat.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(c, _)| c.to_string()).unwrap_or_default();
         let cmd = if matches!(comm.as_str(), "launchd_sim" | "darlingserver" | "mtlvk" | crate::boot::COMM) { read(&format!("/proc/{pid}/cmdline")).replace('\0', " ") } else { String::new() };
-        m.insert(pid, ProcRow { comm, ppid, pgid, cmd, ticks, start_ticks, rss_pages });
+        m.insert(pid, ProcRow { comm, ppid, pgid, cmd, ticks, start_ticks });
     }
     m
 }
@@ -807,8 +823,6 @@ fn btime() -> f64 {
     read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
 }
 
-static PAGE_MB: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-
 fn pss_mb(pid: u32) -> f64 {
     crate::procs::status_kb(&read(&format!("/proc/{pid}/smaps_rollup")), "Pss:") / 1024.0
 }
@@ -816,8 +830,9 @@ fn pss_mb(pid: u32) -> f64 {
 const PSS_EVERY: std::time::Duration = std::time::Duration::from_secs(12);
 /// #308: the share of one core PSS reads may take. Every phone process's smaps_rollup every PSS_EVERY cost a hub with a
 /// page open ~0.2 core with 23 phones of fake processes (more with real ones, whose page tables are larger): with many
-/// processes their PSS is re-read less often (up to PSS_MAX), and in between it follows their resident size (stat's
-/// rss, which costs nothing): a phone's memory still moves on the page as it grows or shrinks.
+/// processes their PSS is re-read less often (up to PSS_MAX), its last reading standing in between (a reading, never an
+/// estimate: pool::measure averages them into a pool's cost per phone). A process younger than PSS_MAX (a booting
+/// phone's, whose memory moves) is re-read every PSS_EVERY whatever the budget.
 const PSS_BUDGET: f64 = 0.02;
 const PSS_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -878,7 +893,9 @@ impl SharedPss {
         }
         map.retain(|_, v| now - v.1 < 2.0 * every.max(PSS_EVERY.as_secs_f64()));
         let text: String = std::iter::once(format!("# every {every:.1}\n")).chain(map.iter().map(|((p, s), (v, t))| format!("{p} {s} {v:.1} {t:.1}\n"))).collect();
-        let tmp = self.path.with_extension(format!("txt.{}", std::process::id()));
+        // its own temp name per save: two Monitors of one process (the hub's) may save at once
+        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = self.path.with_extension(format!("txt.{}.{}", std::process::id(), SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -891,10 +908,9 @@ pub struct Monitor {
     last: HashMap<u32, (u64, std::time::Instant, f64)>,
     /// polls may take a /proc snapshot another sharing Monitor of this process took (`share_scans`)
     share: bool,
-    /// PSS per pid, when it was read and the process's resident pages then: smaps_rollup walks every mapping (~1-10 ms
-    /// for a phone process, ~130 ms for two phones), so it is re-read every PSS_EVERY or more (PSS_BUDGET) while CPU is
-    /// sampled every poll
-    pss: HashMap<u32, (f64, std::time::Instant, u64)>,
+    /// PSS per pid and when it was read: smaps_rollup walks every mapping (~1-10 ms for a phone process, ~130 ms for
+    /// two phones), so it is re-read every PSS_EVERY or more (PSS_BUDGET) while CPU is sampled every poll
+    pss: HashMap<u32, (f64, std::time::Instant)>,
     /// seconds one smaps_rollup read takes here (a running mean): sets the re-read interval
     pss_cost: f64,
     /// what a process's /proc files said that cannot change while it runs (its exec-time environment, its command
@@ -908,7 +924,7 @@ pub struct Monitor {
 impl Monitor {
     /// (CPU %, PSS MB) of `pid`: CPU since the last poll that saw it, PSS cached for PSS_EVERY (here, and for every
     /// process of this user in `shared`)
-    fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, shared: &mut SharedPss, every: f64) -> (f64, f64) {
+    fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, bt: f64, shared: &mut SharedPss, every: f64) -> (f64, f64) {
         let ticks = r.ticks;
         let cpu = match self.last.get(&pid) {
             // the same snapshot as the last poll (a shared one): its reading stands
@@ -917,15 +933,14 @@ impl Monitor {
             _ => 0.0,
         };
         self.last.insert(pid, (ticks, now, cpu));
-        let page_mb = PAGE_MB.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as f64 / 1048576.0);
+        let t = unix_now();
+        let young = t - (bt + r.start_ticks as f64 / hz) < PSS_MAX.as_secs_f64();
+        let every = if young { PSS_EVERY.as_secs_f64() } else { every };
         let pss = match self.pss.get(&pid) {
-            // between reads: the last reading moved by what the resident size did since (pages a process gains or
-            // drops are mostly its own)
-            Some((v, at, rss)) if now.duration_since(*at).as_secs_f64() < every => (v + (r.rss_pages as f64 - *rss as f64) * page_mb).max(0.0),
+            Some((v, at)) if now.duration_since(*at).as_secs_f64() < every => *v,
             _ => {
                 let key = (pid, r.start_ticks);
-                let t = unix_now();
-                let (v, age) = shared.get(key, t, every.max(shared.every)).unwrap_or_else(|| {
+                let (v, age) = shared.get(key, t, if young { every } else { every.max(shared.every) }).unwrap_or_else(|| {
                     let t0 = std::time::Instant::now();
                     let v = pss_mb(pid);
                     let took = t0.elapsed().as_secs_f64();
@@ -933,7 +948,7 @@ impl Monitor {
                     shared.fresh.push((key, (v, t)));
                     (v, 0.0)
                 });
-                self.pss.insert(pid, (v, now.checked_sub(std::time::Duration::from_secs_f64(age)).unwrap_or(now), r.rss_pages));
+                self.pss.insert(pid, (v, now.checked_sub(std::time::Duration::from_secs_f64(age)).unwrap_or(now)));
                 v
             }
         };
@@ -1051,7 +1066,7 @@ impl Monitor {
                     continue;
                 }
                 let Some(r) = procs.get(p) else { continue };
-                let (c, m) = self.sample(*p, r, now, hz, &mut shared, every);
+                let (c, m) = self.sample(*p, r, now, hz, bt, &mut shared, every);
                 cpu += c;
                 pss += m;
                 // the kernel keeps 15 characters of a name ("TVSystemUIServi"): the full one from the command line
@@ -1075,7 +1090,7 @@ impl Monitor {
             // a helper shared by several phones is sampled once a poll
             let gpu = gpu_pid.and_then(|(g, sock)| {
                 let r = procs.get(&g)?;
-                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r, now, hz, &mut shared, every));
+                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r, now, hz, bt, &mut shared, every));
                 seen_pids.insert(g);
                 Some(GpuHelper { pid: g, pss_mb: m, cpu_pct: c, users: 0, device: crate::gpu::helper_of_socket(&sock), buffers: crate::gpu::buffers_of_socket(&sock) })
             });
@@ -1571,5 +1586,15 @@ mod shared_pss_tests {
         assert_eq!(SharedPss::every_of(&text), 12.0);
         assert_eq!(SharedPss::every_of("# every 900\n"), PSS_MAX.as_secs_f64());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #308: a page's poll may take the hub's shared /proc snapshot; outside one (an action) every scan is fresh
+    #[test]
+    fn showing_is_per_call() {
+        assert!(!is_showing());
+        let inner = showing(|| (is_showing(), showing(is_showing), std::thread::spawn(is_showing).join().unwrap()));
+        // nested keeps it, another thread does not inherit it, and it ends with the call
+        assert_eq!(inner, (true, true, false));
+        assert!(!is_showing());
     }
 }

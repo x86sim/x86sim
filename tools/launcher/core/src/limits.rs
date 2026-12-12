@@ -150,7 +150,8 @@ pub fn running_devices() -> BTreeMap<String, u32> {
     running_devices_with(false)
 }
 
-/// [`running_devices`]; `shared`: from the /proc snapshot the hub's polls share (instance::proc_table), for `status`
+/// [`running_devices`]; `shared`: from instance::proc_table (the hub's shared snapshot inside a page's poll), for
+/// `status`; the gate never
 fn running_devices_with(shared: bool) -> BTreeMap<String, u32> {
     if std::env::var("X86SIM_LIMITS_SCAN").as_deref() == Ok("0") {
         return BTreeMap::new();

@@ -1698,8 +1698,10 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
     check_name(pool)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let p = pool.to_string();
+    // the caller's page poll (instance::showing) holds in the thread too
+    let showing = instance::is_showing();
     std::thread::Builder::new().name("pool-status".into()).spawn(move || {
-        let _ = tx.send(status_now(&p));
+        let _ = tx.send(if showing { instance::showing(|| status_now(&p)) } else { status_now(&p) });
     })?;
     match rx.recv_timeout(STATUS_TIMEOUT) {
         Ok(r) => r,
