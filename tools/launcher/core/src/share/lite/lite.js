@@ -107,17 +107,27 @@
   }
 
   function renderMetrics(lim) {
-    if (!lim) return;
+    const st = lim && (lim.status || lim);
+    if (!st || !st.usage) return;
+    const u = st.usage;
+    const l = st.limits || {};
     metricsEl.textContent = '';
     const items = [];
-    if (lim.running != null) {
-      const cap = lim.max_devices ? `/${lim.max_devices}` : '';
-      items.push(['Devices', `${lim.running}${cap}`]);
+    if (u.devices != null) {
+      const cap = l.max_devices ? `/${l.max_devices}` : '';
+      items.push(['Devices', `${u.devices}${cap}`]);
     }
-    if (lim.free_mem_mb != null) items.push(['Free RAM', `${(lim.free_mem_mb / 1024).toFixed(1)} GB`]);
-    if (lim.load_1m != null) items.push(['Load', `${Number(lim.load_1m).toFixed(1)}`]);
-    if (lim.waiters != null && lim.waiters > 0) items.push(['Queue', `${lim.waiters}`]);
-    if (lim.boot_now === false) items.push(['Boot', 'paused']);
+    if (u.mem_available_mb != null) items.push(['Free RAM', `${(u.mem_available_mb / 1024).toFixed(1)} GB`]);
+    if (u.load1 != null) {
+      const cap = l.max_load ? `/${Math.round(l.max_load)}` : '';
+      items.push(['Load', `${Number(u.load1).toFixed(1)}${cap}`]);
+    }
+    if (Array.isArray(u.gpu_helpers) && u.gpu_helpers[0] && u.gpu_helpers[0].indices) {
+      const idx = u.gpu_helpers[0].indices;
+      items.push(['GPU', `S ${idx.sampler_used}/${idx.sampler_max} · T ${idx.texture_used}`]);
+    }
+    if (Array.isArray(st.waiting) && st.waiting.length > 0) items.push(['Queue', `${st.waiting.length}`]);
+    if (st.can_boot === false) items.push(['Boot', 'paused']);
     for (const [k, v] of items) {
       const el = document.createElement('span');
       el.className = 'metric';
@@ -334,7 +344,7 @@
         api('/api/phones'),
         api('/api/limits').catch(() => null),
       ]);
-      phones = Array.isArray(ps) ? ps : [];
+      phones = Array.isArray(ps) ? ps : (ps && Array.isArray(ps.phones) ? ps.phones : []);
       renderMetrics(lim);
       const sig = phones.map((p) => `${p.id}:${p.state}:${p.home}:${p.paused}:${Math.round(p.memory_mb || 0)}:${p.hold ? p.hold.holder : ''}`).join('|');
       if (sig !== lastSig) {
