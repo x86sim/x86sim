@@ -376,14 +376,14 @@ pub fn checks() -> Vec<Check> {
             "Optional. A cold boot may make the desktop stutter while it reads the runtime from disk.",
         )
     });
-    // Apple's simulator parts from the user's Xcode.xip: optional (phones fall back to x86Sim's own SimulatorHID), they
-    // give Apple's own SimulatorHID and the CoreSimulatorBridge simctl's app commands talk to
+    // Apple's simulator parts from the user's Xcode.xip: optional (phones fall back to x86Sim's own SimulatorHID and
+    // app-command code), they give Apple's own SimulatorHID and the CoreSimulatorBridge simctl's app commands talk to
     v.push(match (crate::applesim::problem(None), crate::applesim::own_hid("ios")) {
         (None, _) => check(
             "Apple's simulator parts",
             Level::Ok,
             format!(
-                "CoreSimulator {} from {}: phones use Apple's own SimulatorHID",
+                "CoreSimulator {} from {}: phones use Apple's own SimulatorHID and CoreSimulatorBridge",
                 crate::applesim::version().unwrap_or_default(),
                 crate::applesim::origin().unwrap_or_else(|| "Xcode".into())
             ),
@@ -392,7 +392,7 @@ pub fn checks() -> Vec<Check> {
         (Some(why), Some(_)) => check(
             "Apple's simulator parts",
             Level::Warn,
-            format!("optional: phones use x86Sim's own SimulatorHID (touch, keys and buttons work); {why}"),
+            format!("optional: phones use x86Sim's own SimulatorHID and app commands (touch, keys, buttons, install, launch work); {why}"),
             format!("Optional. Xcode adds {}: {}.", crate::applesim::ADDS, crate::applesim::FIX),
         ),
         (Some(why), None) => check(

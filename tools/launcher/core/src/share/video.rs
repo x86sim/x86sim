@@ -674,11 +674,31 @@ pub fn snapshot_jpeg(inst: &Instance, max_w: u32, quality: u8) -> Option<Vec<u8>
     })
 }
 
-/// The newest frame as a full-size PNG, upright
-pub fn snapshot_png(inst: &Instance) -> Option<Vec<u8>> {
+/// A full-size PNG of a frame, upright, with the frame's seq and publish time (CLOCK_REALTIME ns)
+pub struct Snapshot {
+    pub png: Vec<u8>,
+    pub seq: u64,
+    pub t_ns: u64,
+    /// with `fresh` asked: whether the frame was published after the request
+    pub fresh: Option<bool>,
+}
+
+/// The newest frame as a full-size PNG, upright. `fresh`: if no frame was published since this call, waits up to
+/// that long for one (Ring::latest_since)
+pub fn snapshot_png(inst: &Instance, fresh: Option<std::time::Duration>) -> Option<Snapshot> {
     let mut o = 0;
     let t = target(inst, &mut o);
-    Ring::new(&t.ring).latest()?.png(t.rot).ok()
+    let mut ring = Ring::new(&t.ring);
+    let (f, fresh) = match fresh {
+        Some(d) => {
+            let s0 = ring.seq();
+            let f = ring.latest_since(s0, d)?;
+            let after = f.seq > s0;
+            (f, Some(after))
+        }
+        None => (ring.latest()?, None),
+    };
+    Some(Snapshot { png: f.png(t.rot).ok()?, seq: f.seq, t_ns: f.t_ns, fresh })
 }
 
 #[cfg(test)]

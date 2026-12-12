@@ -29,7 +29,8 @@ Vision Pro, and run them all at once.
 - **No Mac.** Everything runs on your Linux PC, including building apps.
 - **No Apple ID to get started.** The simulators download from Apple's public catalogue, the one Xcode reads.
   Touches, keys and buttons work out of the box with x86Sim's own input. Apple's own simulator parts from Xcode (a
-  free Apple ID, or an Xcode you already have) add Apple's SimulatorHID and what simctl's app commands need.
+  free Apple ID, or an Xcode you already have) add Apple's SimulatorHID and CoreSimulatorBridge; without them simctl's
+  app commands (install, launch, openurl, ...) run on x86Sim's own code.
 - **Not a lookalike.** These are Apple's own simulator runtimes. In our coverage suite, which checks the public
   frameworks of the SDK one by one, x86Sim gave the same results as Apple's Simulator on a Mac on all four
   platforms ([how it compares](docs/PARITY.md)).
@@ -60,9 +61,9 @@ no x86Sim. The rest are in [credits](#license-and-credits).
    and creates your first iPhone.
 4. Optional: Setup's **Apple's simulator parts** step takes Apple's SimulatorHID and CoreSimulatorBridge from Xcode:
    **Download Xcode** with a free Apple ID, or point it at an `Xcode.xip`, an `Xcode.app` or just its
-   `Contents/Resources/Packages/XcodeSystemResources.pkg` (about 150 MB) copied from a Mac. Input works without them
-   (x86Sim's own SimulatorHID); with them, phones use Apple's own at their next boot, and simctl's app commands
-   (`x86sim install`, `launch`, `openurl`, ...) work. From a terminal: `x86sim ctl xip applesim <file>`.
+   `Contents/Resources/Packages/XcodeSystemResources.pkg` (about 150 MB) copied from a Mac. Input and simctl's app
+   commands (`x86sim install`, `launch`, `openurl`, ...) work without them, on x86Sim's own code; with them, phones use
+   Apple's own at their next boot. From a terminal: `x86sim ctl xip applesim <file>`.
 
 That's it. On most distributions nothing is installed outside your home directory and no root is needed. Where
 unprivileged user namespaces are blocked (Ubuntu's default, for example), Setup asks for your password once.

@@ -1,8 +1,8 @@
 //! Setup: the steps to a first device. 1 this computer (checks), 2 Darling (one pkexec install, AppImage), 3 iOS
 //! (download, or a runtime folder already on disk), 4 pre-translate (starts on its own once 2 and 3 are done),
-//! 5 Apple's simulator parts (optional: phones have input without them, x86Sim's own SimulatorHID; from Xcode they
-//! give Apple's own SimulatorHID and the CoreSimulatorBridge simctl's app commands need: Develop's Download Xcode, or
-//! a file already on this machine; issue #312), 6 the first device, 7 the app menu entry (AppImage, optional).
+//! 5 Apple's simulator parts (optional: phones have input and app commands without them, x86Sim's own; from Xcode
+//! they give Apple's own SimulatorHID and CoreSimulatorBridge: Develop's Download Xcode, or a file already on this
+//! machine; issue #312), 6 the first device, 7 the app menu entry (AppImage, optional).
 use crate::api::{self, Fetch};
 use crate::fmt;
 use crate::pages::{dialogs, versions};
@@ -136,7 +136,7 @@ pub fn Setup() -> Element {
                 }
             }
             Step { n: 5, title: "Apple's simulator parts (optional)", done: parts_ok,
-                Row { icon: "hand", title: "Apple's simulator parts", tip: "Apple's own SimulatorHID and CoreSimulatorBridge, from Xcode. Without them devices use x86Sim's own input (touches, keys and buttons work); simctl's install, launch and the like need the Bridge",
+                Row { icon: "hand", title: "Apple's simulator parts", tip: "Apple's own SimulatorHID and CoreSimulatorBridge, from Xcode. Without them devices use x86Sim's own (touches, keys, buttons, install, launch and the like work)",
                     detail: if parts_ok { format!("Ready · {}", ap["detail"].as_str().unwrap_or("")) } else { "x86Sim's own input · From Xcode · free Apple ID".into() },
                     trailing: (if ap["taking"] == true { rsx! { Busy { text: "Taking…" } } } else if !parts_ok { rsx! {
                         Tip { text: "Xcode from Apple, then its parts · signs in first when needed", button { class: "btn", r#type: "button", onclick: move |_| go(crate::Route::Develop {}), Icon { name: "download" } "Download Xcode" } }
