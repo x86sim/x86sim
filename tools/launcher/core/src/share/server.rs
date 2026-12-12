@@ -401,6 +401,33 @@ pub fn peer_uid(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
     None
 }
 
+/// Whether `osrelease` (from `/proc/sys/kernel/osrelease`) is a WSL kernel.
+fn is_wsl_osrelease(osrelease: &str) -> bool {
+    osrelease.to_ascii_lowercase().contains("microsoft")
+}
+
+/// Whether this process runs inside WSL, where a Windows browser reaching `127.0.0.1`
+/// crosses the VM boundary and has no client socket in Linux `/proc/net/tcp`.
+pub fn is_wsl() -> bool {
+    static WSL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WSL.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| is_wsl_osrelease(&s)))
+}
+
+fn peer_is_owner_with(uid: Option<u32>, my_uid: u32, wsl: bool) -> bool {
+    match uid {
+        Some(u) => u == my_uid,
+        None => wsl,
+    }
+}
+
+/// Whether `peer` -> `local` belongs to the user running this server (or, on WSL,
+/// comes from the Windows host loopback relay, which has no `/proc/net/tcp` entry;
+/// another Linux user's socket in the same distro still appears in `/proc/net/tcp`
+/// with its own uid and is refused).
+pub fn peer_is_owner(peer: SocketAddr, local: SocketAddr) -> bool {
+    peer_is_owner_with(peer_uid(peer, local), unsafe { libc::getuid() }, is_wsl())
+}
+
 /// A browser on the owner's own tailnet, through this machine's `tailscale serve` (not Funnel, not cloudflared): the
 /// connection is tailscaled's (its uid, which no browser on this machine has unless it runs as tailscaled's user),
 /// tailscaled's identity header names this machine's own Tailscale user (tailscaled replaces any copy a client sends),
@@ -521,7 +548,7 @@ impl Server {
             }
         }
         // only the user running the server: another user's process on this machine is refused
-        if !self.opts.require_token && local_trusted(req) && peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() }) {
+        if !self.opts.require_token && local_trusted(req) && peer_is_owner(req.peer, req.local) {
             return Some(Grant { role: Role::Control, phone: None, token: None, expires: None, owner: true, agent: None });
         }
         // the owner on their own tailnet (tailscale serve brings who it is), from a client that is not a web page
@@ -1942,11 +1969,31 @@ mod tests {
         assert_eq!(peer_uid(a.peer_addr().unwrap(), a.local_addr().unwrap()), Some(unsafe { libc::getuid() }));
         assert_eq!(peer_uid("127.0.0.1:1".parse().unwrap(), a.local_addr().unwrap()), None);
         drop(c);
-        // a peer that is not ours (no such socket: e.g. another user's, which /proc/net/tcp lists with its uid) is refused
+        // a peer that is not ours (no such socket: e.g. another user's, which /proc/net/tcp lists with its uid) is refused on native Linux;
+        // on WSL 2, a loopback connection with no Linux /proc/net/tcp entry represents the Windows host browser relay
         let mut r = req("127.0.0.1:1", &[("host", "127.0.0.1:7380")]);
         r.local = "127.0.0.1:2".parse().unwrap();
-        assert!(srv.grant(&r).is_none());
+        if is_wsl() {
+            assert!(srv.grant(&r).is_some_and(|g| g.owner && g.role == Role::Control));
+        } else {
+            assert!(srv.grant(&r).is_none());
+        }
         srv.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn peer_is_owner_handles_native_linux_and_wsl_relay() {
+        assert!(is_wsl_osrelease("6.18.58.1-microsoft-standard-WSL2"));
+        assert!(is_wsl_osrelease("5.15.167.4-Microsoft-Standard-WSL2"));
+        assert!(!is_wsl_osrelease("6.12.10-arch1-1"));
+        // native Linux: only matching uid is accepted
+        assert!(peer_is_owner_with(Some(1000), 1000, false));
+        assert!(!peer_is_owner_with(Some(1001), 1000, false));
+        assert!(!peer_is_owner_with(None, 1000, false));
+        // WSL 2: another Linux user is still refused; Windows host loopback relay (None) is accepted
+        assert!(peer_is_owner_with(Some(1000), 1000, true));
+        assert!(!peer_is_owner_with(Some(1001), 1000, true));
+        assert!(peer_is_owner_with(None, 1000, true));
     }
 
     #[test]

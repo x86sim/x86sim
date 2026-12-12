@@ -228,9 +228,9 @@ fn say(msgs: &Msgs, m: String) {
     }
 }
 
-/// The user's own browser on this machine (server.rs local_trusted plus the peer's uid), whatever token it carries
+/// The user's own browser on this machine (server.rs local_trusted plus peer_is_owner), whatever token it carries
 fn local_browser(req: &Req) -> bool {
-    super::server::local_trusted(req) && super::server::peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() })
+    super::server::local_trusted(req) && super::server::peer_is_owner(req.peer, req.local)
 }
 
 /// Who may use the Apple Account: the local browser, or the owner on their own tailnet (`tailscale serve`; never
