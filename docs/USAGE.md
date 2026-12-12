@@ -237,6 +237,40 @@ x86sim pool down --delete
   `<pool>-watch-template`: the phone's watchOS version, the newest model). `pool take --paired-watch` (MCP
   `phone_take paired_watch=true`) hands out a phone whose watch is booted too, and prints the watch on a second line;
   a pool without watches makes one for the phone taken. Release, reset and `down` act on both.
+- **Feature sets** (`pool up --preset lean|minimal|full`): applied when the template is made, so an existing pool
+  keeps its set (re-make it with `pool down --delete`; a device's set is also on its hub page, `Feature set`, and in
+  MCP `features_preset`). Each set turns parts of iOS off at boot (`cli/libexec/arm64/features-def.json`):
+
+  | Feature | full | lean | minimal | Off means |
+  |---|---|---|---|---|
+  | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
+  | Widgets (chronod) | off | off | off | no home screen widgets |
+  | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
+  | Siri (Campo, Siri's daemons; not assistantd) | on | off | off | Siri doesn't open |
+  | Home (homed) | on | off | off | HMHomeManager never reports its homes |
+  | Game Center (gamed) | on | off | off | GKLocalPlayer sign-in fails at once (GKError 6) |
+  | App marketplaces (managedappdistributiond) | on | off | off | AppDistributor fails at once |
+  | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
+
+  Lean is meant for headless test pools: what it turns off is either UI a test of another app never sees, or a
+  service only its own API asks for (HomeKit, Game Center, MarketplaceKit: Apple's simulator answers them, x86Sim
+  without them answers an error or nothing). Kept on in every set, on purpose:
+  - **assistantd**: the keyboard's (dictation availability). Without it the app's main thread spins at the first
+    text field tap and no keyboard comes up, so UI tests that type would hang.
+  - **sharingd**: the share sheet (UIActivityViewController's activities). Started at boot to prime its extension
+    cache; without it the sheet is an empty card. Its idle cost is small (~41 MB, ~0.006 core a phone measured).
+  - **iconservicesagent, diagnosticd**: part of the minimal job set every boot needs. Icons (SpringBoard, Settings,
+    app icons) come from iconservicesagent; without diagnosticd (and cloudd) securityd busy-retries their lookups
+    (~1.9 cores idle), and `log stream`, OSLogStore and XCTest's launch metrics read the live log from it (its CPU
+    under XCUITest follows what streams from it, as on a Mac).
+  - **MercuryPosterExtension** runs although the wallpaper is off on a boot that has no wallpaper snapshot for its
+    screen (a phone made from another model's data): that boot renders and saves one, later boots don't run it
+    (its boot log, `$X86SIM_SCRATCH/launcher-boot-<device>.log`, says "PosterBoard runs this boot to make one"). A
+    pool's clones copy their template's snapshot. A lean phone that runs it at every boot is a bug to report with
+    that log (issue #308 saw it on 5 of 22 phones); it is not stopped, as SpringBoard needs it at every wake and unlock
+    while it hosts it.
+  - **managedappdistributiond** with the feature on restarts every ~10 s after an app install, as in Apple's simulator
+    (~0.15 s of CPU each time): lean turns it off for pools that install all day.
 - `--pool NAME` keeps several pools (one model each). The hub's Devices page shows each pool and can release a
   device; the MCP tools are `pool_status`, `phone_take` and `phone_release`.
 
