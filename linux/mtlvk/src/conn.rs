@@ -952,6 +952,7 @@ impl State {
                         }
                         None => {
                             self.shared_vram.remove(&k);
+                            self.drawn.remove(&k);
                         }
                     }
                 }
@@ -1440,10 +1441,15 @@ impl State {
         // x86Sim: a large IOSurface render target is drawn in a device-local texture and its texels copied to the
         // surface's buffer once, at the end of each command buffer that wrote it. The runtime's own copy form of a
         // texture over a host import copies the whole surface in before every submission that uses it as well.
+        // A sampled-only one (host-written) only where mtlvk can read the surface's bytes to see them change: a
+        // mirror, or an import by address (a udmabuf import has no `contents`, and its texture would never be
+        // refreshed); and only with ShaderRead usage (an Unknown-usage texture may be drawn into or written).
+        let host_readable = self.mirrors.contains_key(&buf) || b.contents().is_some();
         if self.vram_targets
             && iosurface != 0
             && planar == 0
-            && (desc.usage.contains(TextureUsage::RENDER_TARGET) || !desc.usage.contains(TextureUsage::SHADER_WRITE))
+            && (desc.usage.contains(TextureUsage::RENDER_TARGET)
+                || (!desc.usage.contains(TextureUsage::SHADER_WRITE) && desc.usage.contains(TextureUsage::SHADER_READ) && host_readable))
             && desc.texture_type == TextureType::Type2D
             && desc.mipmap_level_count == 1
             && desc.sample_count == 1
@@ -1452,10 +1458,13 @@ impl State {
         {
             let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
             let shared = key.and_then(|k| self.shared_vram.get(&k).cloned());
-            if let (Some(k), true) = (key, desc.usage.contains(TextureUsage::RENDER_TARGET)) {
-                self.drawn.insert(k);
-            }
             let vram = match shared {
+                // a sampled surface's VRAM texture has no RenderTarget usage, and the runtime refuses a pass that
+                // draws into it: a render target over that surface draws into the surface itself, which the sampled
+                // texture's refresh then sees
+                Some(v) if desc.usage.contains(TextureUsage::RENDER_TARGET) && !v.descriptor().usage.contains(TextureUsage::RENDER_TARGET) => {
+                    Err("the surface's VRAM texture is a sampled one, made without RenderTarget usage".to_string())
+                }
                 Some(v) => {
                     // the VRAM texture's own index stays with the proxy that made it; this one needs none of its own
                     Ok(v)
@@ -1483,6 +1492,11 @@ impl State {
                         self.proxy_keys.insert(id, k);
                     }
                     let host_written = !desc.usage.contains(TextureUsage::RENDER_TARGET);
+                    // noted once the proxy exists, and dropped with the surface's VRAM texture (OBJ_DEL): a key left
+                    // behind would match a later surface at the same memfd offset, whose changes would go unseen
+                    if let (Some(k), false) = (key, host_written) {
+                        self.drawn.insert(k);
+                    }
                     if self.log {
                         eprintln!(
                             "mtlvk: texture {id:#x}: {}",
@@ -1767,6 +1781,18 @@ impl State {
         let (level, slice) = (r.u32(), r.u32());
         let (bpr, bpi, len) = (r.u64(), r.u64(), r.u64());
         let t = self.tex(id)?.clone();
+        // x86Sim: a host-written proxy holds its surface as of its last refresh, and the guest's CPU may have written
+        // the surface since: getBytes reads what the surface holds now
+        let root = *self.proxy_views.get(&id).unwrap_or(&id);
+        if let Some(p) = self.proxies.get(&root).filter(|p| p.host_written && !self.proxy_keys.get(&root).is_some_and(|k| self.drawn.contains(k))) {
+            if let Some(m) = self.mirrors.get(&p.buf_id) {
+                m.to_gpu();
+            }
+            let v = self.tex(root)?;
+            let (w, h) = (v.descriptor().width, v.descriptor().height);
+            let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+            self.helper_blit(|e| e.copy_from_buffer(&p.buf, layout, [w, h, 1], v, place(0, 0, [0; 3])))?;
+        }
         let mut out = vec![0u8; len as usize];
         match t.get_bytes(&mut out, bpr, bpi, region, level, slice) {
             Ok(()) => Ok(out),
@@ -2312,7 +2338,12 @@ impl State {
                 if KNOBS.log_passes {
                     eprintln!("mtlvk: compute texture {t:#x} index {index}");
                 }
-                self.mark(t);
+                // a host-written proxy has no ShaderWrite usage: a kernel only reads it, and a copy back would put
+                // its last refresh over what the guest's CPU wrote to the surface since
+                let root = *self.proxy_views.get(&t).unwrap_or(&t);
+                if !self.proxies.get(&root).is_some_and(|p| p.host_written) {
+                    self.mark(t);
+                }
                 let t = if t == 0 { None } else { Some(self.tex(t)?) };
                 enc.set_texture(t, index).map_err(e)?;
             }
@@ -3154,6 +3185,106 @@ pub fn selftest(device: &Device) -> Res<()> {
             libc::close(memfd);
         }
         println!("IOSurface VRAM copy-back stride 1206/4864 ok");
+    }
+    // A sampled-only IOSurface texture (a layer's backing store) is kept in VRAM: what the GPU reads of it follows
+    // the guest's CPU writes to the surface, at the next command buffer that reads it and through getBytes
+    {
+        const W: u64 = 1024;
+        const H: u64 = 1024;
+        const BPR: u64 = W * 4;
+        let bytes = (BPR * H) as usize;
+        let memfd = unsafe { libc::memfd_create(c"sampled".as_ptr(), 0) };
+        unsafe { libc::ftruncate(memfd, bytes as i64) };
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, memfd, 0) } as *mut u8;
+        let surf = unsafe { std::slice::from_raw_parts_mut(base, bytes) };
+        surf.fill(0x11);
+        let mut w = Wr::default();
+        w.u64(0x201).u64(bytes as u64).u64(0).u64(0).u32(1).u32(1);
+        s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(libc::dup(memfd)) }));
+        let mut w = Wr::default();
+        w.u64(0x203).u64(bytes as u64).u64(0).u64(0).u32(0).u32(0);
+        s.handle(BUF_NEW, &w.0, None);
+        // usage ShaderRead only
+        let mut w = Wr::default();
+        w.u64(0x202).u64(0x201).u32(2).u32(80).u64(W).u64(H).u64(1).u32(1).u32(1).u64(1).u64(0).u64(0x1).u32(0x05040302).u32(1).u64(0).u64(BPR).u32(1).u32(0);
+        let rep = s.handle(TEX_NEW_BUF, &w.0, None).unwrap();
+        if rep[0] != 0 {
+            return Err("sampled TEX_NEW_BUF failed".into());
+        }
+        if !s.proxies.get(&0x202).is_some_and(|p| p.host_written) {
+            return Err("sampled: expected a host-written VRAM proxy for a 1024x1024 sampled IOSurface".into());
+        }
+        // the GPU reads the texture: copied whole into buffer 0x203
+        let read_back = |s: &mut State, cb: u64| -> Res<u8> {
+            let mut body = Wr::default();
+            body.u64(0x202).u32(0).u32(0).u64(0).u64(0).u64(0).u64(W).u64(H).u64(1).u64(0x203).u64(0).u64(BPR).u64(BPR * H);
+            let mut cmds = Wr::default();
+            cmds.u32(C_COPY_TB).u32(body.0.len() as u32).bytes(&body.0);
+            let mut w = Wr::default();
+            w.u64(0x103).u64(cb).u32(1).u32(0).bytes(&cmds.0);
+            s.handle(CB_COMMIT, &w.0, None);
+            let (_, p) = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("sampled completion"))?;
+            let mut r = Rd::new(&p);
+            let (_, status) = (r.u64(), r.u32());
+            if status != 4 {
+                return Err("sampled command buffer failed".into());
+            }
+            let c = s.buf(0x203)?.contents().ok_or("no contents")?;
+            // SAFETY: inside the buffer's `bytes`.
+            Ok(unsafe { *c.as_ptr().add(bytes / 2 + 5) })
+        };
+        let first = read_back(&mut s, 0x21)?;
+        surf[bytes / 2..bytes / 2 + 16].fill(0x22);
+        let changed = read_back(&mut s, 0x22)?;
+        let unchanged = read_back(&mut s, 0x23)?;
+        let changes = s.proxies.get(&0x202).map(|p| p.changes.get());
+        surf[bytes / 2..bytes / 2 + 16].fill(0x33);
+        let mut w = Wr::default();
+        w.u64(0x202).u64(0).u64(H / 2).u64(0).u64(4).u64(1).u64(1).u32(0).u32(0).u64(16).u64(16).u64(16);
+        let got = s.handle(TEX_GETBYTES, &w.0, None).unwrap();
+        println!("sampled surface: read {first:#x}, after a CPU write {changed:#x}, again {unchanged:#x} (changes in a row {changes:?}), getBytes after another {:#x}", got[16 + 5]);
+        if (first, changed, unchanged, changes, got[16 + 5]) != (0x11, 0x22, 0x22, Some(0), 0x33) {
+            return Err("sampled surface: the VRAM texture does not follow the surface's bytes".into());
+        }
+        // a render target made over the same surface later cannot share the sampled texture (no RenderTarget usage,
+        // the runtime refuses the pass): it draws into the surface, and the sampled texture then shows what it drew
+        let mut w = Wr::default();
+        w.u64(0x204).u64(0x201).u32(2).u32(80).u64(W).u64(H).u64(1).u32(1).u32(1).u64(1).u64(0).u64(0x4 | 0x1).u32(0x05040302).u32(1).u64(0).u64(BPR).u32(1).u32(0);
+        if s.handle(TEX_NEW_BUF, &w.0, None).unwrap()[0] != 0 {
+            return Err("render target over the sampled surface: TEX_NEW_BUF failed".into());
+        }
+        let mut pass = Wr::default();
+        for i in 0..MAX_COLOR {
+            pass.u64(if i == 0 { 0x204 } else { 0 }).u32(0).u32(0).u32(0).u32(2).u32(1).u32(0);
+            pass.f64(0.0).f64(1.0).f64(0.0).f64(1.0).u64(0).u32(0).u32(0);
+        }
+        for _ in 0..2 {
+            pass.u64(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).f64(0.0).f64(0.0).f64(0.0).f64(0.0).u64(0).u32(0).u32(0);
+        }
+        pass.u64(W).u64(H).u64(0).u64(1);
+        let mut cmds = Wr::default();
+        cmds.u32(C_RENDER_PASS).u32(pass.0.len() as u32).bytes(&pass.0);
+        let mut w = Wr::default();
+        w.u64(0x103).u64(0x24).u32(1).u32(0).bytes(&cmds.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let (_, p) = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("render target completion"))?;
+        let status = Rd::new(&p[8..]).u32();
+        // a green clear: the byte read back (byte 1 of a BGRA texel) is 255
+        let drawn = read_back(&mut s, 0x25)?;
+        println!("render target over the sampled surface: status {status}, the sampled texture reads {drawn:#x} where it drew");
+        if status != 4 || drawn < 0xfe {
+            return Err("render target over a sampled surface: not drawn, or not seen by the sampled texture".into());
+        }
+        for id in [0x204u64, 0x202, 0x203, 0x201] {
+            let mut w = Wr::default();
+            w.u64(id);
+            s.handle(OBJ_DEL, &w.0, None);
+        }
+        unsafe {
+            libc::munmap(base.cast(), bytes);
+            libc::close(memfd);
+        }
+        println!("IOSurface sampled texture refresh ok");
     }
     selftest_shared_samplers(device, &mut s)
 }
