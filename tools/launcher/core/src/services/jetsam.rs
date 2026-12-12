@@ -445,6 +445,11 @@ struct Row {
     idle: bool,
 }
 
+/// RunningBoard's state of an app (openurl's dump lines) has FrontBoard's bootstrapping assertion: it is still launching
+fn bootstrapping(dump: &[String]) -> bool {
+    dump.iter().any(|l| l.contains("com.apple.frontboard:SuspendableBootstrapping"))
+}
+
 fn has_any(exe: &str, keys: &[&str]) -> bool {
     keys.iter().any(|k| exe.contains(k))
 }
@@ -506,6 +511,12 @@ impl Jetsam {
                 (_, 1) => fore.push("visible".into()),
                 (_, 0) => back.push("not visible".into()),
                 _ => {}
+            }
+            // FrontBoard holds its bootstrapping assertion until a launching app's first scene connects: an app still
+            // starting (a long App.init on a slow host) is not one left at the home screen. Only the dumps asked for
+            // right before a kill carry it.
+            if fs.dumps.get(&r.dpid).is_some_and(|d| bootstrapping(d)) {
+                fore.push("bootstrapping".into());
             }
             back.extend((task == RB_SUSPENDED).then(|| "rb suspended".to_string()));
             if let (Some(layout), Some(b)) = (&fs.layout, &bid) {
@@ -918,6 +929,26 @@ mod tests {
         assert_eq!(f.dumps[&7][1], "endowments: x>");
         assert_eq!(f.layout, Some(["a", "b"].iter().map(|s| s.to_string()).collect()));
         assert_eq!(parse_front("?\n").front, None);
+    }
+
+    #[test]
+    fn launching_app_is_bootstrapping() {
+        // the state dump of an app killed 91 s into its launch as "no visible scene", and of one at the home screen
+        let f = parse_front(concat!(
+            "com.apple.springboard\n",
+            "pid 9 1 4 0\n",
+            "dump 9 state <RBSProcessState| task:running-active cpuRole:UserInteractiveFocal rbAssertions:[ ",
+            "<RBSProcessAssertionInfo| type:2 reason:10000 name:\"Domain\" domain:\"com.apple.frontboard:SuspendableRole-UIFocal,",
+            "com.apple.frontboard:SuspendableJetsamPriority-Foreground,com.apple.frontboard:SuspendableBootstrapping,",
+            "com.apple.pagein-prefetching:LaunchPrefetch\" expl:\"FBApplicationProcess\"> ]>\n",
+            "dump 9 bks 8 { BKSApplicationStateAppIsFrontmost = 1; SBApplicationStateKey = 8; }\n",
+            "pid 10 1 4 0\n",
+            "dump 10 state <RBSProcessState| task:running-active rbAssertions:[ <RBSProcessAssertionInfo| type:2 ",
+            "domain:\"com.apple.frontboard:SuspendableRole-UIFocal\" expl:\"FBApplicationProcess\"> ]>\n",
+        ));
+        assert!(super::bootstrapping(&f.dumps[&9]));
+        assert!(!super::bootstrapping(&f.dumps[&10]));
+        assert!(!super::bootstrapping(&[]));
     }
 
     /// issue #295: MTLCompilerService and pkd going (not by a reclaim) and starting are logged; the first sweep, other
