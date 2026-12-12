@@ -31,7 +31,8 @@ Its pages:
   both screens; its hinge button opens the hinge panel (a slider from closed to flat, and the poses). With Apple's 3D
   model of the Duo on this computer it is drawn in 3D, the hinge following the slider; the model comes from your own
   Xcode.xip (`x86sim account download-xcode` or `x86sim dev setup sdk --xip` put it in
-  `~/.local/share/x86sim/devicemodels`) and is never shipped. Without it the two screens are shown flat.
+  `~/.local/share/x86sim/devicemodels`) and is never shipped. Without it the Duo is shown flat: the screen in use
+  (the outer one closed, the inner one open past 85°), the hinge panel and poses the same.
 - **Versions**: the runtimes on this computer and those available from Apple, with each download's progress. Delete
   removes an installed version: only its files, or also its pre-translated code and caches. Devices that use it are
   listed, and a running one has to be stopped first.

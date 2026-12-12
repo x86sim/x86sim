@@ -435,7 +435,8 @@ copies it from the user's Xcode.xip into `~/.local/share/x86sim/devicemodels` (`
 `core/src/devicemodel.rs` reads it with a pure Rust USD reader into one skinned mesh; the model's animation (1.5
 degrees a frame from flat to closed) gives the pose for a hinge angle. The hub's page draws it with WebGL2
 (`web/js/duo3d.js`) with the two live screens as textures; `devicemodel.rs` keeps the reference hit
-test (`HitMesh::trace`) its tests check. Without the model the page shows the Duo's screens flat.
+test (`HitMesh::trace`) its tests check. Without the model the page shows the Duo flat, the screen in use: the
+server's hello says whether it has the model (`model3d`), so the page neither fetches it nor asks for both screens.
 
 ## The hub and its tools
 

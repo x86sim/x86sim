@@ -34,6 +34,11 @@ pub fn dir() -> PathBuf {
     data.join("x86sim/devicemodels")
 }
 
+/// Whether this machine has the iPhone Duo's model (a file check, nothing loaded): the web page fetches it only then
+pub fn present() -> bool {
+    dir().join(DUO).is_file()
+}
+
 /// The iPhone Duo's model when this machine has it (extracted from Xcode.xip), loaded once per process
 pub fn duo() -> Option<std::sync::Arc<Model>> {
     static M: std::sync::Mutex<Option<(std::time::SystemTime, Option<std::sync::Arc<Model>>)>> = std::sync::Mutex::new(None);

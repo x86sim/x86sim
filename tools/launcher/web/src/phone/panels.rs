@@ -210,7 +210,8 @@ pub fn HingePanel() -> Element {
                             "{ps[\"label\"].as_str().unwrap_or(\"\")}" } }
                     }
                 }
-                button { class: "btn ghost xs", onclick: move |_| if let Some(e) = v.engine.peek().clone() { e.act("resetView") }, "Reset the view" }
+                // the 3D view's (drawn with Apple's model): a flat phone has no view to reset
+                if v.hello.read()["view3d"] == true { button { class: "btn ghost xs", onclick: move |_| if let Some(e) = v.engine.peek().clone() { e.act("resetView") }, "Reset the view" } }
             }
         }
     }
