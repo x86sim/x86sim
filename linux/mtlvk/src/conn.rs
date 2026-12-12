@@ -508,6 +508,8 @@ impl Enc {
 /// x86Sim: where a VRAM render target's texels go back to: the IOSurface's buffer, at the plane's offset and pitch.
 struct Proxy {
     buf: Buffer,
+    /// the surface's buffer id, for the mirrors a command buffer reaches
+    buf_id: u64,
     offset: u64,
     bpr: u64,
 }
@@ -523,6 +525,13 @@ pub struct State {
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
     mirrors: HashMap<u64, Mirror>,
+    /// The buffers the commands of the command buffer being committed looked up, and the buffers behind the
+    /// textures they looked up: the mirrors copied to the GPU before it and back after it (`cb_commit`). The GPU
+    /// reads and writes no other; copying every mirror at every commit was most of a phone's time on a device
+    /// that imports nothing (Dozen).
+    touched: RefCell<std::collections::HashSet<u64>>,
+    /// A texture over a buffer (`tex_new_buf`, not a VRAM proxy) and its views: the buffer's id.
+    over: HashMap<u64, u64>,
     helper: CommandQueue,
     out: Sink,
     pub log: bool,
@@ -710,6 +719,8 @@ impl State {
             objs: HashMap::new(),
             skip_draws: Cell::new(false),
             mirrors: HashMap::new(),
+            touched: Default::default(),
+            over: HashMap::new(),
             helper,
             out,
             log: std::env::var_os("MTLVK_LOG").is_some(),
@@ -744,13 +755,21 @@ impl State {
 
     fn buf(&self, id: u64) -> Res<&Buffer> {
         match self.objs.get(&id) {
-            Some(Obj::Buf(b)) => Ok(b),
+            Some(Obj::Buf(b)) => {
+                self.touched.borrow_mut().insert(id);
+                Ok(b)
+            }
             _ => Err(format!("no buffer {id:#x}")),
         }
     }
     fn tex(&self, id: u64) -> Res<&Texture> {
         match self.objs.get(&id) {
-            Some(Obj::Tex(t)) => Ok(t),
+            Some(Obj::Tex(t)) => {
+                if let Some(&buf) = self.over.get(&id) {
+                    self.touched.borrow_mut().insert(buf);
+                }
+                Ok(t)
+            }
             _ => Err(format!("no texture {id:#x}")),
         }
     }
@@ -832,6 +851,7 @@ impl State {
                 self.objs.remove(&id);
                 self.mirrors.remove(&id);
                 self.proxies.remove(&id);
+                self.over.remove(&id);
                 self.proxy_views.remove(&id);
                 self.buf_keys.remove(&id);
                 // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
@@ -1379,7 +1399,7 @@ impl State {
                     if self.log {
                         eprintln!("mtlvk: texture {id:#x}: drawn in VRAM, copied to the surface after each command buffer");
                     }
-                    self.proxies.insert(id, Proxy { buf: b, offset, bpr });
+                    self.proxies.insert(id, Proxy { buf: b, buf_id: buf, offset, bpr });
                     let rid = v.gpu_resource_id().to_bits();
                     self.objs.insert(id, Obj::Tex(v));
                     self.kinds.insert(id, (Kind::TexProxy, 0));
@@ -1392,6 +1412,7 @@ impl State {
         let rid = t.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
+        self.over.insert(id, buf);
         Ok(rid)
     }
 
@@ -1407,6 +1428,9 @@ impl State {
         let root = *self.proxy_views.get(&parent).unwrap_or(&parent);
         if self.proxies.contains_key(&root) {
             self.proxy_views.insert(id, root);
+        }
+        if let Some(&buf) = self.over.get(&parent) {
+            self.over.insert(id, buf);
         }
         let pf = PixelFormat::try_from(pf).map_err(err("pixel format"))?;
         let tt = TextureType::try_from(ttype).map_err(err("texture type"))?;
@@ -1668,6 +1692,7 @@ impl State {
             _ => return Err(format!("no queue {queue:#x}")),
         };
         let t_recv = std::time::Instant::now();
+        self.touched.borrow_mut().clear();
         let count = r.u32();
         r.u32();
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
@@ -1800,6 +1825,7 @@ impl State {
             let mut r = Ok(());
             for id in written {
                 if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
+                    self.touched.borrow_mut().insert(p.buf_id);
                     let (w, h) = (v.descriptor().width, v.descriptor().height);
                     let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
                     r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
@@ -1808,7 +1834,8 @@ impl State {
             be.end_encoding();
             r?;
         }
-        let mirrors: Vec<Mirror> = self.mirrors.values().cloned().collect();
+        let touched = std::mem::take(&mut *self.touched.borrow_mut());
+        let mirrors: Vec<Mirror> = touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect();
         for m in &mirrors {
             m.to_gpu();
         }
