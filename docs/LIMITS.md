@@ -106,6 +106,11 @@ when it may write the setting, and otherwise says to run `x86sim pool ksm idle` 
 
 `X86SIM_LIMITS=0` in the environment turns the checks off for that boot (the only way past them).
 
+Besides the settings above, a boot is refused while a running GPU helper (mtlvk, shared by the phones on one GPU)
+has less than 5% of its sampler or texture indices free: every texture shaders reach and every distinct sampler
+state of all its phones holds one, and a phone past them launches apps that abort. `x86sim limits` shows each
+helper's use (`usage.gpu_helpers` in `--json`).
+
 Whatever starts a boot, a device in the way is first stopped for it when its room may go to a waiter (a parked
 device, a pool's free one: below), so a boot at the limit often still starts, a little later.
 

@@ -1,5 +1,86 @@
 {
   "$defs": {
+    "GpuHelperUse": {
+      "description": "A running mtlvk on this host and the indices its phones' textures and sampler states hold",
+      "properties": {
+        "indices": {
+          "$ref": "#/$defs/GpuIndices",
+          "description": "its indices in use; a boot is refused while either class has less than 5% free"
+        },
+        "pid": {
+          "description": "the mtlvk's pid",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "socket": {
+          "description": "its socket, which the phones on it name (X86SIM_MTLVK_SOCKET)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "socket",
+        "indices"
+      ],
+      "type": "object"
+    },
+    "GpuIndices": {
+      "description": "A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable\ntexture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper\n(issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)",
+      "properties": {
+        "sampler_max": {
+          "default": 0,
+          "description": "sampler indices the helper has",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sampler_objects": {
+          "default": 0,
+          "description": "Metal sampler objects of every phone",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sampler_states": {
+          "default": 0,
+          "description": "the distinct sampler states those objects share, one index each",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sampler_used": {
+          "default": 0,
+          "description": "sampler indices held: the distinct sampler states and constexpr samplers",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "texture_max": {
+          "default": 0,
+          "description": "texture indices the helper has",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "texture_used": {
+          "default": 0,
+          "description": "texture indices held: one per texture shaders reach",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sampler_used",
+        "sampler_max",
+        "sampler_objects",
+        "sampler_states",
+        "texture_used",
+        "texture_max"
+      ],
+      "type": "object"
+    },
     "Held": {
       "description": "A device someone holds, as `x86sim limits` shows it",
       "properties": {
@@ -353,6 +434,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "gpu_helpers": {
+          "description": "every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices",
+          "items": {
+            "$ref": "#/$defs/GpuHelperUse"
+          },
+          "type": "array"
+        },
         "load1": {
           "format": "double",
           "type": "number"
@@ -397,7 +485,8 @@
         "mem_available_mb",
         "load1",
         "nproc",
-        "slice"
+        "slice",
+        "gpu_helpers"
       ],
       "type": "object"
     },

@@ -290,6 +290,43 @@ pub struct GpuBuffers {
     pub mirrored: u64,
     /// why the first mirrored buffer was not imported
     pub mirror_reason: Option<String>,
+    /// the set-1 indices in use (None for an mtlvk older than issue #295)
+    pub indices: Option<GpuIndices>,
+}
+
+/// A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable
+/// texture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper
+/// (issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(default)]
+pub struct GpuIndices {
+    /// sampler indices held: the distinct sampler states and constexpr samplers
+    pub sampler_used: u32,
+    /// sampler indices the helper has
+    pub sampler_max: u32,
+    /// Metal sampler objects of every phone
+    pub sampler_objects: u32,
+    /// the distinct sampler states those objects share, one index each
+    pub sampler_states: u32,
+    /// texture indices held: one per texture shaders reach
+    pub texture_used: u32,
+    /// texture indices the helper has
+    pub texture_max: u32,
+}
+
+impl GpuIndices {
+    /// Why a new phone on this helper may find no index left: a class with less than 5% of its indices free
+    pub fn short(&self) -> Option<String> {
+        let full = |used: u32, max: u32| max > 0 && u64::from(used) * 100 >= u64::from(max) * 95;
+        let mut v = vec![];
+        if full(self.sampler_used, self.sampler_max) {
+            v.push(format!("{} of {} sampler indices", self.sampler_used, self.sampler_max));
+        }
+        if full(self.texture_used, self.texture_max) {
+            v.push(format!("{} of {} texture indices", self.texture_used, self.texture_max));
+        }
+        (!v.is_empty()).then(|| format!("{} in use", v.join(" and ")))
+    }
 }
 
 impl GpuBuffers {

@@ -3,6 +3,10 @@
 //! path's state ("unused": every import so far took the buffer's address; "on"; "off: why"; "unavailable: why"), and
 //! counts of buffers imported by address, imported as a udmabuf, and mirrored (copied), with the first reason a buffer
 //! was mirrored. Also keeps the log short: a refusal reason is logged in full the first time only.
+//!
+//! x86Sim (issue #295): also the set-1 indices in use (`indices`: sampler and texture indices held of the class's,
+//! the Metal sampler objects of every connection and the distinct sampler states they share), which `x86sim limits`
+//! shows per mtlvk.
 use crate::gpus::json_str;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -64,20 +68,34 @@ pub fn mirrored(reason: &str) -> bool {
     first
 }
 
+/// The indices in use changed (written now where `now`: a connection came or went, or an index was refused).
+/// Called with no lock of `crate::conn`'s held: the write reads them.
+pub fn indices(now: bool) {
+    let mut i = info().lock().unwrap();
+    write(&mut i, now);
+}
+
 fn write(i: &mut Info, now: bool) {
     let Some(p) = i.path.clone() else { return };
     if !now && i.written.is_some_and(|t| t.elapsed().as_millis() < 1000) {
         return;
     }
     i.written = Some(Instant::now());
+    let x = crate::conn::index_use();
     let j = format!(
-        "{{\"gpu\":{},\"udmabuf\":{},\"direct\":{},\"udmabuf_buffers\":{},\"mirrored\":{},\"mirror_reason\":{}}}",
+        "{{\"gpu\":{},\"udmabuf\":{},\"direct\":{},\"udmabuf_buffers\":{},\"mirrored\":{},\"mirror_reason\":{},\"indices\":{{\"sampler_used\":{},\"sampler_max\":{},\"sampler_objects\":{},\"sampler_states\":{},\"texture_used\":{},\"texture_max\":{}}}}}",
         json_str(&i.gpu),
         json_str(&i.udmabuf),
         DIRECT.load(Relaxed),
         UDMABUF.load(Relaxed),
         MIRRORED.load(Relaxed),
-        i.mirror_reason.as_deref().map_or("null".into(), json_str)
+        i.mirror_reason.as_deref().map_or("null".into(), json_str),
+        x.sampler_used,
+        x.sampler_max,
+        x.sampler_objects,
+        x.sampler_states,
+        x.texture_used,
+        x.texture_max
     );
     let tmp = p.with_extension("state.tmp");
     if std::fs::write(&tmp, j).is_ok() {
