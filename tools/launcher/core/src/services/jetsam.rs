@@ -32,6 +32,9 @@ const CPU_WIN: f64 = 10.0;
 const RELAUNCH: f64 = 60.0;
 /// a launching app has no scene yet: the scene signal counts once the process is this old
 const SCENE_SETTLE: f64 = 20.0;
+/// ... and FrontBoard's bootstrapping assertion counts as foreground for this long (issue #313: first scenes came up to
+/// ~200 s after launch on a slow host right after its boot)
+const LAUNCH_MAX: f64 = 900.0;
 const NS_KEEP: f64 = 60.0;
 const VIEW: &str = "/Volumes/SystemRoot";
 
@@ -514,8 +517,9 @@ impl Jetsam {
             }
             // FrontBoard holds its bootstrapping assertion until a launching app's first scene connects: an app still
             // starting (a long App.init on a slow host) is not one left at the home screen. Only the dumps asked for
-            // right before a kill carry it.
-            if fs.dumps.get(&r.dpid).is_some_and(|d| bootstrapping(d)) {
+            // right before a kill carry it. Not past LAUNCH_MAX: an app hung before its first scene (that a device's
+            // scene-create watchdog would end) is not kept for good once the user went home.
+            if now - start < LAUNCH_MAX && fs.dumps.get(&r.dpid).is_some_and(|d| bootstrapping(d)) {
                 fore.push("bootstrapping".into());
             }
             back.extend((task == RB_SUSPENDED).then(|| "rb suspended".to_string()));
@@ -949,6 +953,12 @@ mod tests {
         assert!(super::bootstrapping(&f.dumps[&9]));
         assert!(!super::bootstrapping(&f.dumps[&10]));
         assert!(!super::bootstrapping(&[]));
+        // foreground while launching, not for good: an app still bootstrapping LAUNCH_MAX s on is judged as any other
+        let mut j = Jetsam::new(Config::default(), 0.0);
+        let r = Row { dpid: 9, lpid: 9, exe: "/nonexistent/A.app/A".into(), start: 0.0, key: (9, 0), sm: None, jm: None, idle: true };
+        let fore = |j: &mut Jetsam, now: f64| j.app_view(&r, false, None, Some(&f), 0.0, now).1;
+        assert!(fore(&mut j, 100.0).contains(&"bootstrapping".to_string()));
+        assert!(!fore(&mut j, super::LAUNCH_MAX + 1.0).contains(&"bootstrapping".to_string()));
     }
 
     /// issue #295: MTLCompilerService and pkd going (not by a reclaim) and starting are logged; the first sweep, other
