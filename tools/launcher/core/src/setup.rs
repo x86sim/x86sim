@@ -55,6 +55,60 @@ pub fn appimage() -> Option<PathBuf> {
     std::env::var_os("X86SIM_APP").map(PathBuf::from)
 }
 
+/// The AppImage runtime (type 2) leaves two descriptors open for AppRun, and so for everything it starts: the read
+/// end of its keepalive pipe (its FUSE server unmounts the AppImage and exits once every copy of that end is closed)
+/// and fd 1023 on the mount point. Neither is close-on-exec, so a phone a CLI call booted (a detached boot and its
+/// container, a pool worker, a hub started in the background) kept that call's FUSE server and mount for as long as
+/// it ran: dozens of mounts on a busy host, each server named after a CLI call long gone, and ending one ("a leaked
+/// `pool take`") took the mount from under the phone (#296). Everything runs from the payload AppRun copied out
+/// (X86SIM_APP), so both are made close-on-exec here, first thing: this process keeps its mount while it runs, what
+/// it starts does not. Nothing to do outside the AppImage (no APPDIR / X86SIM_APP) or with APPIMAGE_EXTRACT_AND_RUN.
+pub fn release_appimage_fds() {
+    let (Some(appdir), Some(_)) = (std::env::var_os("APPDIR"), std::env::var_os("X86SIM_APP")) else { return };
+    // the runtime names it as $TMPDIR has it (maybe through links or ..), /proc resolved
+    let appdir = std::fs::canonicalize(&appdir).unwrap_or_else(|_| PathBuf::from(appdir));
+    // a make jobserver's pipe (also full of tokens) goes on to the makes this starts
+    let jobserver = jobserver_fds(&std::env::var("MAKEFLAGS").unwrap_or_default());
+    let fds: Vec<i32> =
+        std::fs::read_dir("/proc/self/fd").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(|fd| *fd > 2 && !jobserver.contains(fd)).collect();
+    for fd in fds {
+        let Ok(target) = std::fs::read_link(format!("/proc/self/fd/{fd}")) else { continue };
+        if appimage_fd(&target, &appdir, fd) {
+            // SAFETY: plain fcntl calls on a descriptor this process has open
+            unsafe {
+                let f = libc::fcntl(fd, libc::F_GETFD);
+                if f >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, f | libc::FD_CLOEXEC);
+                }
+            }
+        }
+    }
+}
+
+/// The descriptors of a make jobserver named in MAKEFLAGS (`--jobserver-auth=R,W`, older makes `--jobserver-fds=R,W`)
+fn jobserver_fds(makeflags: &str) -> Vec<i32> {
+    makeflags
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("--jobserver-auth=").or_else(|| w.strip_prefix("--jobserver-fds=")))
+        .flat_map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>())
+        .collect()
+}
+
+/// Whether open descriptor `fd` (on `target`, its /proc/self/fd link) is one the AppImage runtime left: on the mount
+/// point, or the keepalive pipe's read end. That pipe is never empty: the FUSE server's thread fills it, and the runtime
+/// read a single byte (a caller's pipe passed on is left alone unless it is read-only with data waiting, too).
+fn appimage_fd(target: &Path, appdir: &Path, fd: i32) -> bool {
+    if target == appdir {
+        return true;
+    }
+    if !target.to_string_lossy().starts_with("pipe:") {
+        return false;
+    }
+    let mut n: libc::c_int = 0;
+    // SAFETY: plain fcntl / ioctl calls on a descriptor this process has open; FIONREAD writes one int
+    unsafe { libc::fcntl(fd, libc::F_GETFL) & libc::O_ACCMODE == libc::O_RDONLY && libc::ioctl(fd, libc::FIONREAD, &mut n) == 0 && n > 0 }
+}
+
 /// This x86Sim's version: the AppImage's (AppRun's X86SIM_VERSION), else the checkout's from git when it was built
 /// ("0.12.9-24-ga0a94e08 (checkout)": a build past the 0.12.9 tag; update.rs never compares a checkout's)
 pub fn version() -> String {
@@ -122,16 +176,46 @@ pub fn stage_dir() -> PathBuf {
     scratch().join("darling-stage")
 }
 
+/// The running AppImage mounted anew (`--appimage-mount`: its runtime prints the mount point and keeps it until it is
+/// ended): the runtime process and the mount point
+fn mount_appimage() -> Result<(std::process::Child, PathBuf)> {
+    use std::io::BufRead;
+    let app = crate::update::running_appimage().context("the AppImage this runs from is gone (moved or updated): start x86Sim again")?;
+    let mut c = Command::new(&app).arg("--appimage-mount").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("mounting {}", app.display()))?;
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(c.stdout.take().context("no output")?).read_line(&mut line);
+    let dir = PathBuf::from(line.trim());
+    if line.trim().is_empty() || !dir.is_dir() {
+        let _ = c.kill();
+        let _ = c.wait();
+        anyhow::bail!("mounting {} failed", app.display());
+    }
+    Ok((c, dir))
+}
+
 /// The privileged step (blocking; run it on a thread): copy the AppImage's Darling tree out of the AppImage mount (root
 /// can't read a user's FUSE mount) and install it with pkexec. Progress lines go to `say`.
 pub fn install_darling(say: &dyn Fn(&str)) -> Result<()> {
-    let src = std::env::var_os("X86SIM_DARLING_STAGE").map(PathBuf::from).context("not running from the AppImage")?;
+    let mut src = std::env::var_os("X86SIM_DARLING_STAGE").map(PathBuf::from).context("not running from the AppImage")?;
     let stage = stage_dir();
     say("Copying Darling out of the AppImage…");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(stage.parent().unwrap())?;
-    let st = Command::new("cp").arg("-a").arg(&src).arg(&stage).status()?;
-    anyhow::ensure!(st.success(), "copying {} failed", src.display());
+    // the mount this process started with is gone when it runs detached from the call that started it (a hub started in
+    // the background: release_appimage_fds): the AppImage is mounted again for the copy
+    let mut mount = None;
+    if !src.join("bin/darling").exists() {
+        let (child, dir) = mount_appimage()?;
+        src = dir.join("usr/share/x86sim/darling");
+        mount = Some(child);
+    }
+    let st = Command::new("cp").arg("-a").arg(&src).arg(&stage).status();
+    if let Some(mut c) = mount {
+        // its runtime unmounts when it ends
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    anyhow::ensure!(st?.success(), "copying {} failed", src.display());
     let cmd = install_command(&stage).context("no install helper")?;
     say("Waiting for your password (system dialog)…");
     let tool = if on_path("pkexec") { "pkexec" } else { anyhow::bail!("pkexec is not installed; run this in a terminal instead:\n  sudo {}", cmd.join(" ")) };
@@ -496,6 +580,32 @@ mod tests {
         std::fs::write(&f, "").unwrap();
         assert!(!apparmor_userns_restricted_in(&f));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn jobserver_fds_from_makeflags() {
+        assert_eq!(jobserver_fds(" -j8 --jobserver-auth=3,4"), vec![3, 4]);
+        assert_eq!(jobserver_fds("--jobserver-fds=5,6 -j"), vec![5, 6]);
+        // a named pipe (make 4.4) has no descriptors to keep
+        assert!(jobserver_fds("--jobserver-auth=fifo:/tmp/GMfifo1").is_empty());
+        assert!(jobserver_fds("").is_empty());
+    }
+
+    #[test]
+    fn appimage_fds_are_the_mount_and_a_full_pipe() {
+        let mut p = [0; 2];
+        // SAFETY: plain libc calls on descriptors made here
+        unsafe {
+            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            let target = |fd: i32| std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
+            assert!(!appimage_fd(&target(p[0]), Path::new("/x"), p[0]), "an empty pipe is someone else's");
+            libc::write(p[1], b"x".as_ptr().cast(), 1);
+            assert!(appimage_fd(&target(p[0]), Path::new("/x"), p[0]), "the keepalive pipe's read end");
+            assert!(!appimage_fd(&target(p[1]), Path::new("/x"), p[1]), "a write end");
+            assert!(appimage_fd(Path::new("/x"), Path::new("/x"), 1023));
+            libc::close(p[0]);
+            libc::close(p[1]);
+        }
     }
 
     #[test]
