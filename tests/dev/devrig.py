@@ -23,9 +23,24 @@ REAL = {
     "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME") or os.path.join(REAL_HOME, ".local/share"),
     "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME") or os.path.join(REAL_HOME, ".cache"),
 }
+
+
+def _swiftpm_dir():
+    """SwiftPM's SDK dir as x86sim dev settles it (core dev/mod.rs swiftpm_dir): $XDG_CONFIG_HOME/swiftpm when that is
+    set, else ~/.swiftpm (or ~/.config/swiftpm when only that one has SDKs)"""
+    if os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(os.environ["XDG_CONFIG_HOME"], "swiftpm")
+    dot, cfg = os.path.join(REAL_HOME, ".swiftpm"), os.path.join(REAL_HOME, ".config/swiftpm")
+    if not os.path.exists(os.path.join(dot, "swift-sdks")) and os.path.exists(os.path.join(cfg, "swift-sdks")):
+        return cfg
+    return dot
+
+
+# the Darwin SDK bundle `x86sim dev setup sdk` installed
+SDK_BUNDLE = os.path.join(_swiftpm_dir(), "swift-sdks/darwin.artifactbundle")
 # what a dev test must never change: the SDK bundle, the tool wrappers on PATH, the dev toolchain's data (the
 # CocoaPods `pod` wrapper is in it)
-PROTECTED = [os.path.join(REAL["XDG_CONFIG_HOME"], "swiftpm/swift-sdks/darwin.artifactbundle"), os.path.join(REAL_HOME, ".local/bin"),
+PROTECTED = [SDK_BUNDLE, os.path.join(REAL_HOME, ".local/bin"),
              os.path.join(REAL["XDG_DATA_HOME"], "omarchy-apple-dev"), os.path.join(REAL["XDG_DATA_HOME"], "x86sim-dev")]
 
 
@@ -44,11 +59,23 @@ def scratch(prefix):
     return tempfile.mkdtemp(prefix=prefix, dir=base)
 
 
+def _swift_bin():
+    """the dir of the swift a private env runs: the system's, else x86sim dev's toolchain (x86sim dev setup swift),
+    which a private X86SIM_DEV_HOME hides from x86sim itself"""
+    for d in ("/usr/local/bin", "/usr/bin", os.path.join(REAL["XDG_DATA_HOME"], "x86sim-dev/swift/usr/bin")):
+        if os.access(os.path.join(d, "swift"), os.X_OK):
+            return d
+    return None
+
+
+SWIFT_BIN = _swift_bin()
+
+
 def private_env(home, path=None, **extra):
     """A clean environment whose HOME / XDG_* all live in HOME. Exits when one of them resolves to the real home or
     into the real XDG dirs or protected installs."""
     env = {"HOME": home, "XDG_CONFIG_HOME": f"{home}/.config", "XDG_DATA_HOME": f"{home}/.local/share", "XDG_CACHE_HOME": f"{home}/.cache",
-           "X86SIM_SCRATCH": f"{home}/scr", "X86SIM_DEV_HOME": f"{home}/devhome", "PATH": path or f"{home}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+           "X86SIM_SCRATCH": f"{home}/scr", "X86SIM_DEV_HOME": f"{home}/devhome", "PATH": path or ":".join([f"{home}/.local/bin"] + ([SWIFT_BIN] if SWIFT_BIN else []) + ["/usr/local/bin", "/usr/bin", "/bin"]),
            "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TERM": "dumb"}
     for k in ("RUSTUP_HOME", "CARGO_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
         if os.environ.get(k):
