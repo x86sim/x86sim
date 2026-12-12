@@ -267,9 +267,10 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
         v.push(format!("com.x86sim.nisimhost={}|mach:com.apple.CoreSimulator.NearbyInteraction", h("nisimhost")));
     }
     v.push(format!("com.x86sim.fseventsd={}|mach:com.apple.FSEvents", h("fseventsd")));
-    // Input: Apple's SimulatorHID (from the user's Xcode.xip, x86sim ctl applesim; mksimdevice points backboardd at
-    // it) registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by that registration) as a Mac's
-    // SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages (docs/protocols/SIMHID.md)
+    // Input with Apple's SimulatorHID (from the user's Xcode.xip, x86sim ctl applesim; mksimdevice points backboardd at
+    // it): it registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by that registration) as a
+    // Mac's SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages (docs/protocols/SIMHID.md).
+    // x86Sim's own SimulatorHID (host/simhid, the fallback) listens on simhid.sock itself: no job then.
     if hid {
         v.push(format!("com.x86sim.indigohid={}|mach:IndigoHIDRegistrationPort|mach:com.x86sim.indigohid.port", h("indigohid")));
     }

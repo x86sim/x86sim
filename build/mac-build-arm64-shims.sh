@@ -112,6 +112,26 @@ mmhost)
 	# X86SIM_FM_RELAY; relays to a Mac through x86sim ctl fmrelay)
 	tar cf - -C "$X/host/mmhost" mmhost.c xpcwire.h | build_exe a64mmh "$X/host/mmhost/arm64$SUF/mmhost" "$CC \
 		-O1 -g -Wall -o mmhost mmhost.c" ;;
+simhid)
+	# x86Sim's own SimulatorHID (backboardd's SIMULATOR_HID_SYSTEM_MANAGER when Apple's from Xcode.xip is not set up):
+	# the touchscreens, buttons, keyboard, crown, ... fed by <data>/simhid.sock (docs/protocols/SIMHID.md). Xcode's
+	# WatchSimulator.sdk has no IOKit (private on watchOS): SIMHID_IOKIT_TBD names an IOKit.tbd to link against there
+	# (the iOS simulator SDK's one with its targets changed is enough: the symbols are the same, backboardd loads IOKit)
+	fw=
+	if [ "${X86SIM_PLATFORM:-ios}" = watchos ] && [ ! -d "$(xcrun -sdk $SIMSDK --show-sdk-path)/System/Library/Frameworks/IOKit.framework" ]; then
+		mkdir -p "$W/fw/IOKit.framework"
+		sed 's/arm64-ios-simulator/arm64-watchos-simulator/g; s/x86_64-ios-simulator/x86_64-watchos-simulator/g' \
+			"${SIMHID_IOKIT_TBD:-$SDK_IOS/System/Library/Frameworks/IOKit.framework/IOKit.tbd}" > "$W/fw/IOKit.framework/IOKit.tbd"
+		fw="-F $W/fw"
+	fi
+	tar cf - -C "$X/host/simhid" simhid.m -C "$X/host/indigohid" wheel.h | build a64hid "$X/host/simhid/arm64$SUF/SimulatorHID.framework/SimulatorHID" "$CC \
+		-O1 -Wall -Wno-unused-parameter -fno-objc-arc -dynamiclib -install_name /System/Library/PrivateFrameworks/SimulatorHID.framework/SimulatorHID \
+		$fw -framework Foundation -framework IOKit -lobjc -o SimulatorHID simhid.m"
+	case ${X86SIM_PLATFORM:-ios} in tvos) bp=AppleTVSimulator ;; watchos) bp=WatchSimulator ;; xros) bp=XRSimulator ;; *) bp=iPhoneSimulator ;; esac
+	python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleExecutable": "SimulatorHID", "CFBundleIdentifier": "com.x86sim.SimulatorHID",
+		"CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "SimulatorHID", "CFBundlePackageType": "FMWK",
+		"CFBundleSupportedPlatforms": [sys.argv[2]], "CFBundleVersion": "1", "NSPrincipalClass": "SimHIDSystem"},
+		open(sys.argv[1], "wb"))' "$X/host/simhid/arm64$SUF/SimulatorHID.framework/Info.plist" "$bp" ;;
 indigohid)
 	# the host side of Apple's SimulatorHID (job com.x86sim.indigohid, MachServices IndigoHIDRegistrationPort): x86Sim's
 	# input (simhid.sock) as the Indigo messages Xcode's SimulatorKit sends (docs/protocols/SIMHID.md)

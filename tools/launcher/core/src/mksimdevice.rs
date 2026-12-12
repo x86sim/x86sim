@@ -921,16 +921,20 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if let Some(fb) = host("host/simfb/SimFramebuffer.framework/SimFramebuffer") {
         sim.put("SIMULATOR_FRAMEBUFFER_FRAMEWORK", fb);
     }
-    // Apple's SimulatorHID (the user's Xcode.xip) for backboardd; a device with two integrated displays (iPhone Duo)
-    // gets host/indigohid's hinge bundle, which runs Apple's and adds the hinge. X86SIM_HID=0 leaves it out.
-    if let Some(hid) = crate::applesim::simulator_hid(platform.key()).filter(|_| !env.is("X86SIM_HID", "0")) {
-        match host("host/indigohid/X86SimHinge.framework").filter(|_| disp > 1) {
+    // backboardd's SimulatorHID (applesim::hid, decided at every boot; the boot passes its choice as X86SIM_HID):
+    // Apple's from the user's Xcode.xip when it is set up, with host/indigohid as its host side (the boot's job), and a
+    // device with two integrated displays (iPhone Duo) gets host/indigohid's hinge bundle, which runs Apple's and adds
+    // the hinge; else x86Sim's own (host/simhid), which does all of it itself. X86SIM_HID=0 leaves input out.
+    match crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()) {
+        crate::applesim::Hid::Apple(hid) => match host("host/indigohid/X86SimHinge.framework").filter(|_| disp > 1) {
             Some(hinge) => {
                 sim.put("SIMULATOR_HID_SYSTEM_MANAGER", hinge);
                 sim.put("X86SIM_APPLE_SIMHID", dv(&hid));
             }
             None => sim.put("SIMULATOR_HID_SYSTEM_MANAGER", dv(&hid)),
-        }
+        },
+        crate::applesim::Hid::Own(hid) => sim.put("SIMULATOR_HID_SYSTEM_MANAGER", dv(&hid)),
+        crate::applesim::Hid::None(_) => {}
     }
 
     // HOME, CFFIXED_USER_HOME and TMPDIR only as defaults, as CoreSimulator: an app's own (its container) wins
