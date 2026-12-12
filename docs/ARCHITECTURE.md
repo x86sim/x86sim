@@ -486,7 +486,10 @@ Account) downloads Xcode.xip for the SDK, the device types and the Duo's model; 
 
 ## Test helpers inside the device
 
-`host/openurl` (job `com.x86sim.openurl`) opens URLs and apps through FrontBoard (`x86sim openurl|app|launch`), reading
+`host/openurl` (job `com.x86sim.openurl`) is the device side of simctl's app commands: the client of Apple's
+CoreSimulatorBridge when the user's Xcode.xip parts are set up (`bridge.m`, [protocols/BRIDGE.md](protocols/BRIDGE.md)),
+else x86Sim's own code (`own.m`; each boot picks, core `applesim::bridge`, `X86SIM_BRIDGE=auto|apple|own|0`), described
+here. It opens URLs and apps through FrontBoard (`x86sim openurl|app|launch`), reading
 requests from `<device>/data/tmp/x86sim-openurl`. It also installs and removes apps (`x86sim install|uninstall`,
 `tools/launcher/core/src/apps.rs`), the way CoreSimulatorBridge does on a Mac: `+[IXAppInstallCoordinator
 installApplication:consumeSource:options:completion:]` -> installcoordinationd -> installd (copies the bundle into

@@ -28,7 +28,8 @@
     each user's Xcode.xip (core `applesim.rs`, run by `account download-xcode` / `dev setup sdk --xip`,
     into ~/.local/share/x86sim/applesim), never committed; x86Sim's code only talks to them (`host/indigohid`). Without
     it a phone falls back to x86Sim's own SimulatorHID (`host/simhid`, built here), chosen at each boot (core
-    `applesim::hid`, `X86SIM_HID=auto|apple|own|0`); simctl's app commands need Apple's CoreSimulatorBridge.
+    `applesim::hid`, `X86SIM_HID=auto|apple|own|0`), and simctl's app commands to x86Sim's own in-device code
+    (`host/openurl/own.m`) in place of Apple's CoreSimulatorBridge (`applesim::bridge`, `X86SIM_BRIDGE=auto|apple|own|0`).
 
 ## Stopping processes
 

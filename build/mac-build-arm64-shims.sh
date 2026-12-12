@@ -26,7 +26,9 @@ build() {
 	local name; name=$(basename "$2")
 	# explicit checks: build_exe calls this inside an && list, where set -e is off, so a failed compile used to move an
 	# empty file over the committed binary (devices booting then came up without that shim)
-	mac "rm -rf /tmp/$1 && mkdir -p /tmp/$1 && cd /tmp/$1 && tar xf - && { $3; } >&2 && cat $name" > "$W/$name" &&
+	# (TMPDIR the build dir too: clang's temporary objects are named in the debug map, so a binary built from a
+	# home-dir TMPDIR carried that path)
+	mac "rm -rf /tmp/$1 && mkdir -p /tmp/$1 && cd /tmp/$1 && TMPDIR=/tmp/$1 && export TMPDIR && tar xf - && { $3; } >&2 && cat $name" > "$W/$name" &&
 		[ -s "$W/$name" ] || { echo "build of $name failed; $2 left as it was" >&2; exit 1; }
 	mkdir -p "$(dirname "$2")" && mv "$W/$name" "$2"
 }
@@ -81,7 +83,7 @@ mtlprobe)
 		-fobjc-arc -framework Foundation -framework Metal -framework IOSurface -o mtlprobe mtlprobe.m" ;;
 openurl)
 	# arm64 sim target. Linux inotify via svc #0xfffe.
-	tar cf - -C "$X/host/openurl" openurl.m devctl.m bridge.m openurl.entitlements | build_exe a64openurl "$X/host/openurl/arm64$SUF/openurl" "$CC \
+	tar cf - -C "$X/host/openurl" openurl.m devctl.m bridge.m own.m openurl.entitlements | build_exe a64openurl "$X/host/openurl/arm64$SUF/openurl" "$CC \
 		-O1 -g -Wall -Wno-deprecated-declarations \
 		-fobjc-arc -framework Foundation -Wl,-sectcreate,__TEXT,__entitlements,openurl.entitlements -o openurl openurl.m" ;;
 netconfig)

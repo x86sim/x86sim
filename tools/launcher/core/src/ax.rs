@@ -2719,7 +2719,7 @@ pub fn set_locked(inst: &Instance, want: bool) -> Result<Vec<String>> {
 /// Opens a URL as `simctl openurl` (host/openurl's queue file in the device)
 pub fn open_url(inst: &Instance, url: &str, after: After) -> Result<Outcome> {
     let before = last(inst);
-    crate::openurl::enqueue(&inst.dir.join("data"), url)?;
+    crate::simctl::open_url(&crate::simctl::Dev::of(inst), url)?;
     if after != After::None {
         // web pages open in Safari; other schemes in whichever app claims them (the front changes, or not at all)
         let l = url.to_lowercase();
