@@ -27,6 +27,17 @@ pub const TEX_VIEW: u32 = 22;
 
 pub const EV_CB_DONE: u32 = 100;
 
+/// Bridge-only (Unix bridge <-> remote TCP server; never forwarded to metalhostd; disjoint from
+/// vkmtl_proto.h's 1..99 requests and 100..199 async events):
+/// - LIST_GPUS: {} -> {text list_json, text active_gpu_json}
+/// - EV_BUF_SYNC: {u64 id, u64 offset, u64 len, bytes[len]}, sent before EV_CB_DONE
+pub const LIST_GPUS: u32 = 200;
+pub const EV_BUF_SYNC: u32 = 201;
+
+/// Page granularity and per-frame payload cap for dirty-page sync over TCP.
+pub const SYNC_PAGE: usize = 4096;
+pub const MAX_SYNC_CHUNK: usize = 16 << 20;
+
 pub const C_COPY_BB: u32 = 1;
 pub const C_COPY_BT: u32 = 2;
 pub const C_COPY_TB: u32 = 3;
@@ -162,5 +173,75 @@ impl Wr {
     /// {u32 len, text}
     pub fn text(&mut self, v: &str) -> &mut Self {
         self.u32(v.len() as u32).bytes(v.as_bytes())
+    }
+}
+
+/// Scans `cur` against `shadow` in `SYNC_PAGE` (4 KiB) chunks, coalescing consecutive dirty chunks
+/// into runs of at most `MAX_SYNC_CHUNK` bytes, updating `shadow` in place and invoking
+/// `emit(offset, dirty_slice)` for each run.
+pub fn diff_dirty_pages(cur: &[u8], shadow: &mut [u8], emit: impl FnMut(usize, &[u8])) {
+    diff_dirty_pages_with_max(cur, shadow, MAX_SYNC_CHUNK, emit);
+}
+
+fn diff_dirty_pages_with_max(cur: &[u8], shadow: &mut [u8], max_chunk: usize, mut emit: impl FnMut(usize, &[u8])) {
+    let len = cur.len().min(shadow.len());
+    let max_chunk = max_chunk.max(SYNC_PAGE);
+    let mut pos = 0usize;
+    while pos < len {
+        let end = (pos + SYNC_PAGE).min(len);
+        if cur[pos..end] == shadow[pos..end] {
+            pos = end;
+            continue;
+        }
+        let run_start = pos;
+        pos = end;
+        while pos < len && (pos - run_start) < max_chunk {
+            let next_end = (pos + SYNC_PAGE).min(len);
+            if cur[pos..next_end] == shadow[pos..next_end] {
+                break;
+            }
+            pos = next_end;
+        }
+        let run_end = pos;
+        shadow[run_start..run_end].copy_from_slice(&cur[run_start..run_end]);
+        emit(run_start, &cur[run_start..run_end]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_dirty_pages_coalesces_splits_and_updates_shadow() {
+        // Empty and clean buffers produce no sync frames.
+        let mut emitted = Vec::new();
+        diff_dirty_pages(&[], &mut [], |o, d| emitted.push((o, d.len())));
+        assert!(emitted.is_empty());
+
+        let mut cur = vec![0u8; SYNC_PAGE * 5 + 123];
+        let mut shadow = cur.clone();
+        diff_dirty_pages(&cur, &mut shadow, |o, d| emitted.push((o, d.len())));
+        assert!(emitted.is_empty());
+
+        // Dirty pages 0, 1, 2 (contiguous -> 3 pages) and tail page 5 (123 bytes).
+        cur[17] = 0xAA;
+        cur[SYNC_PAGE + 5] = 0xBB;
+        cur[SYNC_PAGE * 2 + 4095] = 0xCC;
+        cur[SYNC_PAGE * 5 + 100] = 0xDD;
+
+        // With max_chunk = 2 pages, the 3-page run splits into [2 pages, 1 page], plus tail.
+        let mut chunks: Vec<(usize, Vec<u8>)> = Vec::new();
+        diff_dirty_pages_with_max(&cur, &mut shadow, SYNC_PAGE * 2, |o, d| chunks.push((o, d.to_vec())));
+        assert_eq!(chunks.len(), 3);
+        assert_eq!((chunks[0].0, chunks[0].1.len()), (0, SYNC_PAGE * 2));
+        assert_eq!((chunks[1].0, chunks[1].1.len()), (SYNC_PAGE * 2, SYNC_PAGE));
+        assert_eq!((chunks[2].0, chunks[2].1.len()), (SYNC_PAGE * 5, 123));
+        assert_eq!(shadow, cur);
+
+        // Second pass over unchanged buffer emits nothing.
+        let mut again = 0usize;
+        diff_dirty_pages(&cur, &mut shadow, |_, _| again += 1);
+        assert_eq!(again, 0);
     }
 }

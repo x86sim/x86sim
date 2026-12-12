@@ -306,8 +306,18 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
-- **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself.
+- **Devices render on the CPU by default**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`,
+  picks it by itself.
+- **Optional hardware GPU acceleration via Windows Vulkan.** WSL 2 does not expose host PCIe Vulkan drivers directly,
+  so `mtlvk` can also be built natively on Windows (`cargo build --release --bin mtlvk` in `linux/mtlvk`) and bridged
+  from WSL 2:
+  1. On Windows, start `mtlvk.exe` (listens on `tcp://127.0.0.1:7390` by default; pass `tcp://<addr:port>` or
+     `MTLVK_TCP_ADDR` to change it. Non-loopback binds such as `0.0.0.0:7390` for WSL 2 NAT mode require
+     `MTLVK_ALLOW_REMOTE=1` because VKMTL over TCP has no authentication).
+  2. In WSL 2, set `MTLVK_REMOTE=127.0.0.1:7390` (or `MTLVK_REMOTE=auto`, which tries `127.0.0.1:7390` and then the
+     WSL 2 default gateway on port `7390`) in `x86sim.env` or the shell, or run `mtlvk --bridge <host:port|auto>
+     <socket>` directly. The Linux `mtlvk` bridges `metalhostd`'s Unix socket and `memfd` buffers to Windows over TCP
+     with 4 KiB dirty-page sync; devices explicitly set to `cpu` still render on local lavapipe.
 
 ## NixOS and containers
 

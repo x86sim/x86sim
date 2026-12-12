@@ -1,0 +1,640 @@
+//! Unix-socket -> remote TCP bridge for `mtlvk` (e.g. WSL 2 -> Windows native `mtlvk.exe`).
+//!
+//! metalhostd connects to a local Unix socket and passes guest `MTLBuffer` / `IOSurface` memfds via
+//! `SCM_RIGHTS`. This bridge maps those memfds locally on Unix, forwards `(st_dev, st_ino)` in an
+//! extended `BUF_NEW` so `VRAM_TARGETS` works unchanged on the remote server, and synchronizes 4 KiB
+//! dirty pages in both directions (`BUF_WRITE` before `TEX_NEW_BUF` / `CB_COMMIT`, `EV_BUF_SYNC`
+//! before `EV_CB_DONE`).
+
+use crate::proto::*;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const DEFAULT_PORT: u16 = 7390;
+
+fn send_frame(w: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> std::io::Result<()> {
+    let mut hdr = [0u8; 16];
+    hdr[0..4].copy_from_slice(&op.to_le_bytes());
+    hdr[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    hdr[8..16].copy_from_slice(&seq.to_le_bytes());
+    w.write_all(&hdr)?;
+    if !payload.is_empty() {
+        w.write_all(payload)?;
+    }
+    Ok(())
+}
+
+fn recv_frame(r: &mut impl Read) -> std::io::Result<(u32, u64, Vec<u8>)> {
+    let mut hdr = [0u8; 16];
+    r.read_exact(&mut hdr)?;
+    let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+    let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+    let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+    let mut body = vec![0u8; size];
+    if size > 0 {
+        r.read_exact(&mut body)?;
+    }
+    Ok((op, seq, body))
+}
+
+/// Parses Linux `/proc/net/route` for the default gateway IPv4 address (WSL 2 NAT host IP).
+fn parse_default_gateway(route_table: &str) -> Option<Ipv4Addr> {
+    for line in route_table.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        // Destination == 00000000 and RTF_GATEWAY (0x2) set.
+        let dest = u32::from_str_radix(cols[1], 16).ok()?;
+        let gw = u32::from_str_radix(cols[2], 16).ok()?;
+        let flags = u32::from_str_radix(cols[3], 16).ok()?;
+        if dest == 0 && (flags & 0x2) != 0 && gw != 0 {
+            return Some(Ipv4Addr::from(gw.to_le_bytes()));
+        }
+    }
+    None
+}
+
+fn probe_tcp(addr: &str, timeout: Duration) -> bool {
+    let Ok(addrs) = addr.to_socket_addrs() else { return false };
+    for a in addrs {
+        if TcpStream::connect_timeout(&a, timeout).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolves `--bridge` / `MTLVK_REMOTE` (`host:port`, `tcp://host:port`, or `auto`).
+/// `auto` tries `127.0.0.1:7390` (WSL 2 mirrored / localhost forwarding) first, then the default
+/// IPv4 gateway from `/proc/net/route` on port 7390 (WSL 2 NAT mode).
+pub fn resolve_remote(spec: &str) -> Result<String, String> {
+    let s = spec.trim();
+    let s = s.strip_prefix("tcp://").unwrap_or(s);
+    if s.eq_ignore_ascii_case("auto") {
+        let local = format!("127.0.0.1:{DEFAULT_PORT}");
+        let timeout = Duration::from_millis(500);
+        if probe_tcp(&local, timeout) {
+            return Ok(local);
+        }
+        let mut tried = vec![local];
+        if let Ok(table) = std::fs::read_to_string("/proc/net/route") {
+            if let Some(gw) = parse_default_gateway(&table) {
+                let candidate = format!("{gw}:{DEFAULT_PORT}");
+                if probe_tcp(&candidate, timeout) {
+                    return Ok(candidate);
+                }
+                tried.push(candidate);
+            }
+        }
+        return Err(format!("cannot reach remote mtlvk (tried {}; start mtlvk.exe on Windows first)", tried.join(", ")));
+    }
+    if s.is_empty() {
+        return Err("empty remote address (want host:port, tcp://host:port, or auto)".into());
+    }
+    if s.contains(':') {
+        Ok(s.to_string())
+    } else {
+        Ok(format!("{s}:{DEFAULT_PORT}"))
+    }
+}
+
+fn connect_tcp(remote: &str) -> Result<TcpStream, String> {
+    let addrs: Vec<SocketAddr> = remote.to_socket_addrs().map_err(|e| format!("resolve {remote}: {e}"))?.collect();
+    if addrs.is_empty() {
+        return Err(format!("resolve {remote}: no addresses"));
+    }
+    let mut last_err = None;
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                return Ok(s);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!("connect {remote}: {}", last_err.map(|e| e.to_string()).unwrap_or_else(|| "failed".into())))
+}
+
+/// Queries the remote TCP server's GPU list and active `.gpu` JSON record (`LIST_GPUS`).
+pub fn query_remote_gpus(remote: &str) -> Result<(String, String), String> {
+    let mut s = connect_tcp(remote)?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
+    send_frame(&mut s, LIST_GPUS, 1, &[]).map_err(|e| format!("send LIST_GPUS to {remote}: {e}"))?;
+    let (op, _seq, body) = recv_frame(&mut s).map_err(|e| format!("read LIST_GPUS from {remote}: {e}"))?;
+    if op != (LIST_GPUS | REPLY) {
+        return Err(format!("unexpected LIST_GPUS reply op {op:#x}"));
+    }
+    let mut r = Rd::new(&body);
+    let l1 = r.u32() as usize;
+    let list_json = String::from_utf8_lossy(r.bytes(l1)).into_owned();
+    let l2 = r.u32() as usize;
+    let active_json = String::from_utf8_lossy(r.bytes(l2)).into_owned();
+    if r.short {
+        return Err("truncated LIST_GPUS reply".into());
+    }
+    Ok((list_json, active_json))
+}
+
+/// `mtlvk --bridge <remote> --list-gpus` (or `MTLVK_REMOTE=... mtlvk --list-gpus`).
+pub fn list_gpus(spec: &str) -> Result<(), String> {
+    let remote = resolve_remote(spec)?;
+    let (list_json, _) = query_remote_gpus(&remote)?;
+    println!("{list_json}");
+    Ok(())
+}
+
+/// Replaces `"pid":<old>` in a `.gpu` JSON record with the local bridge's PID.
+fn replace_pid_in_json(json: &str, pid: u32) -> String {
+    let Some(pos) = json.rfind("\"pid\":") else { return json.to_string() };
+    let val_start = pos + 6;
+    let Some(rel_end) = json[val_start..].find([',', '}']) else { return json.to_string() };
+    format!("{}{pid}{}", &json[..val_start], &json[val_start + rel_end..])
+}
+
+/// Extracts a string value for `"key":"..."` from a compact JSON object (handling `\"` and `\\`).
+fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let start = json.find(&pat)? + pat.len();
+    let mut out = String::new();
+    let mut esc = false;
+    for c in json[start..].chars() {
+        if esc {
+            out.push(c);
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+fn write_atomic(path: &Path, content: &str) {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    if std::fs::write(&tmp, content).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+struct MappedBuf {
+    map_base: *mut u8,
+    map_len: usize,
+    ptr: *mut u8,
+    len: usize,
+    shadow: Vec<u8>,
+}
+
+// SAFETY: `MappedBuf` owns a `MAP_SHARED` mapping and is only accessed while holding `BridgeConn::mirrors`.
+unsafe impl Send for MappedBuf {}
+
+impl Drop for MappedBuf {
+    fn drop(&mut self) {
+        if !self.map_base.is_null() && self.map_len > 0 {
+            // SAFETY: unmapping the mapping we created in `map_memfd`.
+            unsafe { libc::munmap(self.map_base.cast(), self.map_len) };
+        }
+    }
+}
+
+impl MappedBuf {
+    fn map_memfd(fd: &OwnedFd, off: u64, length: u64) -> std::io::Result<Self> {
+        let page = SYNC_PAGE as u64;
+        let map_off = off & !(page - 1);
+        let delta = off - map_off;
+        let map_len = ((delta + length.max(1) + page - 1) & !(page - 1)) as usize;
+        // SAFETY: mapping a memfd passed over SCM_RIGHTS.
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
+        if base == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        let map_base = base.cast::<u8>();
+        // SAFETY: `delta + length <= map_len`.
+        let ptr = unsafe { map_base.add(delta as usize) };
+        Ok(MappedBuf { map_base, map_len, ptr, len: length as usize, shadow: vec![0u8; length as usize] })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `ptr..ptr+len` lies within our live `mmap`.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn write_synced(&mut self, off: usize, data: &[u8]) {
+        if off <= self.len && data.len() <= self.len - off && !data.is_empty() {
+            // SAFETY: `off + data.len() <= self.len` within our live `MAP_SHARED` mapping.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(off), data.len()) };
+            self.shadow[off..off + data.len()].copy_from_slice(data);
+        }
+    }
+}
+
+struct BridgeConn {
+    mirrors: Mutex<HashMap<u64, MappedBuf>>,
+}
+
+impl BridgeConn {
+    fn push_dirty_buf(tcp: &mut TcpStream, id: u64, m: &mut MappedBuf) -> std::io::Result<()> {
+        if m.len == 0 {
+            return Ok(());
+        }
+        let cur_ptr = m.ptr;
+        let len = m.len;
+        // SAFETY: `cur_ptr..cur_ptr+len` is a live mmap disjoint from `m.shadow`.
+        let cur = unsafe { std::slice::from_raw_parts(cur_ptr, len) };
+        let mut res: std::io::Result<()> = Ok(());
+        diff_dirty_pages(cur, &mut m.shadow, |off, chunk| {
+            if res.is_err() {
+                return;
+            }
+            let mut hdr = [0u8; 40];
+            let payload_len = (24 + chunk.len()) as u32;
+            hdr[0..4].copy_from_slice(&BUF_WRITE.to_le_bytes());
+            hdr[4..8].copy_from_slice(&payload_len.to_le_bytes());
+            hdr[8..16].copy_from_slice(&0u64.to_le_bytes());
+            hdr[16..24].copy_from_slice(&id.to_le_bytes());
+            hdr[24..32].copy_from_slice(&(off as u64).to_le_bytes());
+            hdr[32..40].copy_from_slice(&(chunk.len() as u64).to_le_bytes());
+            res = tcp.write_all(&hdr).and_then(|()| tcp.write_all(chunk));
+        });
+        res
+    }
+
+    fn push_all_dirty(&self, tcp: &mut TcpStream) -> std::io::Result<()> {
+        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (&id, m) in map.iter_mut() {
+            Self::push_dirty_buf(tcp, id, m)?;
+        }
+        Ok(())
+    }
+
+    fn run_tcp_to_unix(&self, mut tcp: TcpStream, mut unix: UnixStream) {
+        while let Ok((op, seq, body)) = recv_frame(&mut tcp) {
+            if op == EV_BUF_SYNC && body.len() >= 24 {
+                let mut r = Rd::new(&body);
+                let (id, off, len) = (r.u64(), r.u64() as usize, r.u64() as usize);
+                let data = r.bytes(len);
+                if !r.short {
+                    let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(m) = map.get_mut(&id) {
+                        m.write_synced(off, data);
+                    }
+                }
+                continue;
+            }
+            if send_frame(&mut unix, op, seq, &body).is_err() {
+                break;
+            }
+        }
+        let _ = unix.shutdown(Shutdown::Both);
+        let _ = tcp.shutdown(Shutdown::Both);
+    }
+
+    fn run_unix_to_tcp(&self, mut unix: UnixStream, mut tcp: TcpStream) {
+        let unix_fd = unix.as_raw_fd();
+        while let Ok((hdr, passed)) = crate::conn::recv_header(unix_fd) {
+            // SAFETY: `recv_header` received this fd via SCM_RIGHTS; we own it exclusively.
+            let fd = passed.map(|f| unsafe { OwnedFd::from_raw_fd(f) });
+            let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+            let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+            let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+            let mut body = vec![0u8; size];
+            if size > 0 && unix.read_exact(&mut body).is_err() {
+                break;
+            }
+
+            if op == BUF_NEW && body.len() >= 40 {
+                if let Some(fd) = fd {
+                    let mut r = Rd::new(&body);
+                    let (id, length, _opts, off, _has_fd, shared) = (r.u64(), r.u64(), r.u64(), r.u64(), r.u32(), r.u32());
+                    // SAFETY: fstat of our own OwnedFd.
+                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                    let (dev, ino) = if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 { (st.st_dev as u64, st.st_ino as u64) } else { (0, 0) };
+
+                    if shared != 0 {
+                        match MappedBuf::map_memfd(&fd, off, length) {
+                            Ok(m) => {
+                                drop(fd);
+                                // Extended BUF_NEW: has_fd=0, shared=1, + trailing (dev, ino).
+                                let mut ext = Vec::with_capacity(56);
+                                ext.extend_from_slice(&body[..32]);
+                                ext.extend_from_slice(&0u32.to_le_bytes()); // has_fd = 0
+                                ext.extend_from_slice(&1u32.to_le_bytes()); // shared = 1 (bridge marker)
+                                ext.extend_from_slice(&dev.to_le_bytes());
+                                ext.extend_from_slice(&ino.to_le_bytes());
+                                if send_frame(&mut tcp, BUF_NEW, seq, &ext).is_err() {
+                                    break;
+                                }
+                                let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let entry = map.entry(id).insert_entry(m).into_mut();
+                                let initial_ok = if entry.as_slice().iter().any(|&b| b != 0) { Self::push_dirty_buf(&mut tcp, id, entry).is_ok() } else { true };
+                                if !initial_ok {
+                                    break;
+                                }
+                                continue;
+                            }
+                            Err(e) => {
+                                eprintln!("mtlvk bridge: mmap failed for buf {id:#x} ({e}); falling back to copied=1");
+                            }
+                        }
+                    }
+                    // Snapshot buffer (shared == 0) or mmap failure: keep has_fd=1 so remote replies copied=1.
+                    drop(fd);
+                    if send_frame(&mut tcp, op, seq, &body).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            drop(fd);
+
+            if op == TEX_NEW_BUF && body.len() >= 16 {
+                let buf_id = u64::from_le_bytes(body[8..16].try_into().unwrap());
+                let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(m) = map.get_mut(&buf_id) {
+                    if Self::push_dirty_buf(&mut tcp, buf_id, m).is_err() {
+                        break;
+                    }
+                }
+            } else if op == CB_COMMIT {
+                if self.push_all_dirty(&mut tcp).is_err() {
+                    break;
+                }
+            } else if op == OBJ_DEL && body.len() >= 8 {
+                let id = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+            }
+
+            if send_frame(&mut tcp, op, seq, &body).is_err() {
+                break;
+            }
+        }
+        let _ = unix.shutdown(Shutdown::Both);
+        let _ = tcp.shutdown(Shutdown::Both);
+    }
+}
+
+fn serve_conn(n: usize, unix: UnixStream, remote: &str) {
+    let tcp = match connect_tcp(remote) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{} mtlvk bridge: conn{n}: {e}", crate::conn::log_time());
+            return;
+        }
+    };
+    let (Ok(unix_down), Ok(tcp_down)) = (unix.try_clone(), tcp.try_clone()) else {
+        eprintln!("{} mtlvk bridge: conn{n}: failed to clone sockets", crate::conn::log_time());
+        return;
+    };
+    let state = Arc::new(BridgeConn { mirrors: Mutex::new(HashMap::new()) });
+    let s2 = state.clone();
+    let down = std::thread::Builder::new().name(format!("bridge{n}-down")).spawn(move || s2.run_tcp_to_unix(tcp_down, unix_down));
+    state.run_unix_to_tcp(unix, tcp);
+    if let Ok(h) = down {
+        let _ = h.join();
+    }
+}
+
+/// Runs the Unix-socket -> remote TCP bridge on `sock_path`.
+pub fn run(spec: &str, sock_path: &str) -> Result<(), String> {
+    // Ignore SIGPIPE so a client disconnect turns into EPIPE rather than killing the bridge.
+    // SAFETY: standard POSIX signal disposition.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+
+    let remote = resolve_remote(spec)?;
+    let (_list_json, active_json) = query_remote_gpus(&remote)?;
+
+    let sp = Path::new(sock_path);
+    if let Some(dir) = sp.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::remove_file(sp);
+
+    // Write `<sock>.gpu` (with local bridge PID) and `<sock>.state` so the launcher and hub show the remote GPU.
+    let gpu_path = sp.with_extension("gpu");
+    write_atomic(&gpu_path, &replace_pid_in_json(&active_json, std::process::id()));
+
+    let gpu_name = extract_json_str(&active_json, "name").unwrap_or_else(|| "Remote Vulkan GPU".into());
+    let state_json = format!(
+        "{{\"gpu\":{},\"udmabuf\":\"off: tcp-bridge\",\"direct\":0,\"udmabuf_buffers\":0,\"mirrored\":0,\"mirror_reason\":\"tcp-bridge\",\"indices\":{{\"sampler_used\":0,\"sampler_max\":3999,\"sampler_objects\":0,\"sampler_states\":0,\"texture_used\":0,\"texture_max\":65535}}}}",
+        crate::gpus::json_str(&format!("{gpu_name} (TCP bridge)"))
+    );
+    write_atomic(Path::new(&format!("{sock_path}.state")), &state_json);
+
+    let listener = UnixListener::bind(sp).map_err(|e| format!("bind {sock_path}: {e}"))?;
+    eprintln!("mtlvk: bridge listening on {sock_path} -> tcp://{remote} (GPU: {gpu_name})");
+    crate::start_idle_exit(sock_path.to_string());
+
+    for (n, stream) in listener.incoming().enumerate() {
+        match stream {
+            Ok(s) => {
+                let remote = remote.clone();
+                let guard = crate::ConnGuard::new();
+                let _ = std::thread::Builder::new().name(format!("bridge{n}")).spawn(move || {
+                    let _g = guard;
+                    serve_conn(n, s, &remote);
+                });
+            }
+            Err(e) => eprintln!("mtlvk bridge: accept: {e}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn parse_default_gateway_reads_proc_net_route() {
+        let sample = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+eth0\t00000000\t010010AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
+eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+";
+        assert_eq!(parse_default_gateway(sample), Some(Ipv4Addr::new(172, 16, 0, 1)));
+        assert_eq!(parse_default_gateway("Iface\tDestination\tGateway\tFlags\n"), None);
+    }
+
+    #[test]
+    fn json_helpers_replace_pid_and_extract_name() {
+        let j = "{\"want\":\"auto\",\"name\":\"AMD Radeon \\\"RX\\\" 6750 XT\",\"pid\":3672}\n";
+        assert_eq!(replace_pid_in_json(j, 9999), "{\"want\":\"auto\",\"name\":\"AMD Radeon \\\"RX\\\" 6750 XT\",\"pid\":9999}\n");
+        assert_eq!(extract_json_str(j, "name").as_deref(), Some("AMD Radeon \"RX\" 6750 XT"));
+    }
+
+    #[test]
+    fn resolve_remote_accepts_explicit_forms() {
+        assert_eq!(resolve_remote("tcp://127.0.0.1:7391").unwrap(), "127.0.0.1:7391");
+        assert_eq!(resolve_remote("127.0.0.1:7390").unwrap(), "127.0.0.1:7390");
+        assert_eq!(resolve_remote("127.0.0.1").unwrap(), "127.0.0.1:7390");
+        assert!(resolve_remote("   ").is_err());
+    }
+
+    fn send_with_fd(sock: &UnixStream, op: u32, seq: u64, payload: &[u8], fd: i32) {
+        let mut hdr = [0u8; 16];
+        hdr[0..4].copy_from_slice(&op.to_le_bytes());
+        hdr[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        hdr[8..16].copy_from_slice(&seq.to_le_bytes());
+        let mut iov = libc::iovec { iov_base: hdr.as_mut_ptr().cast(), iov_len: hdr.len() };
+        let mut cbuf = [0u64; 8];
+        // SAFETY: sending a valid SCM_RIGHTS control message over a Unix stream socket.
+        unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = cbuf.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) as usize;
+            let cm = libc::CMSG_FIRSTHDR(&msg);
+            (*cm).cmsg_level = libc::SOL_SOCKET;
+            (*cm).cmsg_type = libc::SCM_RIGHTS;
+            (*cm).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as _;
+            std::ptr::copy_nonoverlapping(&fd as *const i32 as *const u8, libc::CMSG_DATA(cm), std::mem::size_of::<i32>());
+            assert_eq!(libc::sendmsg(sock.as_raw_fd(), &msg, 0), 16);
+        }
+        let mut s = sock;
+        s.write_all(payload).unwrap();
+    }
+
+    /// End-to-end protocol test of `bridge`: real Linux `memfd` + `SCM_RIGHTS` over `UnixStream` <->
+    /// mock TCP server exercising `LIST_GPUS`, extended 56-byte `BUF_NEW` `(dev, ino)`, `BUF_WRITE`
+    /// dirty-page upload, `EV_BUF_SYNC` writeback into the client's mmap, and `EV_CB_DONE` ordering.
+    #[test]
+    fn bridge_roundtrip_memfd_and_ev_buf_sync() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+
+        // 1. Test LIST_GPUS query against mock TCP server.
+        let srv_list = {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let (op, seq, _) = recv_frame(&mut s).unwrap();
+                assert_eq!(op, LIST_GPUS);
+                let mut w = Wr::default();
+                w.text("[{\"name\":\"MockGPU\"}]").text("{\"name\":\"MockGPU\",\"pid\":123}");
+                send_frame(&mut s, LIST_GPUS | REPLY, seq, &w.0).unwrap();
+            })
+        };
+        let (lj, aj) = query_remote_gpus(&addr).unwrap();
+        srv_list.join().unwrap();
+        assert_eq!(lj, "[{\"name\":\"MockGPU\"}]");
+        assert_eq!(aj, "{\"name\":\"MockGPU\",\"pid\":123}");
+
+        // 2. Test full memfd SCM_RIGHTS -> BUF_WRITE -> CB_COMMIT -> EV_BUF_SYNC -> EV_CB_DONE.
+        const LEN: usize = SYNC_PAGE * 3;
+        // SAFETY: creating and mapping a test memfd.
+        let mfd = unsafe { libc::memfd_create(c"bridge-test".as_ptr(), 0) };
+        assert!(mfd >= 0);
+        assert_eq!(unsafe { libc::ftruncate(mfd, LEN as i64) }, 0);
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::fstat(mfd, &mut st) }, 0);
+        let expected_key = (st.st_dev as u64, st.st_ino as u64);
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), LEN, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, mfd, 0) } as *mut u8;
+        assert_ne!(base as *mut libc::c_void, libc::MAP_FAILED);
+        let mem = unsafe { std::slice::from_raw_parts_mut(base, LEN) };
+        mem[0..16].fill(0x11); // initial dirty page 0
+
+        let mock_srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut remote_buf = vec![0u8; LEN];
+            // Expect extended 56-byte BUF_NEW (has_fd=0, shared=1, dev, ino)
+            let (op, seq, body) = recv_frame(&mut s).unwrap();
+            assert_eq!(op, BUF_NEW);
+            assert_eq!(body.len(), 56);
+            let mut r = Rd::new(&body);
+            let (id, length, _opts, _off, has_fd, shared, dev, ino) = (r.u64(), r.u64(), r.u64(), r.u64(), r.u32(), r.u32(), r.u64(), r.u64());
+            assert_eq!((id, length, has_fd, shared), (42, LEN as u64, 0, 1));
+            assert_eq!((dev, ino), expected_key);
+            let mut rep = Wr::default();
+            rep.i32(0).u32(0).u64(0xDEAD_BEEF);
+            send_frame(&mut s, BUF_NEW | REPLY, seq, &rep.0).unwrap();
+
+            // Receive BUF_WRITE frames until CB_COMMIT arrives.
+            loop {
+                let (op, _seq, body) = recv_frame(&mut s).unwrap();
+                if op == BUF_WRITE {
+                    let mut r = Rd::new(&body);
+                    let (bid, off, blen) = (r.u64(), r.u64() as usize, r.u64() as usize);
+                    assert_eq!(bid, 42);
+                    remote_buf[off..off + blen].copy_from_slice(r.bytes(blen));
+                } else if op == CB_COMMIT {
+                    // Verify both initial page 0 and post-BUF_NEW page 2 writes arrived before CB_COMMIT!
+                    assert!(remote_buf[0..16].iter().all(|&b| b == 0x11));
+                    assert!(remote_buf[SYNC_PAGE * 2..SYNC_PAGE * 2 + 8].iter().all(|&b| b == 0x22));
+                    // Send EV_BUF_SYNC updating page 1 with 0x77, then EV_CB_DONE.
+                    let mut sync_ev = Wr::default();
+                    let gpu_out = vec![0x77u8; SYNC_PAGE];
+                    sync_ev.u64(42).u64(SYNC_PAGE as u64).u64(SYNC_PAGE as u64).bytes(&gpu_out);
+                    send_frame(&mut s, EV_BUF_SYNC, 0, &sync_ev.0).unwrap();
+                    let mut done_ev = Wr::default();
+                    done_ev.u64(99).u32(4).u32(0).f64(0.0).f64(0.0);
+                    send_frame(&mut s, EV_CB_DONE, 0, &done_ev.0).unwrap();
+                    break;
+                } else {
+                    panic!("unexpected op {op}");
+                }
+            }
+            // Expect OBJ_DEL before client closes.
+            let (op, _, body) = recv_frame(&mut s).unwrap();
+            assert_eq!(op, OBJ_DEL);
+            assert_eq!(Rd::new(&body).u64(), 42);
+        });
+
+        let (mut client, bridge_unix) = UnixStream::pair().unwrap();
+        let addr2 = addr.clone();
+        let bridge_thread = std::thread::spawn(move || serve_conn(0, bridge_unix, &addr2));
+
+        // Client sends BUF_NEW with real SCM_RIGHTS memfd.
+        let mut bnew = Wr::default();
+        bnew.u64(42).u64(LEN as u64).u64(0).u64(0).u32(1).u32(1);
+        send_with_fd(&client, BUF_NEW, 1, &bnew.0, mfd);
+        let (op, seq, rep) = recv_frame(&mut client).unwrap();
+        assert_eq!((op, seq), (BUF_NEW | REPLY, 1));
+        let mut r = Rd::new(&rep);
+        assert_eq!((r.i32(), r.u32(), r.u64()), (0, 0, 0xDEAD_BEEF));
+
+        // Client mutates page 2 in its mmap and commits a command buffer.
+        mem[SYNC_PAGE * 2..SYNC_PAGE * 2 + 8].fill(0x22);
+        let mut cb = Wr::default();
+        cb.u64(1).u64(99).u32(0).u32(0);
+        send_frame(&mut client, CB_COMMIT, 0, &cb.0).unwrap();
+
+        // Client must receive EV_CB_DONE directly (EV_BUF_SYNC is intercepted by the bridge),
+        // and page 1 in its mmap must already contain the GPU-rendered 0x77 bytes.
+        let (op, _, done) = recv_frame(&mut client).unwrap();
+        assert_eq!(op, EV_CB_DONE);
+        assert_eq!(Rd::new(&done).u64(), 99);
+        assert!(mem[SYNC_PAGE..SYNC_PAGE * 2].iter().all(|&b| b == 0x77));
+
+        let mut del = Wr::default();
+        del.u64(42);
+        send_frame(&mut client, OBJ_DEL, 0, &del.0).unwrap();
+        drop(client);
+
+        mock_srv.join().unwrap();
+        bridge_thread.join().unwrap();
+
+        // SAFETY: cleaning up our test mapping and memfd.
+        unsafe {
+            libc::munmap(base.cast(), LEN);
+            libc::close(mfd);
+        }
+    }
+}
