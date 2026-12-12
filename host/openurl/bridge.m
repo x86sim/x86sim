@@ -353,7 +353,10 @@ static NSDictionary* bridgePush(NSString* bid, NSDictionary* payload) {
 
 // install / uninstall / open: the log lines core apps.rs (install / uninstall) and simtouch wait for
 static void bridgeInstall(NSString* path) {
-	NSString* bid = [[NSBundle bundleWithPath:path] bundleIdentifier];
+	// the id from the app's Info.plist as it is now: NSBundle keeps the first bundle it opened at a path, so a second
+	// app staged at the same path (another flavor's Runner.app) was reported with the first one's id
+	NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
+	NSString* bid = [info[@"CFBundleIdentifier"] isKindOfClass:NSString.class] ? info[@"CFBundleIdentifier"] : [[NSBundle bundleWithPath:path] bundleIdentifier];
 	NSDictionary* r = bridgeCall(@{ @"routine": @"install_app", @"strings": @[ path ], @"object": @{}, @"timeout": @300 });
 	NSString* e = bridgeError(r);
 	fprintf(logf_, "install %s (%s): %s\n", path.UTF8String, bid.UTF8String ?: "?", e ? [@"failed " stringByAppendingString:e].UTF8String : "ok");

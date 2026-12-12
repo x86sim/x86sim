@@ -131,12 +131,19 @@ pub fn aot_after_removal(dev: &Path, jc: &Path) -> Option<String> {
 fn install_app(dev: &Path, app: &Path) -> Result<String> {
     let base = app.file_name().context("no app name")?.to_string_lossy().into_owned();
     let data = dev.join("data");
-    let stage = data.join("tmp/x86sim-install");
+    // a directory of its own for each install, removed after: two installs of apps with the same name (two flavors'
+    // Runner.app) never share a staged copy, and the answer matched is this install's (the Bridge reads the id from
+    // the Info.plist, host/openurl/bridge.m; before, NSBundle's cache answered with the first app staged here)
+    let dir = format!("tmp/x86sim-install/{}", crate::simctl::rand_hex(8));
+    let stage = data.join(&dir);
     std::fs::create_dir_all(&stage)?;
-    let _ = std::fs::remove_dir_all(stage.join(&base));
+    let _ = std::fs::remove_dir_all(data.join("tmp/x86sim-install").join(&base));
     let st = Command::new("cp").arg("-a").arg(app).arg(&stage).status()?;
     anyhow::ensure!(st.success(), "copying {} into the device failed", app.display());
-    let answer = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120)?;
+    let answer = line_request(&data, &format!("install {dir}/{base}"), |l| l.starts_with("install ") && l.contains(&format!("{dir}/{base}")), 120);
+    // installd has its own copy
+    let _ = std::fs::remove_dir_all(&stage);
+    let answer = answer?;
     let Some((jc, mode)) = app_aot_jc(dev) else { return Ok(answer) };
     // the installed copy: the newest container holding it
     let Some(inst) = std::fs::read_dir(data.join("Containers/Bundle/Application"))?
