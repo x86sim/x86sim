@@ -771,6 +771,26 @@ mod tests {
     }
 
     #[test]
+    fn i420_scaler_threaded_odd_sizes_and_padding() {
+        // big enough for the banded (threaded) path; odd framebuffer sizes and a padded stride; a band count that does not
+        // divide the chroma rows; a frame smaller than the 16 px minimum (sampled up)
+        for (fw, fh, pad) in [(601u32, 1303u32, 68u32), (1206, 2622, 0), (777, 501, 4), (10, 7, 12)] {
+            let stride = fw * 4 + pad;
+            let f = Frame { w: fw, h: fh, stride, seq: 1, t_ns: 0, bgra: vec![] };
+            let px: Vec<u8> = (0..(stride * fh) as usize).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
+            let mut scaler = I420Scaler::default();
+            for rot in [0, 90, 180, 270] {
+                for max_w in [16, 300, 392, 784, 4000] {
+                    let (ow, oh) = out_size(fw, fh, rot, max_w);
+                    let (ey, eu, ev) = scale(&f, &px, rot, ow, oh).i420();
+                    scaler.convert(&f, &px, rot, ow, oh);
+                    assert!(scaler.y == ey && scaler.u == eu && scaler.v == ev, "mismatch {fw}x{fh}+{pad} rot={rot} -> {ow}x{oh}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn h264_encodes_a_key_frame() {
         let rgb = Rgb { w: 64, h: 128, px: (0..64 * 128 * 3).map(|i| (i % 251) as u8).collect() };
         let mut e = new_encoder(64, 128, 1, 30).unwrap();
