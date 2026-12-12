@@ -33,6 +33,10 @@ pub fn running_appimage() -> Option<PathBuf> {
 /// "0.1.0-pre4" / "v0.1.0" -> sortable: (major, minor, patch, pre) with a final release after all its pre-releases.
 /// git-describe suffixes ("-3-gabc1234") count as that version.
 pub fn version_key(v: &str) -> Option<(u32, u32, u32, u32)> {
+    // a checkout's ("0.12.9-24-ga0a94e08 (checkout)"): not a release, never compared
+    if v.contains("(checkout)") {
+        return None;
+    }
     let v = v.trim().trim_start_matches('v');
     let (core, rest) = v.split_once('-').map(|(a, b)| (a, Some(b))).unwrap_or((v, None));
     let n: Vec<u32> = core.split('.').map(|x| x.parse::<u32>().ok()).collect::<Option<_>>()?;
@@ -185,5 +189,7 @@ mod tests {
         assert!(version_key("v0.2.0-pre1") > version_key("0.1.0"));
         assert_eq!(version_key("0.1.0-pre2-3-gabc1234"), version_key("v0.1.0-pre2"));
         assert_eq!(version_key("0.1.0 (checkout)"), None);
+        assert_eq!(version_key("0.12.9-24-ga0a94e08 (checkout)"), None);
+        assert_eq!(version_key("0.12.9-24-ga0a94e08-dirty (checkout)"), None);
     }
 }
