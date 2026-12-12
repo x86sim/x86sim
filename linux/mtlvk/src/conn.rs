@@ -791,18 +791,20 @@ impl State {
         }
     }
     /// `C_TOUCH`: a buffer or texture the command buffer's shaders may reach without a command naming it (through
-    /// an argument buffer or a heap). Only its mirror matters here; an id already deleted is no error (the
-    /// argument buffer may still hold a released resource's address).
+    /// an argument buffer or a heap): looked up as a command naming it would (`buf` / `tex`: its mirror, a texture's
+    /// buffer). A VRAM render target a shader can write (ShaderWrite usage) counts as written: it is copied back to
+    /// its surface. An id already deleted is no error (the argument buffer may still hold a released resource's
+    /// address).
     fn touch(&self, id: u64) {
-        let mut t = self.touched.borrow_mut();
         match self.objs.get(&id) {
             Some(Obj::Buf(_)) => {
-                t.insert(id);
+                let _ = self.buf(id);
             }
-            Some(Obj::Tex(_)) => {
-                if let Some(&buf) = self.over.get(&id) {
-                    t.insert(buf);
+            Some(Obj::Tex(t)) => {
+                if t.descriptor().usage.contains(TextureUsage::SHADER_WRITE) {
+                    self.mark(id);
                 }
+                let _ = self.tex(id);
             }
             _ => {}
         }
