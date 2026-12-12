@@ -144,11 +144,30 @@ pub fn query_remote_gpus(remote: &str) -> Result<(String, String), String> {
     Ok((list_json, active_json))
 }
 
+/// Merges local Unix CPU (lavapipe) device rows into a remote `LIST_GPUS` JSON array so `x86sim gpu`
+/// and the hub continue offering `cpu` alongside bridged remote GPUs.
+fn merge_gpu_list_json(remote_json: &str, local_cpu_rows: &[String]) -> String {
+    if local_cpu_rows.is_empty() || remote_json.contains("\"type\":\"cpu\"") {
+        return remote_json.to_string();
+    }
+    let trimmed = remote_json.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return remote_json.to_string();
+    };
+    if inner.trim().is_empty() {
+        format!("[{}]", local_cpu_rows.join(",\n "))
+    } else {
+        format!("[{inner},\n {}]", local_cpu_rows.join(",\n "))
+    }
+}
+
 /// `mtlvk --bridge <remote> --list-gpus` (or `MTLVK_REMOTE=... mtlvk --list-gpus`).
 pub fn list_gpus(spec: &str) -> Result<(), String> {
     let remote = resolve_remote(spec)?;
     let (list_json, _) = query_remote_gpus(&remote)?;
-    println!("{list_json}");
+    let start_index = list_json.matches("\"index\":").count();
+    let local_cpu = crate::gpus::local_cpu_json_rows(start_index);
+    println!("{}", merge_gpu_list_json(&list_json, &local_cpu));
     Ok(())
 }
 
@@ -523,6 +542,16 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         assert_eq!(resolve_remote("127.0.0.1:7390").unwrap(), "127.0.0.1:7390");
         assert_eq!(resolve_remote("127.0.0.1").unwrap(), "127.0.0.1:7390");
         assert!(resolve_remote("   ").is_err());
+    }
+
+    #[test]
+    fn merge_gpu_list_appends_local_cpu_without_duplicating() {
+        let remote = "[{\"index\":0,\"type\":\"discrete\",\"name\":\"RX 6750 XT\",\"auto\":true}]";
+        let cpu = vec!["{\"index\":1,\"type\":\"cpu\",\"name\":\"llvmpipe\",\"auto\":false}".to_string()];
+        let merged = merge_gpu_list_json(remote, &cpu);
+        assert!(merged.contains("RX 6750 XT") && merged.contains("llvmpipe"));
+        assert_eq!(merge_gpu_list_json(&merged, &cpu), merged);
+        assert_eq!(merge_gpu_list_json("[]", &cpu), "[{\"index\":1,\"type\":\"cpu\",\"name\":\"llvmpipe\",\"auto\":false}]");
     }
 
     fn send_with_fd(sock: &UnixStream, op: u32, seq: u64, payload: &[u8], fd: i32) {

@@ -30,7 +30,7 @@ impl Gpu {
     pub fn id(&self) -> String {
         format!("{},{}", self.uuid, self.pci())
     }
-    fn json(&self, auto: bool) -> String {
+    pub(crate) fn json(&self, auto: bool) -> String {
         format!(
             "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
             self.index,
@@ -258,6 +258,25 @@ pub fn list_json() -> Result<String, String> {
 pub fn list() -> Result<(), String> {
     println!("{}", list_json()?);
     Ok(())
+}
+
+/// Usable local CPU Vulkan device rows (lavapipe) formatted as JSON objects with `auto: false`
+/// starting at `start_index`, so a Unix TCP bridge's `--list-gpus` still offers `cpu` alongside
+/// remote GPUs. Best-effort: returns empty if no local Vulkan loader or CPU driver is present.
+#[cfg(unix)]
+pub fn local_cpu_json_rows(start_index: usize) -> Vec<String> {
+    prepare_loader(true);
+    let Ok(instance) = metal2vulkan_runtime::Instance::new(&[]) else { return Vec::new() };
+    let Ok(physical) = instance.physical_devices() else { return Vec::new() };
+    describe(instance.raw().1, &physical)
+        .into_iter()
+        .filter(|g| g.usable && g.kind == "cpu")
+        .enumerate()
+        .map(|(i, mut g)| {
+            g.index = start_index + i;
+            g.json(false)
+        })
+        .collect()
 }
 
 /// JSON body written to `<socket>.gpu` (also returned to TCP bridges via `LIST_GPUS`).
