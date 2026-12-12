@@ -20,7 +20,8 @@ Toolchain (Swift, xtool, the iOS SDK; nothing needs root)
                        with the Apple Account sign-in, then the SDK from it: x86sim account download-xcode),
                        cocoapods (a pinned user-local Ruby and CocoaPods for React
                        Native / Expo apps and Flutter plugins with a Podfile, about 70 MB), swiftbuild (Apple's Swift
-                       Build for Xcode projects and xcodebuild, about 220 MB), carthage (Carthage built here from
+                       Build for Xcode projects and xcodebuild, about 220 MB), metal [BUILD] (Apple's Metal shader
+                       compiler and metallib linker under Darling, about 360 MB, no Apple ID), carthage (Carthage built here from
                        source, for apps with a Cartfile), xcodegen (XcodeGen, for a project.yml), tuist (Tuist's
                        ProjectDescription for Linux, for a Tuist Project.swift; needs xcodegen), rust (the iOS targets
                        for rustup), dotnet (.NET for iOS: its own SDK, the iOS workload, about 1.5 GB), flutter
@@ -451,6 +452,7 @@ fn setup(o: Setup, raw: &[String]) -> anyhow::Result<i32> {
         "lldb" => dev::setup_lldb(&mut say)?,
         "cocoapods" => setup::pods::install(&mut say)?,
         "swiftbuild" => setup::swiftbuild::install(&mut say)?,
+        "metal" => setup::metal::install(o.version.as_deref(), &mut say)?,
         "rust" => setup::rust::install(&mut say)?,
         "dotnet" => setup::dotnet::install(&mut say)?,
         "flutter" => setup::flutter::install(&mut say)?,
