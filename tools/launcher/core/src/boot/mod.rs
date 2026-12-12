@@ -606,6 +606,8 @@ impl Boot {
             return Some(bin);
         }
         self.cfg.set("X86SIM_MTLVK_SOCKET", sock(&m).to_string_lossy());
+        // (held until the helper is up: the watches of the phones rendering through it wait for this one)
+        let held = mtlvk::lock(&m);
         match mtlvk::live(&m) {
             // another phone renders through this state dir's helper for this GPU: use it too (a new one would take
             // theirs down)
@@ -617,6 +619,7 @@ impl Boot {
                 }
             }
         }
+        drop(held);
         match mtlvk::live(&m) {
             Some(pid) => info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL")),
             None => {
