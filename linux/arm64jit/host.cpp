@@ -163,19 +163,23 @@ static void map_commpage() {
     constexpr u64 kBase = 0xFFFFFC000ull;
     auto *p = (uint8_t *)mmap((void *)kBase, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (p != (uint8_t *)kBase) { logf("warning: cannot map the arm64 commpage at %#lx", (unsigned long)kBase); return; }
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpu > 255) ncpu = 255;
+    // libdispatch sizes its per-CPU magazines by _COMM_PAGE_LOGICAL_CPUS and indexes them by _os_cpu_number() (the
+    // host CPU id), so the max counts come from CONF, as darlingserver's hw.logicalcpu_max does. With ONLN, an LXC on
+    // CPUs 0-2,4,6,8-9,12 got 8 magazines and launchd_sim indexed magazine 12 at boot (SIGSEGV).
+    long ncpu = std::min(sysconf(_SC_NPROCESSORS_ONLN), 255L);
+    long nmax = std::min(std::max(ncpu, sysconf(_SC_NPROCESSORS_CONF)), 255L);
     memcpy(p, "commpage 64-bit", 16);
     u64 caps = 0x00000020 /* kCache64 */ | 0x100 /* kHasNeon */ | 0x400 /* kHasVfp */ | 0x2000 /* kHasFMA */ |
                0x01000000 /* kHasARMv8Crypto */ | 0x02000000 /* kHasARMv81Atomics */ | 0x04000000 /* kHasARMv8Crc32 */ |
-               ((u64)ncpu << 16);
+               ((u64)nmax << 16);
     memcpy(p + 0x10, &caps, 8);
     uint16_t ver = 3; memcpy(p + 0x1E, &ver, 2);
     uint32_t caps32 = (uint32_t)caps; memcpy(p + 0x20, &caps32, 4);
-    p[0x22] = (uint8_t)ncpu;
+    p[0x22] = (uint8_t)nmax;
     p[0x24] = 14; p[0x25] = 14;  // user page shift 32/64: 16K
     uint16_t line = 64; memcpy(p + 0x26, &line, 2);
-    p[0x34] = p[0x35] = p[0x36] = (uint8_t)ncpu;
+    p[0x34] = (uint8_t)ncpu;
+    p[0x35] = p[0x36] = (uint8_t)nmax;
     p[0x37] = 14;
     u64 mem = (u64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); memcpy(p + 0x38, &mem, 8);
     uint32_t family = 0x1b588bb3; memcpy(p + 0x80, &family, 4);  // CPUFAMILY_ARM_FIRESTORM_ICESTORM (M1)
