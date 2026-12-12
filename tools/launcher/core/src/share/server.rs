@@ -1033,10 +1033,17 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
                         Err(e) => error(&mut s, 409, format!("{e:#}")),
                     }
                 }
-                "screenshot.png" => match video::snapshot_png(&inst) {
-                    Some(png) => {
+                // GitHub #309: X-Frame-Seq / X-Frame-Time (the frame's number and publish time, Unix ns); ?fresh[=MS]
+                // (default 1000): if no frame was published since the request, waits that long for one (X-Frame-Fresh:
+                // whether one came)
+                "screenshot.png" => match video::snapshot_png(&inst, req.query.get("fresh").map(|v| std::time::Duration::from_millis(v.parse().unwrap_or(1000)))) {
+                    Some(shot) => {
                         let name = format!("{}-{}.png", inst.name.replace(|c: char| !c.is_ascii_alphanumeric(), "-"), now_s());
-                        respond(&mut s, 200, "image/png", &[("Content-Disposition", format!("attachment; filename=\"{name}\""))], &png)
+                        let mut h = vec![("Content-Disposition", format!("attachment; filename=\"{name}\"")), ("X-Frame-Seq", shot.seq.to_string()), ("X-Frame-Time", shot.t_ns.to_string())];
+                        if let Some(f) = shot.fresh {
+                            h.push(("X-Frame-Fresh", if f { "1" } else { "0" }.to_string()));
+                        }
+                        respond(&mut s, 200, "image/png", &h, &shot.png)
                     }
                     None => error(&mut s, 409, "no frame: is the device running?"),
                 },

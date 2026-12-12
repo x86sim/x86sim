@@ -380,7 +380,16 @@ unimplemented.
   `-[MTLSimCommandBuffer commit]` in its own process (backboardd) to add a completed handler to every command
   buffer. A present copies the surface once every command buffer committed before its `SwapSubmit` has completed:
   the handler runs after mtlvk's `EV_CB_DONE`, and the surface's pages then hold the result. There is no fixed
-  delay. A newer present supersedes a waiting one, and a 1 s watchdog copies anyway if completions stop.
+  delay. A newer present supersedes a waiting one, and a 1 s watchdog copies anyway if completions stop. When the
+  GPU then finishes that present after all (a long first draw), simfb copies it again if no newer present came
+  (GitHub #309): the watchdog's copy may hold the surface's old content, or its top rows (the GPU's copy back from
+  VRAM overtakes the CPU's top-down copy), and a screen that stands still presents nothing that would replace it.
+- **Implicit sync for other processes.** A CPU reader's `IOSurfaceLock` waits on iosurfaced's per-surface count
+  (docs/protocols/IOSURFACE.md). metalhostd counts a command buffer from its commit, before it answers "scheduled";
+  backboardd's simfb also counts the surfaces its command buffers render to (the render passes' attachments) from
+  backboardd's own commit until the completion reaches it, since backboardd answers a screenshot request
+  (`CARenderServerRenderDisplay`, which XCUIScreen's screenshots and UIKit's snapshots use) without waiting for the
+  GPU and the reader's lock could otherwise beat the commit to metalhostd.
 - **Backpressure.** `SFBSwapchainSwapBegin` waits until fewer than `SIMFB_MAX_INFLIGHT` (default 1) of the display's
   presents still wait for the GPU, at most `SIMFB_BEGIN_WAIT_MS` (default 100; 0 in either turns it off). On Apple's
   simulator the render server cannot start a frame before a swapchain surface is free; without the wait backboardd
