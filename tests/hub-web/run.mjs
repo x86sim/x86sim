@@ -158,6 +158,17 @@ for (const [word, title] of [["Versions", "No version yet"], ["Pre-translate", "
 await ev("[...document.querySelectorAll('button')].find(b => b.innerText.includes('Add device')).click()");
 ok(await waitFor("[...document.querySelectorAll('dialog[open]')].some(d => d.innerText.includes('Add a device') && d.innerText.includes('Model'))"), "Add device: the add-device dialog");
 await shot("add-device");
+// the model picker: a search, the family filter, one radio per model
+const radios = "[...document.querySelectorAll('dialog[open] input[type=radio][name=add-model]')]";
+ok(await waitFor(`${radios}.length > 20`), "Add device: the models, one radio each");
+const typeSearch = async (v) => ev(`(() => { const i = document.querySelector('dialog[open] input[type=search]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await typeSearch("pro max");
+ok(await waitFor(`${radios}.length > 0 && ${radios}.every(r => /pro max/i.test(r.value))`), "…the search keeps the matching models (pro max)");
+await typeSearch("");
+await ev("[...document.querySelectorAll('dialog[open] [role=radio], dialog[open] button')].find(b => b.textContent.trim() === 'Watch').click()");
+ok(await waitFor(`${radios}.length > 0 && ${radios}.every(r => /^Apple Watch/.test(r.value))`), "…the family filter (Watch)");
+await typeSearch("no such model");
+ok(await waitFor("document.querySelector('dialog[open]').innerText.includes('No model matches')"), "…and says when nothing matches");
 await key("Escape", "Escape");
 ok(await waitFor("!document.querySelector('dialog[open]')"), "Esc closes the dialog");
 
