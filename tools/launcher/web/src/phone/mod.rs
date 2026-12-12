@@ -609,6 +609,20 @@ fn ToolColumn(vertical: bool, onwidth: Option<EventHandler<f64>>) -> Element {
     let snd_icon: &'static str = if sound() { "headphones" } else { "headphone-off" };
     let rec_icon: &'static str = if rec() { "square" } else { "video" };
     let has_siri = control && (platform == "ios" || platform == "tvos");
+    // a native window (x86sim window) opens on the hub's machine: offered to a browser on that machine (the server
+    // checks it is the owner's)
+    let here = api::window().location().hostname().is_ok_and(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1"));
+    let native = control && here;
+    let win_id = id.clone();
+    let open_window = move |_| {
+        let id = win_id.clone();
+        spawn(async move {
+            match api::post(&api::phone_path(&id, "window"), json!({})).await {
+                Ok(_) => toast("Opening the native window…"),
+                Err(e) => toast_err(e),
+            }
+        });
+    };
     let ios = control && platform == "ios";
     rsx! {
         Toolbar { label: "Device tools", vertical,
@@ -661,6 +675,7 @@ fn ToolColumn(vertical: bool, onwidth: Option<EventHandler<f64>>) -> Element {
                     if ios { MenuItem { disabled: off, onclick: move |_| press("action"), "Action button" } }
                     if ios { MenuItem { disabled: off, onclick: move |_| send(json!({"t": "shake"})), "Shake" } }
                     MenuItem { tip: "Every element's @ref drawn on it", onclick: move |_| download(&marks), "Screenshot with marks" }
+                    if native { MenuItem { disabled: off, tip: "The screen in a window of its own on this computer: full size, every frame, nothing encoded (x86sim window)", onclick: open_window, "Open in a native window" } }
                 }
             }
         }

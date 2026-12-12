@@ -1075,6 +1075,18 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             srv.forget_phones();
             answer(&mut s, r)
         }
+        // the device's screen in a native window on this machine (viewer.rs): the owner's own local browser only (a
+        // window opens on this machine's display, not the viewer's)
+        ("POST", ["api", "phones", id, "window"]) if owner && srv.visible(&g, id) => {
+            if !local_trusted(&req) || peer_uid(req.peer, req.local) != Some(unsafe { libc::getuid() }) {
+                return error(&mut s, 403, "a native window opens on this machine: from a browser here only");
+            }
+            let Some(inst) = device(&mut s, id) else { return };
+            match crate::viewer::spawn(&inst) {
+                Ok(()) => json_resp(&mut s, 200, &json!({"ok": true})),
+                Err(e) => error(&mut s, 409, format!("{e:#}")),
+            }
+        }
         // pairing (crate::pairs, as x86sim pair / MCP sim_pair): links that drive every device. Booted devices whose
         // pairing changed restart in the background (pairs::apply)
         ("POST", ["api", "phones", id, act @ ("pair" | "unpair" | "pair_activate" | "pair_set" | "pair_apply")]) if control && g.phone.is_none() => {

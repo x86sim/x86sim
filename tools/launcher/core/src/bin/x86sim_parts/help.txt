@@ -157,6 +157,13 @@ Display and input
   open [PAGE|DEVICE]   the hub (the GUI: devices, versions, pre-translate, settings, setup, develop) in an app window;
                        starts it when it is not running. PAGE: versions, aot, settings, setup, develop. open URL (a
                        scheme:...): the URL on the device, answering with the screen
+  open DEVICE [--native|--web]
+                       the device's screen in a native window (--native) or the hub's page (--web); the default is
+                       X86SIM_VIEWER: web (default), native, or auto (native with a display here and not over SSH)
+  window [DEVICE]      the screen in a native window on this machine: full size, every frame, nothing encoded (the
+                       hub streams H.264 to a browser). Mouse: a finger (Alt: two, mirrored), wheel: scroll, keys: a
+                       hardware keyboard; Ctrl+Shift+H Home, Ctrl+Shift+L Lock, Ctrl+Shift+S a screenshot. Also the
+                       hub's device page, More tools > Open in a native window (a browser on this machine)
   serve [--bg] [--listen ADDR] [--tailscale|--funnel] [--cloudflared] [--ttl 2h] [--open]
                        every device in a browser: dashboard, live screen (H.264 / JPEG), touch, keys, paste, buttons;
                        --tailscale: HTTPS on your tailnet, --funnel / --cloudflared: a public HTTPS URL (token links)
