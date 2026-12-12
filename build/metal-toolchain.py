@@ -67,6 +67,10 @@ def installed():
         d = os.path.join(sd, "metal-" + b)
         if os.path.isfile(os.path.join(d, "bin", "metal")):
             return d
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    cur = os.path.join(data, "omarchy-apple-dev", "metal", "current")
+    if os.path.isfile(os.path.join(cur, "bin", "metal")):
+        return os.path.realpath(cur)
     return None
 
 
