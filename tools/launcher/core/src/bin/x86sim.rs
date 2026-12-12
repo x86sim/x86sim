@@ -336,13 +336,26 @@ fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
     while let Some(x) = it.next() {
         match x.as_str() {
             "--wait" if c == "start" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
-            // a leading NAME that is a device was taken already (`leading`)
-            x if !x.starts_with('-') && !picked => return Err(exit::fail(2, format!("x86sim {c}: no device {x} (x86sim device list)"))),
+            // a leading NAME that is a device was taken already (`leading`); stop also reaches a phone that runs on from
+            // a folder that is no device (a half-made pool clone: nothing else could stop it, #293)
+            x if !x.starts_with('-') && !picked => {
+                if let Some(d) = instance::orphan(x, true).filter(|_| c == "stop") {
+                    x86sim_core::sim::stop(&d)?;
+                    println!("stopped (the phone of {}, which is no device)", d.display());
+                    return Ok(Done::Code(0));
+                }
+                return Err(exit::fail(2, format!("x86sim {c}: no device {x} (x86sim device list)")));
+            }
             x => bail!("x86sim {c}: unexpected argument {x:?} (x86sim {c} NAME)"),
         }
     }
     match c {
-        "start" => println!("booting (pid {})", x86sim_core::sim::start_wait(&dev, wait)?),
+        // returns once the boot has started the phone (its launchd_sim runs), or failed (exit 1, why), not at home
+        "start" => {
+            let pid = x86sim_core::sim::start_wait(&dev, wait)?;
+            instance::wait_launched(&instance::load(&dev), pid, 150)?;
+            println!("booting (pid {pid})");
+        }
         "stop" => {
             x86sim_core::sim::stop(&dev)?;
             println!("stopped");

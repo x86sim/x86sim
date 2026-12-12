@@ -7,6 +7,16 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The device orientations host/indigohid sets (BackBoardServices' UIDeviceOrientation 1..6, by name)
+pub const ORIENTATIONS: [&str; 6] = ["portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRight", "faceUp", "faceDown"];
+
+/// An orientation as indigohid takes it: a name (any case) or its number 1..6, as its canonical name; None for
+/// anything else (indigohid only logged "unknown orientation" and the command answered the current one, exit 0: #293)
+pub fn orientation_name(arg: &str) -> Option<&'static str> {
+    let a = arg.trim();
+    ORIENTATIONS.iter().find(|o| o.eq_ignore_ascii_case(a)).copied().or_else(|| a.parse::<usize>().ok().filter(|n| (1..=6).contains(n)).map(|n| ORIENTATIONS[n - 1]))
+}
+
 pub struct Hid {
     path: PathBuf,
     sock: Option<UnixStream>,
@@ -405,6 +415,16 @@ pub fn edge_at(x: f32, y: f32, w: u32, h: u32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orientation_names() {
+        assert_eq!(orientation_name("portrait"), Some("portrait"));
+        assert_eq!(orientation_name("LANDSCAPELEFT"), Some("landscapeLeft"));
+        assert_eq!(orientation_name("4"), Some("landscapeRight"));
+        for bad in ["sideways", "", "0", "7", "landscape", "-1"] {
+            assert_eq!(orientation_name(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn inner_screen_touch_mapping() {

@@ -25,7 +25,7 @@ enum Cmd {
         name: Option<String>,
     },
     /// Delete a device: its folder, state and run folders, prefix, overlay work folder and frame ring (exit 3: something
-    /// was left)
+    /// was left). Also a folder that is no device (half made, or one a phone still runs from: --stop stops it)
     Delete {
         name: Option<String>,
         /// stop it first when it runs
@@ -38,7 +38,7 @@ enum Cmd {
         json: bool,
     },
     /// Remove the runtimes' LaunchAngels folders of devices that are gone (each device's boot makes one; only those of
-    /// no device and no running phone go)
+    /// no device and no running phone go), and stop the phones that run with no device (their folder gone or half made)
     Prune {
         /// list them, remove nothing
         #[arg(long)]
@@ -80,7 +80,8 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Delete { name, stop, privileged, json } => {
             let name = name.ok_or_else(|| anyhow::anyhow!("device delete NAME [--stop] [--privileged]"))?;
-            let inst = instance::find(&name).ok_or_else(|| anyhow::anyhow!("no device {name:?} (x86sim device list)"))?;
+            // a folder that is no device (a half-made clone, one a phone runs on from) can go too
+            let inst = instance::find(&name).or_else(|| instance::orphan(&name, false).map(|d| instance::load(&d))).ok_or_else(|| anyhow::anyhow!("no device {name:?} (x86sim device list)"))?;
             let d = x86sim_core::devdelete::delete(&inst, stop, privileged)?;
             if json {
                 x86sim_core::json::print(&d)?;
@@ -90,10 +91,14 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             return Ok(if d.left.is_empty() { 0 } else { 3 });
         }
         Cmd::Prune { dry_run, json } => {
+            let stopped = x86sim_core::devdelete::stop_orphans(dry_run)?;
             let v = x86sim_core::devdelete::prune_angels(dry_run)?;
             if json {
-                x86sim_core::json::print(&x86sim_core::devdelete::Pruned { dry_run, removed: v, ..Default::default() })?;
+                x86sim_core::json::print(&x86sim_core::devdelete::Pruned { dry_run, removed: v, stopped, ..Default::default() })?;
             } else {
+                for d in &stopped {
+                    println!("{} {} (a phone running with no device)", if dry_run { "would stop" } else { "stopped" }, d.display());
+                }
                 for a in &v {
                     println!("{}", a.path.display());
                 }

@@ -51,7 +51,9 @@ fn ppid_of(pid: i64) -> Option<i64> {
 
 /// Pids of anything booting, running or stopping the device: a process whose environment names it in A64_DEVICE
 /// (relative: against its cwd; a boot always has it, crate::boot), or -1 for its launchd_sim. This process and its
-/// ancestors never count.
+/// ancestors never count, nor does a GPU helper (mtlvk): one phone's boot starts it, every phone on that GPU shares it
+/// and it outlives that phone, and before boot::mtlvk::start dropped the device's variables it had the boot's
+/// A64_DEVICE, so the phone that started it stayed "running" (a pool's re-clone never saw it stop, #293).
 pub fn boot_processes(dev: &Path) -> Vec<i64> {
     let real = realpath(dev);
     let mut mine = std::collections::HashSet::new();
@@ -64,7 +66,7 @@ pub fn boot_processes(dev: &Path) -> Vec<i64> {
     if let Ok(rd) = std::fs::read_dir("/proc") {
         for e in rd.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else { continue };
-            if mine.contains(&pid) {
+            if mine.contains(&pid) || read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "mtlvk") {
                 continue;
             }
             let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
