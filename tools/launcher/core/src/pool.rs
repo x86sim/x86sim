@@ -565,8 +565,21 @@ pub fn opt_in_ksm() -> bool {
 
 /// Whether `cp --reflink` really reflinks where phones live (btrfs, XFS): tried on a small file in var/pool
 pub fn reflink_supported() -> bool {
+    // #308: kept a while (the hub's pools page asks for the pools' status every 3 s; each probe was a `cp`)
+    static LAST: std::sync::Mutex<Option<(PathBuf, std::time::Instant, bool)>> = std::sync::Mutex::new(None);
     let d = dir();
-    let _ = std::fs::create_dir_all(&d);
+    if let Some((p, t, ok)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *p == d && t.elapsed() < Duration::from_secs(600) {
+            return *ok;
+        }
+    }
+    let ok = reflink_probe(&d);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((d, std::time::Instant::now(), ok));
+    ok
+}
+
+fn reflink_probe(d: &Path) -> bool {
+    let _ = std::fs::create_dir_all(d);
     let (a, b) = (d.join(".reflink-probe"), d.join(".reflink-probe2"));
     let _ = std::fs::write(&a, b"x");
     let ok = Command::new("cp").args(["--reflink=always"]).arg(&a).arg(&b).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
@@ -1705,7 +1718,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
     let t = now() as i64;
     let holds = queue::with(|q| q.holds.clone()).unwrap_or_default();
     let hold = |m: &Member| holds.get(&hold_key(&m.id)).filter(|_| m.lease.as_ref().is_some_and(|l| l.held));
-    let boots = crate::boot::boots();
+    let boots = crate::boot::boots_seen();
     // a running member started by another x86Sim version, or from files an update removed (#296)
     let stale = |m: &Member| lv.get(&m.id).filter(|s| s.state != "off").and_then(|s| crate::update::stale_phone(&boots, &s.path));
     let members: Vec<MemberStatus> = st
