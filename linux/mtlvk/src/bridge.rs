@@ -238,7 +238,7 @@ fn spawn_stdio_server(exe: &str) -> Result<Child, String> {
         cmd.stderr(Stdio::inherit());
     }
     // Forward MTLVK_* knobs across WSL 2 interop into the Windows child via WSLENV.
-    const FORWARD_VARS: &str = "MTLVK_TIMING:MTLVK_SYNC_STATS:MTLVK_GPU:MTLVK_DEVICE_ID:MTLVK_SKIP_OFFSCREEN_SYNC:MTLVK_VRAM_TARGETS:MTLVK_LOG:MTLVK_HANG_SECS:MTLVK_PIPELINE_CACHE_MB";
+    const FORWARD_VARS: &str = "MTLVK_TIMING:MTLVK_SYNC_STATS:MTLVK_SYNC_LZ4:MTLVK_GPU:MTLVK_DEVICE_ID:MTLVK_SKIP_OFFSCREEN_SYNC:MTLVK_VRAM_TARGETS:MTLVK_LOG:MTLVK_HANG_SECS:MTLVK_PIPELINE_CACHE_MB";
     let wslenv = match std::env::var("WSLENV") {
         Ok(cur) if !cur.trim().is_empty() => format!("{cur}:{FORWARD_VARS}"),
         _ => FORWARD_VARS.to_string(),
