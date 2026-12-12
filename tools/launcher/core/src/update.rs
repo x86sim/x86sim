@@ -274,7 +274,9 @@ pub fn stale_phone(boots: &[crate::boot::BootProc], dev: &Path) -> Option<String
 
 fn stale_exe(exe: &str, app: Option<&Path>) -> Option<String> {
     if exe.ends_with(" (deleted)") {
-        return Some("its x86Sim files are gone (an update removed them): restart it".into());
+        // only an AppImage's payload going is news: a checkout's binary is replaced by every cargo build, and its
+        // running phones are fine (they were all flagged after each build)
+        return app.is_some().then(|| "its x86Sim files are gone (an update removed them): restart it".into());
     }
     let app = std::fs::canonicalize(app?).ok()?;
     let mut parts = Path::new(exe).components().map(|c| c.as_os_str().to_string_lossy().into_owned());
@@ -296,9 +298,10 @@ mod tests {
         assert_eq!(stale_exe(&cur, Some(&app)), None);
         let old = format!("{}/app/0.12.9/tools/launcher/target/release/x86sim", std::fs::canonicalize(&d).unwrap().display());
         assert!(stale_exe(&old, Some(&app)).unwrap().contains("x86Sim 0.12.9"));
-        assert!(stale_exe(&format!("{old} (deleted)"), None).unwrap().contains("gone"));
-        // a checkout's: not known
+        assert!(stale_exe(&format!("{old} (deleted)"), Some(&app)).unwrap().contains("gone"));
+        // a checkout's: not known, rebuilt (deleted) or not
         assert_eq!(stale_exe("/src/x86sim/tools/launcher/target/release/x86sim", None), None);
+        assert_eq!(stale_exe("/src/x86sim/tools/launcher/target/release/x86sim (deleted)", None), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
