@@ -28,6 +28,8 @@ Vision Pro, and run them all at once.
 
 - **No Mac.** Everything runs on your Linux PC, including building apps.
 - **No Apple ID to get started.** The simulators download from Apple's public catalogue, the one Xcode reads.
+  Touches, keys and buttons need Apple's own simulator parts from Xcode: Setup gets them from Xcode's download (a
+  free Apple ID), or from an Xcode you already have.
 - **Not a lookalike.** These are Apple's own simulator runtimes. In our coverage suite, which checks the public
   frameworks of the SDK one by one, x86Sim gave the same results as Apple's Simulator on a Mac on all four
   platforms ([how it compares](docs/PARITY.md)).
@@ -56,6 +58,10 @@ no x86Sim. The rest are in [credits](#license-and-credits).
    ```
 3. Follow the **Setup** page. It checks your computer, downloads iOS 27.2 from Apple (about 8 GB), gets it ready
    and creates your first iPhone.
+4. For touch input, Setup's **Touch input** step takes Apple's simulator parts (SimulatorHID, CoreSimulatorBridge)
+   from Xcode: **Download Xcode** with a free Apple ID, or point it at an `Xcode.xip`, an `Xcode.app` or just its
+   `Contents/Resources/Packages/XcodeSystemResources.pkg` (about 150 MB) copied from a Mac. A phone without them boots
+   and draws, but takes no touches, keys or buttons. From a terminal: `x86sim ctl xip applesim <file>`.
 
 That's it. On most distributions nothing is installed outside your home directory and no root is needed. Where
 unprivileged user namespaces are blocked (Ubuntu's default, for example), Setup asks for your password once.
