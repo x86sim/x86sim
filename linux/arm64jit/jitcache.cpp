@@ -72,8 +72,12 @@ constexpr u64 kCacheHi = 0x300000000ull;
 // alone keeps every image chunk (tools/launcher x86sim-aot mirrors this value: core/src/key.rs).
 // Loading still checks what can be checked: the prelude size and handler layout, reloc kinds, the image UUID.
 // History (newest first):
-//   0x49 #264: thunk number 0x80 is kept for a guest's own XNU syscall (svc #0x80): every later thunk's svc number,
-//        so the stub dylibs' code, moved up by one
+//   0x4b #264: thunk number 0x80 is kept for a guest's own XNU syscall (svc #0x80): every later thunk's svc number,
+//        so the stub dylibs' code, moved up by one (0x49 in its PR, before Translate 3's 0x4a)
+//   0x4a Translate 3: [base + offset] loads / stores (folded address adds, shared fault fixups in the prelude), DMB
+//        ISHLD / ISHST emit nothing and DMB ISH is lock or, 64-bit ADD / SUB / CMP take imm32 operands, CSEL / CSET on
+//        the live host flags, CBZ / TBZ branch on the flag alone, 32-bit zero-extensions skipped when already zero
+//        (0x49 is #264's raw svc)
 //   0x48 #216: SQRSHL / UQRSHL (scalar, vector) and scalar SQRSHRN / SQRSHRUN / UQRSHRN translated (they were
 //        unimplemented-instruction exits)
 //   0x47 Typing 1: indirect branches (br / blr, objc_msgSend's IMP) probe the fast dispatch table inline (own jump per
@@ -111,7 +115,7 @@ constexpr u64 kCacheHi = 0x300000000ull;
 //   0x18 RSB on
 //   0x17 Swift scan steps found per runtime
 //   0x15 Speed 20: lock-free exclusive monitor
-constexpr u64 kCodegenVersion = 0x00000049ull;
+constexpr u64 kCodegenVersion = 0x0000004bull;
 // kCodegenVersion (bits 0-15), code-shaping env flags (16-18), placement table hash (32-63) xor the host CPU's
 // features (below). The load base is not part of it (relocations cover every base; a mapped image is keyed by its
 // layout instead, see LoadPersistentCache).

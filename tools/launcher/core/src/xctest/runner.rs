@@ -1842,7 +1842,7 @@ impl<'c> Runner<'c> {
         // --parallel-clones-only: every worker on a clone, as Xcode (the device itself runs none)
         let want = if self.a.parallel_clones_only { groups.len() } else { groups.len() - 1 };
         if want > 0 && !model.is_empty() {
-            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, reserve_mb: 0.0, force: false, watch: None, from: None }, &mut |_| {});
+            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, reserve_mb: 0.0, force: false, watch: None, from: None, no_boot: false }, &mut |_| {});
             for _ in 0..want {
                 let o = crate::pool::TakeOpts {
                     holder: format!("cli:{}", std::env::var("USER").unwrap_or_default()),
@@ -2106,12 +2106,24 @@ impl<'c> Runner<'c> {
             return Ok(s);
         }
         self.captures = self.a.capture_on_failure.as_deref().and_then(|d| Captures::new(d, &self.dev, &self.phone)).map(Mutex::new);
+        // (VoiceOver automation is testmanagerd's: UI tests only)
+        let ui = targets.iter().any(|t| t.kind() == "ui");
+        let vo_before = ui && crate::axreset::enabled(&self.dev);
         let mut results = vec![];
         for t in &targets {
             if crate::cancel::requested() {
                 break;
             }
             results.extend(self.run_repeated(t));
+        }
+        // VoiceOver the tests turned on (XCUIDevice voiceOverService) and left on: it cannot run here, and every app
+        // the device runs next would read it as on (core axreset.rs)
+        if ui && !vo_before && crate::axreset::enabled(&self.dev) {
+            match crate::axreset::clear(&self.dev) {
+                Ok(k) if !k.is_empty() => self.say("x86sim test: VoiceOver was left on by the tests (it cannot run in x86Sim): turned off again"),
+                Ok(_) => {}
+                Err(e) => self.say(&format!("x86sim test: VoiceOver was left on by the tests and could not be turned off: {e:#}")),
+            }
         }
         if let Some(c) = &self.captures {
             c.lock().unwrap().finish();

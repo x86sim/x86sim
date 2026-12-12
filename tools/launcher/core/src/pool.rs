@@ -84,7 +84,8 @@ pub struct Lease {
 pub struct Member {
     /// device folder (device-a64-pool-1)
     pub id: String,
-    /// "free" | "leased" | "resetting"
+    /// "free" | "leased" | "resetting" | "broken" (its folder is no device any more after a failed re-clone: never
+    /// handed out; `pool prune` drops it, `pool up` makes it again)
     pub state: String,
     pub lease: Option<Lease>,
     /// the reset worker's pid while resetting
@@ -273,7 +274,11 @@ pub fn ensure_watch(pool: &str, id: &str, log: &mut dyn FnMut(&str)) -> Result<S
     prepare_template(&tpl, log)?;
     wait_gone(&tpl.dir, 30)?;
     let wname = watch_name_of(id);
-    if !member_dir(&wname).exists() {
+    // a watch folder left half made: made again
+    if instance::orphan(&format!("device-a64-{wname}"), false).is_some() {
+        discard(&format!("device-a64-{wname}"), log)?;
+    }
+    if member_dir(&wname).symlink_metadata().is_err() {
         let t0 = Instant::now();
         clone_phone(&tpl, &wname)?;
         log(&format!("{wname}: cloned from {} in {:.1} s", tpl.name, t0.elapsed().as_secs_f64()));
@@ -342,8 +347,9 @@ fn live() -> BTreeMap<String, instance::Summary> {
 /// booted, at its home screen, and its SpringBoard answers (a hung phone is no use to a taker)
 fn ready(s: Option<&instance::Summary>) -> bool {
     // and its input answers (health.rs; a phone without input by design counts): a cold start could reach home with
-    // a dead input socket, and every touch of its taker failed
-    s.is_some_and(|s| s.state == "running" && s.home && !s.hung && s.input.as_deref().is_none_or(|i| i == "ready" || i.starts_with("none:")))
+    // a dead input socket, and every touch of its taker failed. Its SpringBoard not answering now (responsive false:
+    // not yet the misses that make it hung) is no phone to hand out either (#293: two were, and both runs failed).
+    s.is_some_and(|s| s.state == "running" && s.home && !s.hung && s.responsive != Some(false) && s.input.as_deref().is_none_or(|i| i == "ready" || i.starts_with("none:")))
 }
 
 /// Free members whose SpringBoard stopped answering (instance::Summary::hung) are restarted. Under the lock.
@@ -442,7 +448,12 @@ fn reap(st: &mut State) {
             }
             "resetting" if !worker_running(&m) => {
                 let mm = st.members.get_mut(&id).unwrap();
-                mm.state = "free".into();
+                // a worker that ended (or was killed) mid re-clone, leaving no device: never free
+                let gone = std::iter::once(id.as_str()).chain(mm.watch.as_deref()).any(|d| !var_dir(d).join("sim.env").is_file());
+                mm.state = if gone { "broken" } else { "free" }.into();
+                if gone && !mm.note.contains("no device left") {
+                    mm.note += "; its reset ended with no device left (x86sim pool prune drops it, pool up N makes it again)";
+                }
                 mm.worker = None;
                 mm.worker_start = None;
             }
@@ -564,51 +575,206 @@ pub fn reflink_supported() -> bool {
     ok
 }
 
-/// Makes phone `name` (var/device-a64-<name>) as a copy of the template `tpl` (off): reflink copy, then its own paths
-/// (crate::repath) and identity (crate::mksimdevice: UDID, jobs, sim.env), as device create does for its base.
+/// Makes phone `name` (var/device-a64-<name>, which must not exist) a copy of the template `tpl` (off): reflink copy,
+/// then its own paths (crate::repath) and identity (crate::mksimdevice: UDID, jobs, sim.env), as device create does for
+/// its base. See `clone_into`.
 pub fn clone_phone(tpl: &Instance, name: &str) -> Result<PathBuf> {
-    let dst = member_dir(name);
+    clone_into(tpl, name, false)
+}
+
+/// A folder beside the device folders for member `name`'s copies (var/.device-a64-<name>.<kind>-<pid>-<ns>): not a
+/// device folder name, so nothing lists, boots or picks it
+fn side_dir(name: &str, kind: &str) -> PathBuf {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    repo_root().join("var").join(format!(".device-a64-{name}.{kind}-{}-{ns}", std::process::id()))
+}
+
+/// The process that made side folder `file` (side_dir), if `file` is one of member `name`'s
+fn side_pid(file: &str, name: &str) -> Option<u32> {
+    let rest = file.strip_prefix(&format!(".device-a64-{name}."))?;
+    let rest = rest.strip_prefix("clone-").or_else(|| rest.strip_prefix("old-"))?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// Removes member `name`'s side folders whose process is gone (a copy cut short, an old phone that could not all go)
+fn sweep_side(name: &str) {
+    for e in std::fs::read_dir(repo_root().join("var")).into_iter().flatten().flatten() {
+        let f = e.file_name().to_string_lossy().into_owned();
+        if side_pid(&f, name).is_some_and(|p| proc_start(p).is_none()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// rename(2) with renameat2's flags (RENAME_NOREPLACE, RENAME_EXCHANGE)
+fn rename2(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
+    // SAFETY: two NUL-terminated paths that live across the call
+    if unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// renameat2's flags are not known to this file system (or kernel)
+fn no_flags(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::ENOTSUP))
+}
+
+/// Waits until nothing of the phone in `dir` runs (a boot, its launchd_sim, its prefix's darlingserver, a process in
+/// its data): stopped once more after a minute, then given up on after another (Err)
+fn quiesce(dir: &Path) -> Result<()> {
+    let idle = || !instance::runs_anything(dir) && crate::devlife::data_procs(dir) == 0 && crate::devlife::boot_processes(dir).is_empty();
+    for round in 0..2 {
+        for _ in 0..60 {
+            if idle() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if round == 0 {
+            tracing::info!(component = "pool", device = %dir.display(), "still running a minute after its stop: stopping it again");
+            let _ = crate::sim::stop(dir);
+        }
+    }
+    bail!("{}: still running after its stop ({} process(es) in its data, {} booting or running it)", dir.display(), crate::devlife::data_procs(dir), crate::devlife::boot_processes(dir).len())
+}
+
+/// Makes phone `name` a copy of the template `tpl` (off). The copy is made beside the device folders (side_dir) and
+/// moved into place whole, holding the copy's lifecycle lock (a boot of it refuses) until its identity is written:
+/// a copy that fails or is cut short, or one racing anything still writing the folder, is never a half-made device
+/// with the template's name and no model (#293: such a folder was handed out by pool take). `replace`: the folder
+/// exists (an erase, or a clean reset, of a member): its phone must be gone first (quiesce); the two are swapped at
+/// once (RENAME_EXCHANGE) and the old one removed. Either way the phone's Darling prefix is set up anew at its next
+/// boot (a re-cloned member kept the old phone's prefix, broken by an earlier cut-short setup: every boot then
+/// waited for a shellspawn that never came).
+pub fn clone_into(tpl: &Instance, name: &str, replace: bool) -> Result<PathBuf> {
     anyhow::ensure!(!name.is_empty() && !name.contains('/') && !name.contains(".."), "bad device name {name:?}");
-    anyhow::ensure!(!dst.exists(), "{} exists", dst.display());
-    let out = Command::new("cp").args(["-a", "--reflink=auto"]).arg(&tpl.dir).arg(&dst).output()?;
-    if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&dst);
-        bail!("copying {}: {}", tpl.dir.display(), String::from_utf8_lossy(&out.stderr).trim());
+    let dst = member_dir(name);
+    let id = format!("device-a64-{name}");
+    anyhow::ensure!(replace || dst.symlink_metadata().is_err(), "{} exists", dst.display());
+    sweep_side(name);
+    let stage = side_dir(name, "clone");
+    let made = (|| -> Result<()> {
+        let out = Command::new("cp").args(["-a", "--reflink=auto"]).arg(&tpl.dir).arg(&stage).output()?;
+        anyhow::ensure!(out.status.success(), "copying {}: {}", tpl.dir.display(), String::from_utf8_lossy(&out.stderr).trim());
+        crate::devlife::clean_copy(&stage).map_err(|(d, e)| anyhow::anyhow!("{}: {e}", d.display()))?;
+        let _ = std::fs::remove_file(stage.join(".stall-restart"));
+        std::fs::write(stage.join("name"), format!("{name}\n"))?;
+        if std::fs::read_to_string(stage.join("model")).map_or(true, |m| m.trim().is_empty()) {
+            std::fs::write(stage.join("model"), format!("{}\n", tpl.model))?;
+        }
+        anyhow::ensure!(stage.join("runtime").is_file() && stage.join("sim.env").is_file(), "the copy of {} has no runtime or sim.env", tpl.dir.display());
+        // without it the clone's apps would run in the template's containers: a failure is fatal
+        // --force: the copy has never booted, and the script's own "booted" check also matches any shell whose command
+        // line mentions the dir
+        let still = crate::repath::repath_as(&stage, &dst, &tpl.dir, true, &mut std::io::sink()).with_context(|| format!("repath {name}"))?;
+        anyhow::ensure!(still.is_empty(), "repath {name}: {} file(s) still have the template's paths: {}", still.len(), still.join(", "));
+        Ok(())
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e.context(format!("cloning {name} from {}", tpl.name)));
     }
-    let data = dst.join("data");
-    for x in ["var/log", "var/run", "tmp"] {
-        let _ = std::fs::remove_dir_all(data.join(x));
-        std::fs::create_dir_all(data.join(x))?;
+    // a boot of the new phone waits for this lock to go (crate::boot: it refuses while held)
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(stage.join(".lifecycle.lock"))?;
+    // SAFETY: flock on an fd we own; released when `lock` is dropped
+    unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) };
+    let placed = (|| -> Result<()> {
+        if replace && dst.symlink_metadata().is_ok() {
+            quiesce(&dst)?;
+            let _old = crate::devlife::Lifecycle::take(&dst, "re-clone")?;
+            match rename2(&stage, &dst, libc::RENAME_EXCHANGE) {
+                Ok(()) => {}
+                Err(e) if no_flags(&e) => {
+                    let old = side_dir(name, "old");
+                    std::fs::rename(&dst, &old)?;
+                    if let Err(e) = std::fs::rename(&stage, &dst) {
+                        let _ = std::fs::rename(&old, &dst);
+                        return Err(e.into());
+                    }
+                    let _ = std::fs::rename(&old, &stage);
+                }
+                Err(e) => return Err(e.into()),
+            }
+            // the old phone, now at the side folder (one that cannot all go stays there, hidden; sweep_side removes it)
+            let _ = std::fs::remove_dir_all(&stage);
+        } else {
+            match rename2(&stage, &dst, libc::RENAME_NOREPLACE) {
+                Ok(()) => {}
+                Err(e) if no_flags(&e) && dst.symlink_metadata().is_err() => std::fs::rename(&stage, &dst)?,
+                Err(e) => return Err(anyhow::Error::from(e).context(format!("moving the copy to {}", dst.display()))),
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = placed {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e.context(format!("putting the new {name} in place")));
     }
-    for x in ["simhid.sock", "framebuffer.bgra"] {
-        let _ = std::fs::remove_file(data.join(x));
-    }
-    std::fs::write(dst.join("name"), format!("{name}\n"))?;
-    let root = repo_root();
-    // without it the clone's apps would run in the template's containers: a failure is fatal
-    // --force: the copy has never booted (a fresh dir, or the erased phone after wait_gone), and the script's own
-    // "booted" check also matches any shell whose command line mentions the dir
-    let still = crate::repath::repath(&dst, &tpl.dir, true, &mut std::io::sink());
-    if let Err(e) = still.as_ref().map_err(|e| format!("{e:#}")).and_then(|b| if b.is_empty() { Ok(()) } else { Err(format!("{} file(s) still have the template's paths: {}", b.len(), b.join(", "))) })
-    {
-        let _ = std::fs::remove_dir_all(&dst);
-        bail!("repath {name}: {e}");
+    match instance::reset_prefix(&id) {
+        Ok(Some(left)) => tracing::warn!(component = "pool", device = %name, "its old Darling prefix could not all be removed: {}", left.display()),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(component = "pool", device = %name, "its Darling prefix is kept: {e:#}"),
     }
     let env = crate::mksimdevice::Env::process()
         .set("X86SIM_ARCH", "arm64")
         .set("X86SIM_DEVICE", &dst)
         .set("X86SIM_RUNTIME", &tpl.runtime_root)
-        .set("X86SIM_STATE", root.join("var/run-a64"))
+        .set("X86SIM_STATE", repo_root().join("var/run-a64"))
         .set("X86SIM_JOBLOG", "1");
-    crate::mksimdevice::make(&dst, &[], &env)?;
+    if let Err(e) = crate::mksimdevice::make(&dst, &[], &env) {
+        // not left as a device with the template's identity
+        let aside = side_dir(name, "old");
+        if std::fs::rename(&dst, &aside).is_ok() {
+            let _ = std::fs::remove_dir_all(&aside);
+        }
+        return Err(e.context(format!("giving {name} its own identity")));
+    }
+    drop(lock);
     Ok(dst)
+}
+
+/// Removes what is left of a member folder that is no device (`instance::orphan`: a copy cut short before clone_into
+/// made copies whole, a phone that ran on after its folder went): what still runs of it is stopped, the folder goes,
+/// and its Darling prefix is set up anew
+fn discard(id: &str, log: &mut dyn FnMut(&str)) -> Result<()> {
+    let dir = var_dir(id);
+    let name = id.strip_prefix("device-a64-").context("not a pool device folder")?;
+    anyhow::ensure!(!dir.join("sim.env").is_file(), "{id} is a device");
+    if instance::runs_anything(&dir) {
+        log(&format!("{name}: stopping the phone that still runs from it"));
+        crate::sim::stop(&dir)?;
+        quiesce(&dir)?;
+    }
+    if dir.symlink_metadata().is_ok() {
+        let aside = side_dir(name, "old");
+        std::fs::rename(&dir, &aside).with_context(|| format!("moving {} aside", dir.display()))?;
+        if std::fs::remove_dir_all(&aside).is_err() {
+            log(&format!("{name}: {} could not all be removed (removed later)", aside.display()));
+        }
+    }
+    if let Err(e) = instance::reset_prefix(id) {
+        log(&format!("{name}: {e:#}"));
+    }
+    Ok(())
 }
 
 // ---- boot helpers ----
 
-/// Waits until the phone is running and at its home screen (restarting a stalled first boot once)
+/// At its home screen, it answers: its input is up (or it has none by design) and its SpringBoard is not silent
+fn answers(inst: &Instance, s: &instance::Status) -> bool {
+    let input = crate::health::input(inst);
+    (input.ready() || matches!(input, crate::health::InputState::None(_))) && s.boot_time.is_none_or(|b| crate::liveness::check(inst, b).responsive != Some(false))
+}
+
+/// Waits until the phone is running, at its home screen and answering (restarting a stalled first boot once). A boot
+/// that failed (crate::boot::failure: its container never started the phone) ends the wait at once, with why.
 pub fn wait_home(id: &str, secs: u64) -> Result<()> {
     let t0 = Instant::now();
+    let since = now() as f64 - 2.0;
     let mut restarted = false;
     let mut mon = instance::Monitor::default();
     loop {
@@ -616,8 +782,13 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
         let inst = insts.first().context("device vanished")?.clone();
         let sts = mon.poll(&insts);
         if let Some(s) = sts.first() {
-            if s.phase == instance::Phase::Running && s.home {
+            if s.phase == instance::Phase::Running && s.home && answers(&inst, s) {
                 return Ok(());
+            }
+            if s.phase == instance::Phase::Off {
+                if let Some(why) = crate::boot::failure(&s.state_dir, since) {
+                    bail!("{id} did not start: {why}");
+                }
             }
             // once, and not when the boot watchdog (bootwatch.rs) just did
             if !restarted && instance::first_boot_stalled(s) && !crate::bootwatch::restarted_recently(&inst.dir) {
@@ -689,6 +860,8 @@ pub struct UpOpts {
     pub watch: Option<String>,
     /// make the template from this saved state (x86sim saved restore) instead of a new device of the model
     pub from: Option<String>,
+    /// make the members, boot none (a take that waits boots one that is off)
+    pub no_boot: bool,
 }
 
 /// The pool's template made from a saved state (core saved.rs restore), when it has none yet; the pool takes
@@ -719,9 +892,10 @@ fn template_from_saved(pool: &str, from: &str, log: &mut dyn FnMut(&str)) -> Res
     })
 }
 
-/// Makes the pool N phones big and boots those that are off, one at a time, while memory allows. Returns the
-/// members booted and running.
-pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result<Vec<String>> {
+/// Makes the pool N phones big and boots those that are off, one at a time, while memory allows (none with
+/// `no_boot`). A member whose boot fails is left off with why in its note, and the next one is booted. Returns the
+/// members booted and running, and those that failed.
+pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result<Up> {
     check_name(pool)?;
     if let Some(f) = o.from.as_deref().filter(|f| !f.is_empty()) {
         template_from_saved(pool, f, log)?;
@@ -764,13 +938,26 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
     for i in 1..=n {
         let name = format!("{pool}-{i}");
         let id = format!("device-a64-{name}");
-        if !member_dir(&name).exists() {
+        // a folder that is no device (a copy cut short, a phone that ran on after its folder went): made again
+        if instance::orphan(&id, false).is_some() {
+            let busy = with_state(pool, |st| Ok(st.members.get(&id).is_some_and(|m| m.state == "leased" || (m.state == "resetting" && worker_running(m)))))?;
+            if busy {
+                log(&format!("{name}: no device (its folder is half made), but taken or resetting: left as it is"));
+                continue;
+            }
+            log(&format!("{name}: its folder is no device (half made): made again"));
+            discard(&id, log)?;
+        }
+        if member_dir(&name).symlink_metadata().is_err() {
             let t0 = Instant::now();
             clone_phone(&tpl, &name)?;
             log(&format!("{name}: cloned from {} in {:.1} s ({})", tpl.name, t0.elapsed().as_secs_f64(), if reflink { "reflink" } else { "full copy: this file system has no reflinks" }));
         }
         with_state(pool, |st| {
-            st.members.entry(id.clone()).or_insert_with(|| Member { id: id.clone(), state: "free".into(), ..Default::default() });
+            let m = st.members.entry(id.clone()).or_insert_with(|| Member { id: id.clone(), state: "free".into(), ..Default::default() });
+            if m.state == "broken" {
+                m.free("made again by pool up".into());
+            }
             Ok(())
         })?;
         if with_watches {
@@ -781,18 +968,43 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
     opt_in_ksm();
     {
         let k = ksm();
-        if k.running && k.pages_to_scan < KSM_BOOT_PAGES && (1..=n).any(|i| !running(&format!("device-a64-{pool}-{i}"))) {
+        if !o.no_boot && k.running && k.pages_to_scan < KSM_BOOT_PAGES && (1..=n).any(|i| !running(&format!("device-a64-{pool}-{i}"))) {
             ksm_set_pages(KSM_BOOT_PAGES);
         }
     }
     let mut up = vec![];
+    let mut failed = vec![];
+    // a member whose boot failed: off, why in its note; the next one is booted
+    let mut boot = |id: &str, watch: Option<&str>, log: &mut dyn FnMut(&str)| -> Result<bool> {
+        match bring_up(id, watch) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                log(&format!("{}: not booted: {e:#}", id.strip_prefix("device-a64-").unwrap_or(id)));
+                with_state(pool, |st| {
+                    if let Some(m) = st.members.get_mut(id) {
+                        m.note = format!("pool up: not booted: {e:#}");
+                    }
+                    Ok(())
+                })?;
+                failed.push(id.to_string());
+                Ok(false)
+            }
+        }
+    };
     for i in 1..=n {
         let id = format!("device-a64-{pool}-{i}");
+        if o.no_boot {
+            break;
+        }
         let lv = live();
+        if !lv.contains_key(&id) {
+            continue;
+        }
         if lv.get(&id).is_some_and(|s| s.state != "off") {
             let watch = with_state(pool, |st| Ok(st.members.get(&id).and_then(|m| m.watch.clone())))?;
-            bring_up(&id, watch.as_deref())?;
-            up.push(id);
+            if boot(&id, watch.as_deref(), log)? {
+                up.push(id);
+            }
             continue;
         }
         let cost = with_state(pool, |st| {
@@ -822,9 +1034,10 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
         }
         let watch = with_state(pool, |st| Ok(st.members.get(&id).and_then(|m| m.watch.clone())))?;
         log(&format!("booting {pool}-{i}{} ({avail:.0} MB available, ~{cost:.0} MB per device)", if watch.is_some() { " and its watch" } else { "" }));
-        bring_up(&id, watch.as_deref())?;
-        log(&format!("{pool}-{i}: at its home screen"));
-        up.push(id);
+        if boot(&id, watch.as_deref(), log)? {
+            log(&format!("{pool}-{i}: at its home screen"));
+            up.push(id);
+        }
     }
     // every device is up: ksmd can scan slower (it merged the boots' memory; little changes now)
     let k = ksm();
@@ -844,7 +1057,7 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
         remeasure(st, &lv);
         Ok(())
     })?;
-    Ok(up)
+    Ok(Up { pool: pool.into(), running: up, failed, ..Default::default() })
 }
 
 fn pick_runtime(model: &str, want: &str) -> Result<PathBuf> {
@@ -875,6 +1088,8 @@ pub struct TakeOpts {
     pub priority: String,
     /// its lease is renewed by its use and parks the device when it runs out (an MCP session)
     pub parks: bool,
+    /// never has a member that is off booted for it: only a booted one (free, or parked and handed over)
+    pub booted_only: bool,
 }
 
 impl TakeOpts {
@@ -915,7 +1130,7 @@ pub struct Taken {
 /// booted too (a free phone without one gets one, made and booted while it is held). A take waits in the pool's
 /// queue (crate::queue): free phones go to those ahead first. The first in line with none free is given a parked
 /// one (reset, then handed over) or, when it waits, has a member that is off booted for it (through the host's own
-/// queue for a device slot, as the taker).
+/// queue for a device slot, as the taker), unless `booted_only`.
 pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
     let reset = if o.reset.is_empty() { "apps".to_string() } else { o.reset.clone() };
     anyhow::ensure!(RESETS.contains(&reset.as_str()), "reset: one of {}", RESETS.join(", "));
@@ -981,7 +1196,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                         handed = true;
                         return Ok(None);
                     }
-                    match st.members.values().find(off).filter(|_| o.wait_s > 0).map(|m| m.id.clone()) {
+                    match st.members.values().find(off).filter(|_| o.wait_s > 0 && !o.booted_only).map(|m| m.id.clone()) {
                         Some(id) => {
                             boots = true;
                             (id, true)
@@ -1086,7 +1301,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
         }
         anyhow::ensure!(!empty, "the pool '{pool}' has no devices: make them with x86sim pool up N --pool {pool}, or start a device of your own (x86sim start NAME / MCP sim_start)");
         if t0.elapsed().as_secs_f64() >= until {
-            bail!("{}", none_free(pool, &status(pool)?, o.wait_s, t0.elapsed().as_secs()));
+            bail!("{}", none_free(pool, &status(pool)?, o.wait_s, t0.elapsed().as_secs(), o.booted_only));
         }
         crate::cancel::check()?;
         std::thread::sleep(Duration::from_secs(2));
@@ -1096,11 +1311,12 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
 /// Why a take got no device: the members' states, who holds the leased ones, and what would give one. A pool never
 /// grows by itself (docs/LIMITS.md "Holders and the queue"): with room on the host, the taker is told how to grow it
 /// or to start a device of its own, rather than only that it waited.
-fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64) -> String {
+fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64, booted_only: bool) -> String {
     let off = s.members.iter().filter(|m| !m.ready && m.state == "free").count();
     let leased: Vec<&MemberStatus> = s.members.iter().filter(|m| m.state == "leased").collect();
     let mut msg = format!(
-        "no free device in pool {pool} ({} members: {} leased, {} resetting, {} not booted)",
+        "no free {}device in pool {pool} ({} members: {} leased, {} resetting, {} not booted)",
+        if booted_only { "booted " } else { "" },
         s.members.len(),
         leased.len(),
         s.members.iter().filter(|m| m.state == "resetting").count(),
@@ -1118,7 +1334,7 @@ fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64) -> String {
     }
     if s.members.is_empty() {
         msg += &format!(": x86sim pool up N --pool {pool}");
-    } else if off > 0 && wait_s == 0 {
+    } else if off > 0 && wait_s == 0 && !booted_only {
         msg += ": a take that waits (wait_s / --wait) has one booted";
     } else if s.room_for > 0 {
         msg += &format!(
@@ -1175,8 +1391,55 @@ pub fn renew(pool: &str, phone: &str, ttl_s: u64) -> Result<u64> {
 }
 
 /// The reset worker (`x86sim pool _reset`): runs detached, then the member is free again (reap sees the worker gone).
-/// A member with a paired watch: the watch is reset the same way.
+/// A member with a paired watch: the watch is reset the same way. A reset that fails says why in the member's note;
+/// one that left the phone (or its watch) no device (a re-clone that failed) marks it broken: never handed out, and
+/// `pool prune` / `pool up` deal with it.
 pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch_apps_at_take: &[String]) -> Result<()> {
+    let r = reset_member(pool, id, mode, apps_at_take, watch_apps_at_take);
+    if let Err(e) = &r {
+        let me = std::process::id();
+        with_state(pool, |st| {
+            let Some(m) = st.members.get_mut(id).filter(|m| m.state == "resetting" && m.worker == Some(me)) else { return Ok(()) };
+            let gone = std::iter::once(id).chain(m.watch.as_deref()).any(|d| !var_dir(d).join("sim.env").is_file());
+            m.note = format!("{}; reset {mode} failed: {e:#}", m.note);
+            if gone {
+                m.state = "broken".into();
+                m.lease = None;
+                m.worker = None;
+                m.worker_start = None;
+                m.note += "; no device left (x86sim pool prune drops it, pool up N makes it again)";
+            }
+            Ok(())
+        })?;
+    }
+    r
+}
+
+/// What a lease may leave on a phone besides its apps: its orientation (portrait again; #293: a run ended in landscape
+/// and every launch of the next lease was sideways) and its appearance (the template's, light unless it was made
+/// dark). An iPhone or iPad only (the others have neither). The appearance is set on one that is off too (at its next
+/// boot).
+fn tidy(d: &Instance, tpl: Option<&Instance>, say: &dyn Fn(&str)) {
+    if d.platform != "ios" {
+        return;
+    }
+    if running(&d.id) && d.orientation().is_some_and(|o| o != "portrait") {
+        crate::hid::Hid::new(&d.sock).orientation("portrait");
+        say(&format!("{}: orientation portrait (was {})", d.name, d.orientation().unwrap_or_default()));
+    }
+    let ui = |dir: &Path, args: &[&str]| crate::devctl::run_captured(dir, "ui", &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &|| false);
+    let want = tpl.and_then(|t| ui(&t.dir, &["appearance"]).ok()).filter(|v| v == "light" || v == "dark").unwrap_or_else(|| "light".into());
+    match ui(&d.dir, &["appearance"]) {
+        Ok(now) if now == want => {}
+        Ok(now) => match ui(&d.dir, &["appearance", &want]) {
+            Ok(_) => say(&format!("{}: appearance {want} (was {now})", d.name)),
+            Err(e) => say(&format!("{}: appearance {want}: {e:#}", d.name)),
+        },
+        Err(e) => say(&format!("{}: appearance: {e:#}", d.name)),
+    }
+}
+
+fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch_apps_at_take: &[String]) -> Result<()> {
     opt_in_ksm();
     let inst = instance::find(id).context("device vanished")?;
     let watch = with_state(pool, |st| Ok(st.members.get(id).and_then(|m| m.watch.clone())))?.and_then(|w| instance::find(&w));
@@ -1195,12 +1458,13 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
         queue::hold(&inst.dir, Hold { pool: pool.into(), ttl: 0.0, expires: 0.0, ..Hold::new(Who::pool(pool, Some(me)), 0) })?;
     }
     let new_on = |d: &Instance, before: &[String]| installed_apps(&d.dir).iter().any(|a| !before.contains(a));
-    // a fresh clone of the template in the same folder: the same UDID (crate::mksimdevice), so a pair still names it
+    // a fresh clone of the template in the same folder: the same UDID (crate::mksimdevice), so a pair still names it.
+    // Made beside it and swapped in once the old phone is all gone (clone_into)
     let reclone = |d: &Instance, tpl: &str| -> Result<()> {
         let t = instance::find(&format!("device-a64-{tpl}")).with_context(|| format!("the pool's {tpl} is gone"))?;
-        std::fs::remove_dir_all(&d.dir)?;
-        clone_phone(&t, d.id.strip_prefix("device-a64-").unwrap_or(&d.id)).map(|_| ())
+        clone_into(&t, d.id.strip_prefix("device-a64-").context("not a pool device folder")?, true).map(|_| ())
     };
+    let template = instance::find(&format!("device-a64-{}", template_name(pool)));
     // the apps installed on a device during the lease go (it is running)
     let uninstall_new = |d: &Instance, before: &[String]| {
         let now_apps = installed_apps(&d.dir);
@@ -1209,6 +1473,10 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
                 Ok(_) => say(&format!("{}: uninstalled {a}", d.name)),
                 Err(e) => say(&format!("{}: uninstall {a}: {e:#}", d.name)),
             }
+        }
+        // VoiceOver a test turned on and left on (core axreset.rs; restart and erase clear it at boot)
+        if let Err(e) = crate::axreset::clear(&d.dir) {
+            say(&format!("{}: VoiceOver preferences: {e:#}", d.name));
         }
         crate::hid::Hid::new(&d.sock).press_for("home", 100);
     };
@@ -1224,6 +1492,7 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
                     say(&format!("{}: apps were left on it: a fresh clone of the template", d.name));
                 }
             }
+            tidy(&inst, template.as_ref(), &say);
         }
         "apps" => {
             let off = !running(id) || watch.as_ref().is_some_and(|w| !running(&w.id));
@@ -1237,6 +1506,7 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
             if let Some(w) = watch.as_ref().filter(|w| running(&w.id)) {
                 uninstall_new(w, watch_apps_at_take);
             }
+            tidy(&inst, template.as_ref(), &say);
             say("home");
         }
         "restart" => {
@@ -1246,6 +1516,7 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
             }
             std::thread::sleep(Duration::from_secs(5));
             bring_up(id, watch.as_ref().map(|w| w.id.as_str()))?;
+            tidy(&inst, template.as_ref(), &say);
             say("restarted");
         }
         "erase" => {
@@ -1265,6 +1536,7 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
                 reclone(d, tpl)?;
             }
             bring_up(id, watch.as_ref().map(|w| w.id.as_str()))?;
+            tidy(&inst, template.as_ref(), &say);
             say("erased (fresh clone of the template) and booted");
         }
         _ => {}
@@ -1278,7 +1550,7 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
 pub struct MemberStatus {
     pub phone: String,
     pub id: String,
-    /// free | leased | resetting
+    /// free | leased | resetting | broken (no device left after a failed re-clone: never handed out; pool prune)
     pub state: String,
     /// booted, at its home screen and its SpringBoard answers
     pub ready: bool,
@@ -1334,8 +1606,39 @@ pub struct PoolStatus {
     pub reflink: bool,
 }
 
+/// The live state of this pool's phones and their watches only (#294): `live()` reads every phone on the host (each
+/// process's memory, each SpringBoard probed), ~7 s of kernel time per call with 27 phones up, even for a pool with
+/// none. The members are read from the state file without its lock; one added meanwhile shows at the next call.
+fn live_of_pool(pool: &str) -> BTreeMap<String, instance::Summary> {
+    let st: Option<State> = std::fs::read(dir().join(format!("{pool}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let ids: std::collections::HashSet<String> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.clone()).chain(m.watch.clone())).collect();
+    if ids.is_empty() {
+        return BTreeMap::new();
+    }
+    instance::summaries_where(0, &|i| ids.contains(&i.id)).into_iter().map(|s| (s.id.clone(), s)).collect()
+}
+
+/// How long `status` may take: it answers an error after this rather than hang (#294: CI pollers waited 15-37 min)
+const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The pool's status, within STATUS_TIMEOUT: a read that never returns (the pool's or the limits' lock held by a
+/// stuck process, a phone process's /proc files under an mm lock that never frees) leaves its thread behind and the
+/// caller gets an error (a CLI then exits; the kernel's waits for an mm lock end with the process)
 pub fn status(pool: &str) -> Result<PoolStatus> {
-    let lv = live();
+    check_name(pool)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = pool.to_string();
+    std::thread::Builder::new().name("pool-status".into()).spawn(move || {
+        let _ = tx.send(status_now(&p));
+    })?;
+    match rx.recv_timeout(STATUS_TIMEOUT) {
+        Ok(r) => r,
+        Err(_) => bail!("pool {pool}: no status in {} s (its state lock or a device's process does not answer; try again)", STATUS_TIMEOUT.as_secs()),
+    }
+}
+
+fn status_now(pool: &str) -> Result<PoolStatus> {
+    let lv = live_of_pool(pool);
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);
@@ -1345,6 +1648,9 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
     let t = now() as i64;
     let holds = queue::with(|q| q.holds.clone()).unwrap_or_default();
     let hold = |m: &Member| holds.get(&hold_key(&m.id)).filter(|_| m.lease.as_ref().is_some_and(|l| l.held));
+    let boots = crate::boot::boots();
+    // a running member started by another x86Sim version, or from files an update removed (#296)
+    let stale = |m: &Member| lv.get(&m.id).filter(|s| s.state != "off").and_then(|s| crate::update::stale_phone(&boots, &s.path));
     let members: Vec<MemberStatus> = st
         .members
         .values()
@@ -1363,7 +1669,11 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
                 expires_in_ms: m.lease.as_ref().map(|l| (hold(m).map_or(l.expires as i64, |h| h.expires as i64) - t) * 1000),
                 parked: hold(m).is_some_and(|h| h.yields(crate::limits::now())),
                 reset: m.lease.as_ref().map(|l| l.reset.clone()),
-                note: m.note.clone(),
+                note: match (m.note.as_str(), stale(m)) {
+                    (n, Some(why)) if !n.is_empty() => format!("{n}; {why}"),
+                    (_, Some(why)) => why,
+                    (n, None) => n.to_string(),
+                },
                 watch: m.watch.as_ref().map(|w| {
                     let s = lv.get(w);
                     WatchStatus {
@@ -1406,6 +1716,9 @@ pub struct Up {
     pub schema: crate::json::Schema<1>,
     pub pool: String,
     pub running: Vec<String>,
+    /// members whose boot failed: left off, why in their note (pool status)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
 }
 
 /// Pools with a state file (var/pool/*.json)
@@ -1415,13 +1728,76 @@ pub fn pools() -> Vec<String> {
     v
 }
 
+/// `x86sim pool prune --json`: the members dropped
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
+pub struct Pruned {
+    pub schema: crate::json::Schema<1>,
+    pub pool: String,
+    /// --dry-run: listed, nothing dropped
+    pub dry_run: bool,
+    /// the members dropped (their folders)
+    pub dropped: Vec<String>,
+    /// members that are no device but taken or resetting: kept (--force drops a taken one)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+}
+
+/// A member is no device any more: its folder is gone or half made (no sim.env), or its re-clone failed (broken)
+fn lost(m: &Member) -> bool {
+    m.state == "broken" || !var_dir(&m.id).join("sim.env").is_file()
+}
+
+/// Drops the members that are no device any more (`lost`: the rows pool status shows "missing", and broken ones): what
+/// is left of each (a half-made folder, a phone still running from it, a paired watch that is no device either, their
+/// pairs) goes, and the row. A taken one only with `force`; one being reset never. `pool up N` makes them again.
+pub fn prune(pool: &str, dry_run: bool, force: bool, log: &mut dyn FnMut(&str)) -> Result<Pruned> {
+    let st = with_state(pool, |st| {
+        reap(st);
+        Ok(st.clone())
+    })?;
+    let (mut dropped, mut kept) = (vec![], vec![]);
+    for m in st.members.values().filter(|m| lost(m)) {
+        if (m.state == "resetting" && worker_running(m)) || (m.state == "leased" && !force) {
+            kept.push(m.id.clone());
+            continue;
+        }
+        dropped.push(m.id.clone());
+        if dry_run {
+            continue;
+        }
+        let mut gone: Vec<&str> = vec![&m.id];
+        gone.extend(m.watch.as_deref().filter(|w| !var_dir(w).join("sim.env").is_file()));
+        // their pairs (a UDID is its folder's path: crate::mksimdevice::udid)
+        let udids: Vec<String> = gone.iter().map(|d| crate::mksimdevice::udid(&crate::devlife::realpath(&var_dir(d)))).collect();
+        for p in crate::pairs::list().into_iter().filter(|p| udids.contains(&p.phone) || udids.contains(&p.watch)) {
+            crate::pairs::unpair(&p.id)?;
+        }
+        for d in gone {
+            if instance::orphan(d, false).is_some() {
+                discard(d, log)?;
+            }
+        }
+        let _ = queue::release(&var_dir(&m.id), None);
+        log(&format!("dropped {}", m.id));
+    }
+    if !dry_run {
+        with_state(pool, |st| {
+            for id in &dropped {
+                st.members.remove(id);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Pruned { pool: pool.into(), dry_run, dropped, kept, ..Default::default() })
+}
+
 /// Stops the pool's phones (leased ones only with `force`); `delete`: removes them, the template and the state too
 pub fn down(pool: &str, delete: bool, force: bool, log: &mut dyn FnMut(&str)) -> Result<()> {
     let st = with_state(pool, |st| {
         reap(st);
         Ok(st.clone())
     })?;
-    let busy: Vec<&String> = st.members.values().filter(|m| m.state != "free").map(|m| &m.id).collect();
+    let busy: Vec<&String> = st.members.values().filter(|m| m.state != "free" && m.state != "broken").map(|m| &m.id).collect();
     anyhow::ensure!(force || busy.is_empty(), "taken or resetting: {} (--force to stop them anyway)", busy.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
     for id in st.members.keys() {
         // a reset worker still running would boot it again
@@ -1452,7 +1828,14 @@ pub fn down(pool: &str, delete: bool, force: bool, log: &mut dyn FnMut(&str)) ->
         }
         let mut mon = instance::Monitor::default();
         for id in ids {
-            let Some(inst) = instance::find(&id) else { continue };
+            let Some(inst) = instance::find(&id) else {
+                // a member folder that is no device (half made), or a phone that runs on from one that went
+                if instance::orphan(&id, false).is_some() {
+                    discard(&id, log)?;
+                    log(&format!("deleted {id} (no device: its folder was half made)"));
+                }
+                continue;
+            };
             let mut ok = false;
             for _ in 0..60 {
                 let s = mon.poll(std::slice::from_ref(&inst));
@@ -1482,7 +1865,7 @@ pub fn down(pool: &str, delete: bool, force: bool, log: &mut dyn FnMut(&str)) ->
         }
     } else {
         with_state(pool, |st| {
-            for m in st.members.values_mut() {
+            for m in st.members.values_mut().filter(|m| m.state != "broken") {
                 m.state = "free".into();
                 m.lease = None;
                 m.worker = None;
@@ -1567,12 +1950,78 @@ mod tests {
     fn a_take_that_waited_says_who_holds_and_what_would_help() {
         let m = MemberStatus { phone: "pool-1".into(), id: "device-a64-pool-1".into(), state: "leased".into(), ready: true, hung: false, phase: "running".into(), memory_mb: 0.0, holder: Some("mcp:42".into()), holder_pid: Some(42), expires_in_ms: None, parked: false, reset: None, note: String::new(), watch: None };
         let mut s = PoolStatus { pool: "pool".into(), members: vec![m], room_for: 1, ..Default::default() };
-        let e = none_free("pool", &s, 600, 600);
+        let e = none_free("pool", &s, 600, 600, false);
         assert!(e.starts_with("no free device in pool pool (1 members: 1 leased, 0 resetting, 0 not booted) after waiting 600 s"), "{e}");
         assert!(e.contains("held: pool-1 by mcp:42 (in use)") && e.contains("x86sim pool up 2 --pool pool") && e.contains("sim_start"), "{e}");
         s.room_for = 0;
-        let e = none_free("pool", &s, 0, 0);
+        let e = none_free("pool", &s, 0, 0, false);
         assert!(!e.contains("after waiting") && !e.contains("pool up"), "{e}");
+    }
+
+    /// #293: a copy is made beside the device folders under a name nothing lists, boots or picks, and one left by a
+    /// process that is gone is known by its pid
+    #[test]
+    fn side_folders() {
+        let d = side_dir("pool-1", "clone");
+        let f = d.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(f.starts_with(".device-a64-pool-1.clone-") && !f.starts_with("device-a64"), "{f}");
+        assert_eq!(side_pid(&f, "pool-1"), Some(std::process::id()));
+        assert_eq!(side_pid(&f, "pool-10"), None);
+        assert_eq!(side_pid(".device-a64-pool-1.old-42-7", "pool-1"), Some(42));
+        assert_eq!(side_pid("device-a64-pool-1", "pool-1"), None);
+        assert_eq!(side_pid(".device-a64-pool-1.other-42", "pool-1"), None);
+    }
+
+    /// the new copy and the old phone change places at once (no moment without the folder), and a new one never lands
+    /// on a folder that is there
+    #[test]
+    fn swapped_in_whole() {
+        let t = std::env::temp_dir().join(format!("x86sim-pool-swap-{}", std::process::id()));
+        let (a, b) = (t.join("new"), t.join("device"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("name"), "pool-1\n").unwrap();
+        std::fs::write(b.join("name"), "old\n").unwrap();
+        match rename2(&a, &b, libc::RENAME_EXCHANGE) {
+            Ok(()) => {
+                assert_eq!(std::fs::read_to_string(b.join("name")).unwrap(), "pool-1\n");
+                assert_eq!(std::fs::read_to_string(a.join("name")).unwrap(), "old\n");
+            }
+            Err(e) => assert!(no_flags(&e), "{e}"),
+        }
+        match rename2(&a, &b, libc::RENAME_NOREPLACE) {
+            Ok(()) => panic!("moved onto a folder that is there"),
+            Err(e) => assert!(no_flags(&e) || e.kind() == std::io::ErrorKind::AlreadyExists, "{e}"),
+        }
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// #293: a phone whose SpringBoard does not answer right now is not handed out, nor one whose input is down
+    #[test]
+    fn only_answering_phones_are_ready() {
+        let s = |responsive: Option<bool>, input: Option<&str>| instance::Summary { state: "running".into(), home: true, responsive, input: input.map(String::from), ..Default::default() };
+        assert!(ready(Some(&s(Some(true), Some("ready")))));
+        assert!(ready(Some(&s(None, None))));
+        assert!(ready(Some(&s(Some(true), Some("none: X86SIM_HID=0")))));
+        assert!(!ready(Some(&s(Some(false), Some("ready")))));
+        assert!(!ready(Some(&s(Some(true), Some("down: nothing listens on the input socket")))));
+        assert!(!ready(Some(&instance::Summary { hung: true, ..s(Some(true), Some("ready")) })));
+        assert!(!ready(None));
+    }
+
+    /// a member whose re-clone failed, or whose folder is gone or half made, is no device: pool prune's
+    #[test]
+    fn lost_members() {
+        let m = |id: &str, state: &str| Member { id: id.into(), state: state.into(), ..Default::default() };
+        let id = format!("device-a64-t293l-{}", std::process::id());
+        assert!(lost(&m(&id, "free")));
+        let dir = var_dir(&id);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        assert!(lost(&m(&id, "free")));
+        std::fs::write(dir.join("sim.env"), "").unwrap();
+        assert!(!lost(&m(&id, "free")));
+        assert!(lost(&m(&id, "broken")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

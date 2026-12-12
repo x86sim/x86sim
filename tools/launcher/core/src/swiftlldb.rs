@@ -6,6 +6,9 @@
 //! 2. Swift expressions compile with the resource dir lldb derives from liblldb's real path, which on Linux is the
 //!    Linux one (its module maps collide with the iOS SDK's). <base>/toolchain is a view with copies of lldb, lldb-dap
 //!    and liblldb (reflinks where the file system has them) whose usr/lib/swift is the Darwin resource dir.
+//! 3. swift.org's Ubuntu 24.04 toolchain links libraries newer distributions dropped (libxml2.so.2, and the ICU 74 it
+//!    links: Ubuntu 26.04 has libxml2.so.16, #296). The ones the host lacks (ldd) come from Ubuntu 24.04's packages,
+//!    pinned by sha256 (tools/dev/pins.toml [lldb_libs]), into <base>/lib, used through LD_LIBRARY_PATH for lldb only.
 use crate::aot::repo_root;
 use crate::dev::{dev_home, sdk_bundle};
 use anyhow::{bail, ensure, Context, Result};
@@ -22,6 +25,11 @@ const PBS: &[(&str, &str, &str, &str)] = &[
     ("3.13", "20261026", "3.13.18", "df15fe60d3ff55bf9dcf25824b5572756bb8816ff93865a273d3301d7066a8b7"),
     ("3.14", "20261026", "3.14.10", "4d3c16c59ed0802a3d1d34d8bce504b15ceeaff39d62dadecc6a9fa803412aed"),
 ];
+/// Sonames the toolchain's lldb may need that a host can lack: (soname, the pinned package's file name prefix, the
+/// libraries taken from it, by soname)
+const COMPAT: &[(&str, &str, &[&str])] =
+    &[("libxml2.so.2", "libxml2_", &["libxml2.so.2"]), ("libicuuc.so.74", "libicu74_", ICU74), ("libicudata.so.74", "libicu74_", ICU74), ("libicui18n.so.74", "libicu74_", ICU74)];
+const ICU74: &[&str] = &["libicuuc.so.74", "libicudata.so.74", "libicui18n.so.74"];
 /// 3: lldb-dap in the view (the MCP debug session); 4: usr/lib*/python* in the view (ubi9 toolchains)
 const STAMP_VERSION: u32 = 4;
 
@@ -48,14 +56,20 @@ impl SwiftLldb {
         cmd.env_remove("DEBUGINFOD_URLS");
         let Some(info) = info else { return };
         if !info.ld_library_path.is_empty() {
-            let mut p: Vec<PathBuf> = info.ld_library_path.clone();
-            p.extend(std::env::var_os("LD_LIBRARY_PATH").filter(|v| !v.is_empty()).map(PathBuf::from));
-            cmd.env("LD_LIBRARY_PATH", std::env::join_paths(p).unwrap_or_default());
+            cmd.env("LD_LIBRARY_PATH", library_path(&info.ld_library_path));
         }
         if let Some(h) = &info.python_home {
             cmd.env("PYTHONHOME", h).env_remove("PYTHONPATH");
         }
     }
+}
+
+/// `first`, then this process's LD_LIBRARY_PATH, as one LD_LIBRARY_PATH. Its folders one by one: taken whole, a
+/// value with several (a ':' in it) made join_paths fail and lldb ran with an empty library path.
+fn library_path(first: &[PathBuf]) -> std::ffi::OsString {
+    let mut p = first.to_vec();
+    p.extend(std::env::var_os("LD_LIBRARY_PATH").iter().flat_map(std::env::split_paths).filter(|d| !d.as_os_str().is_empty()));
+    std::env::join_paths(p).unwrap_or_default()
 }
 
 pub fn base() -> PathBuf {
@@ -219,6 +233,117 @@ fn install_python(ver: &str, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     r.map(|_| dest)
 }
 
+/// What `bin` (with `ld` first on the library path) links that the dynamic loader does not find (ldd's "not found")
+fn missing_libs(bin: &Path, ld: &[PathBuf]) -> Vec<String> {
+    let mut c = Command::new("ldd");
+    c.arg(bin);
+    if !ld.is_empty() {
+        c.env("LD_LIBRARY_PATH", library_path(ld));
+    }
+    let (_, out, _) = runs(c);
+    not_found(&out)
+}
+
+fn not_found(ldd: &str) -> Vec<String> {
+    let mut v: Vec<String> = ldd.lines().filter_map(|l| l.trim().strip_suffix("=> not found").map(|n| n.trim().to_string())).collect();
+    v.dedup();
+    v
+}
+
+/// <base>/lib with the libraries `missing` names that a pinned package has ([`COMPAT`]); Ok(None) when there are none
+fn install_compat(missing: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>> {
+    let dest = base().join("lib");
+    let pin = crate::dev::pins::get("lldb_libs");
+    let mut debs: Vec<(&str, &[&str])> = vec![];
+    let mut ours = false;
+    for m in missing {
+        if let Some(&(_, deb, libs)) = COMPAT.iter().find(|c| c.0 == m) {
+            ours = true;
+            if !debs.iter().any(|d| d.0 == deb) && !libs.iter().all(|l| dest.join(l).exists()) {
+                debs.push((deb, libs));
+            }
+        }
+    }
+    if !ours {
+        return Ok(None);
+    }
+    // there from an earlier setup
+    if debs.is_empty() {
+        return Ok(Some(dest));
+    }
+    ensure!(std::env::consts::ARCH == "x86_64", "lldb needs {} and x86sim has them for x86_64 hosts only", missing.join(", "));
+    std::fs::create_dir_all(&dest)?;
+    let tmp = base().join(format!(".lib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let r = (|| -> Result<()> {
+        for (prefix, libs) in debs {
+            let (file, sha) = pin.files.iter().find(|f| f.0.starts_with(prefix)).with_context(|| format!("tools/dev/pins.toml [lldb_libs] has no {prefix}*"))?;
+            let url = format!("{}/{file}", pin.url);
+            let deb = tmp.join(file);
+            say(&format!("== swift lldb: download {file} ({} for lldb, from Ubuntu 24.04)", libs.join(", ")));
+            let ok = Command::new("curl")
+                .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "-o"])
+                .arg(&deb)
+                .arg(&url)
+                .status()?
+                .success();
+            ensure!(ok, "downloading {url} failed");
+            let got = crate::ocr::sha256_file(&deb)?;
+            ensure!(got == *sha, "{file}: sha256 {got}, expected {sha}");
+            let out = tmp.join(prefix.trim_end_matches('_'));
+            std::fs::create_dir_all(&out)?;
+            let tar = out.join("data.tar");
+            std::fs::write(&tar, deb_data(&std::fs::read(&deb)?)?)?;
+            ensure!(Command::new("tar").arg("-xf").arg(&tar).arg("-C").arg(&out).status()?.success(), "unpacking {file} failed");
+            let lib = out.join("usr/lib/x86_64-linux-gnu");
+            // each soname and the file it links to, as packaged
+            for e in std::fs::read_dir(&lib)?.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if libs.iter().any(|l| n == *l || n.starts_with(&format!("{l}."))) {
+                    let to = dest.join(&n);
+                    let _ = std::fs::remove_file(&to);
+                    std::fs::rename(e.path(), &to)?;
+                }
+            }
+            ensure!(libs.iter().all(|l| dest.join(l).exists()), "{file} has no {}", libs.join(", "));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    r.map(|_| Some(dest))
+}
+
+/// The data.tar of a Debian package (an ar archive): its data.tar.zst / .xz / .gz member, uncompressed
+fn deb_data(deb: &[u8]) -> Result<Vec<u8>> {
+    ensure!(deb.starts_with(b"!<arch>\n"), "not a Debian package");
+    let mut o = 8;
+    while o + 60 <= deb.len() {
+        let h = &deb[o..o + 60];
+        let name = String::from_utf8_lossy(&h[..16]).trim().trim_end_matches('/').to_string();
+        let size: usize = String::from_utf8_lossy(&h[48..58]).trim().parse().context("a bad ar member header")?;
+        let body = deb.get(o + 60..o + 60 + size).context("a cut-off package")?;
+        if let Some(kind) = name.strip_prefix("data.tar") {
+            use std::io::Read;
+            let mut out = vec![];
+            match kind {
+                "" => out.extend_from_slice(body),
+                ".zst" => out = zstd::stream::decode_all(body)?,
+                ".xz" => {
+                    liblzma::read::XzDecoder::new(body).read_to_end(&mut out)?;
+                }
+                ".gz" => {
+                    flate2::read::GzDecoder::new(body).read_to_end(&mut out)?;
+                }
+                k => bail!("data.tar{k}: an unknown compression"),
+            }
+            return Ok(out);
+        }
+        o += 60 + size + (size & 1);
+    }
+    bail!("no data.tar in the package")
+}
+
 /// <base>/toolchain/usr: copies of lldb, lldb-dap and liblldb whose usr/lib/swift is the Darwin resource dir
 fn make_shadow(usr: &Path, lib: &Path, res: &Path, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     use std::os::unix::fs::symlink;
@@ -312,13 +437,25 @@ fn setup_one(usr: &Path, say: &mut dyn FnMut(&str)) -> Result<SwiftLldb> {
         lldb_dap: Some(usr.join("bin/lldb-dap")).filter(|p| p.is_file()),
         lldb_version: String::new(),
     };
+    // liblldb needs libswiftCore (its RUNPATH points into the view, whose lib/swift is the Darwin dir)
+    let swift_libs = [usr.join("lib/swift/linux"), usr.join("lib/swift/host/compiler")];
+    // what the host lacks of the libraries it was built against (libxml2.so.2 on Ubuntu 26.04): from Ubuntu 24.04's
+    // packages; a library a package brings may need another (libxml2.so.2: ICU 74), hence a few rounds
+    for _ in 0..3 {
+        let missing = missing_libs(&usr.join("bin/lldb"), &[info.ld_library_path.as_slice(), swift_libs.as_slice()].concat());
+        match install_compat(&missing, say)? {
+            Some(d) if !info.ld_library_path.contains(&d) => info.ld_library_path.push(d),
+            Some(_) => {}
+            None => break,
+        }
+    }
     if let Some(ver) = &ver {
         let mut c = Command::new(usr.join("bin/lldb"));
         c.arg("--version");
-        SwiftLldb::apply_env(None, &mut c);
+        SwiftLldb::apply_env(Some(&SwiftLldb { python_home: None, ..info.clone() }), &mut c);
         if !runs(c).0 {
             let py = install_python(ver, say)?;
-            info.ld_library_path.push(py.join("lib"));
+            info.ld_library_path.insert(0, py.join("lib"));
             info.python_home = Some(py);
         }
     }
@@ -331,13 +468,22 @@ fn setup_one(usr: &Path, say: &mut dyn FnMut(&str)) -> Result<SwiftLldb> {
         }
         None => say("   no Darwin Swift resource dir (the SDK bundle of `x86sim dev setup`): frame variable works, po / expression of Swift values do not"),
     }
-    // liblldb needs libswiftCore (its RUNPATH points into the view, whose lib/swift is the Darwin dir)
-    info.ld_library_path.extend([usr.join("lib/swift/linux"), usr.join("lib/swift/host/compiler")]);
+    info.ld_library_path.extend(swift_libs);
     let mut c = Command::new(&info.lldb);
     c.arg("--version");
     SwiftLldb::apply_env(Some(&info), &mut c);
     let (ok, out, errs) = runs(c);
-    ensure!(ok && out.contains("Swift"), "lldb does not start: {errs}");
+    if !(ok && out.contains("Swift")) {
+        // name what the loader does not find (a library this host lacks that no pinned package brings)
+        let missing = missing_libs(&info.lldb, &info.ld_library_path);
+        ensure!(
+            missing.is_empty(),
+            "lldb does not start: this system lacks {} (install the package that has it){}",
+            missing.join(", "),
+            if errs.is_empty() { String::new() } else { format!(": {errs}") }
+        );
+        bail!("lldb does not start: {errs}");
+    }
     info.lldb_version = out.split_whitespace().collect::<Vec<_>>().join(" ");
     std::fs::create_dir_all(base())?;
     std::fs::write(base().join("stamp.json"), serde_json::to_string_pretty(&info)?)?;
@@ -352,6 +498,8 @@ pub fn load() -> Option<SwiftLldb> {
         && file_key(&info.liblldb.0).ok().as_ref() == Some(&info.liblldb)
         && info.lldb.is_file()
         && info.python_home.as_ref().is_none_or(|p| p.is_dir())
+        // the libraries from Ubuntu's packages, when it uses them
+        && (!info.ld_library_path.contains(&base().join("lib")) || base().join("lib").is_dir())
         // the SDK bundle arrived (or went) since: set up again
         && info.resource_dir.as_ref().map_or(darwin_resource_dir().is_none(), |d| d.is_dir())
         // a preferred toolchain appeared (x86sim dev setup swift)
@@ -384,5 +532,31 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert!(super::elf_needed(&me).unwrap().iter().any(|n| n.starts_with("libc.so")));
         assert_eq!(super::python_needed(&me), None);
+    }
+
+    #[test]
+    fn ldd_not_found() {
+        let out = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibxml2.so.2 => not found\n\tlibz.so.1 => /usr/lib/libz.so.1 (0x7f)\n\tlibicuuc.so.74 => not found\n";
+        assert_eq!(super::not_found(out), vec!["libxml2.so.2", "libicuuc.so.74"]);
+    }
+
+    #[test]
+    fn deb_members() {
+        // an ar archive with a debian-binary and an uncompressed data.tar (odd sizes are padded to even)
+        let mut d = b"!<arch>\n".to_vec();
+        for (n, body) in [("debian-binary", &b"2.0\n"[..]), ("data.tar", &b"abc"[..])] {
+            d.extend(format!("{n:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 100644, body.len()).as_bytes());
+            d.extend(body);
+            if body.len() % 2 == 1 {
+                d.push(b'\n');
+            }
+        }
+        assert_eq!(super::deb_data(&d).unwrap(), b"abc");
+        assert!(super::deb_data(b"!<arch>\n").is_err());
+        // the pinned packages are named
+        let pin = crate::dev::pins::get("lldb_libs");
+        for (_, prefix, _) in super::COMPAT {
+            assert!(pin.files.keys().any(|f| f.starts_with(prefix)), "{prefix}");
+        }
     }
 }

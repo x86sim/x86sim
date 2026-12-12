@@ -493,7 +493,7 @@ fn forget(sock: &Path) {
 
 /// connect() that never blocks: a suspended process never accepts, and once its backlog is full a blocking connect
 /// would wait forever (EAGAIN here instead)
-fn connect_nb(sock: &Path) -> std::io::Result<UnixStream> {
+pub(crate) fn connect_nb(sock: &Path) -> std::io::Result<UnixStream> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     let b = sock.as_os_str().as_bytes();

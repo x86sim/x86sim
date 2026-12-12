@@ -1,7 +1,14 @@
 //! AOT cache 1: the AOT cache manages itself. Nothing here needs a user command; it runs from the normal flows:
 //!
-//! - app install / uninstall (`x86sim install|uninstall` -> `x86sim aot app install|prune`): a transaction under the
-//!   cache dir's lock. crate::placement edits a *staged* copy of the placement table (stale app rows pruned, the new app
+//! - app install / uninstall (`x86sim install|uninstall`): a job in the cache dir's queue (aot/queue/, `enqueue`),
+//!   and the install / uninstall returns at once (#294: each one waited for the transaction below, which rewrote the
+//!   whole image under the cache dir's lock, so installs on every phone of the runtime ran one at a time, minutes
+//!   each). One drainer per cache dir (`x86sim aot app drain`, niced, started by the install) waits until no job came
+//!   for a few seconds, then runs the jobs it found as one transaction per phone: an app and its test runner, a reset's
+//!   uninstall and the next install, go in together; the same app queued on several phones at once is translated for
+//!   the phone that installed it last (the others run it live); an app uninstalled before its turn is skipped.
+//!   `X86SIM_APP_AOT=sync` runs the transaction in the install as before, `0` never. Each transaction
+//!   (`x86sim aot app install|prune`) runs under the cache dir's lock. crate::placement edits a *staged* copy of the placement table (stale app rows pruned, the new app
 //!   in the first free gap, least recently used apps evicted when the window is full; system rows never move), the
 //!   app's chunks are built against it, the image for the staged table is assembled, and only then is the table
 //!   committed (a rename). Until that moment every phone keeps the last good table and the image named for it; if
@@ -130,8 +137,230 @@ fn transact(p: &Paths, cfg: &Config, job: Job, only: Vec<String>, workers: usize
     Ok(r.message)
 }
 
+// ---- the app tier's queue (#294) ----
+
+/// A drainer starts on the jobs once none came for this long (an app and its test runner are installed seconds apart;
+/// a pool's reset uninstalls, then the next take installs) ...
+const SETTLE: Duration = Duration::from_secs(15);
+/// ... but waits no longer than this after its first look
+const SETTLE_MAX: Duration = Duration::from_secs(90);
+
+/// A queued app-tier job
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Queued {
+    /// "install" (`path`: the installed .app) or "prune" (`path`: the uninstalling phone's data dir)
+    pub kind: String,
+    /// the phone it happened on (its apps' chunks are built for it)
+    pub device: PathBuf,
+    pub path: PathBuf,
+}
+
+pub fn queue_dir(jc: &Path) -> PathBuf {
+    jc.join("aot/queue")
+}
+
+fn queue_lock(jc: &Path) -> PathBuf {
+    jc.join("aot/queue.lock")
+}
+
+/// The drainers' log (each appends; cut when it passed 1 MB)
+pub fn queue_log(jc: &Path) -> PathBuf {
+    jc.join("aot/queue.log")
+}
+
+/// Adds a job (a file of its own: writers never wait for each other or for the drainer)
+pub fn enqueue(jc: &Path, job: &Queued) -> Result<()> {
+    let d = queue_dir(jc);
+    std::fs::create_dir_all(&d)?;
+    let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let name = format!("{t:024}-{}.job", std::process::id());
+    let tmp = d.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(job)?)?;
+    std::fs::rename(&tmp, d.join(&name)).with_context(|| format!("queueing {}", d.join(&name).display()))?;
+    Ok(())
+}
+
+/// The queued jobs, oldest first (an unreadable one is dropped)
+pub fn pending(jc: &Path) -> Vec<(PathBuf, Queued)> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(queue_dir(jc)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "job")).collect();
+    v.sort();
+    v.into_iter()
+        .filter_map(|f| match std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Queued>(&b).ok()) {
+            Some(j) => Some((f, j)),
+            None => {
+                let _ = std::fs::remove_file(&f);
+                None
+            }
+        })
+        .collect()
+}
+
+/// Starts a drainer for the cache dir in the background (its own session, nice 19, idle IO; it exits at once when
+/// one runs already, which takes the new jobs too)
+pub fn spawn_drainer(jc: &Path) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let log_path = queue_log(jc);
+    if let Some(d) = log_path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let cut = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1 << 20);
+    let log = std::fs::OpenOptions::new().create(true).append(!cut).write(true).truncate(cut).open(&log_path)?;
+    let start = |niced: bool| -> std::io::Result<std::process::Child> {
+        let mut c = if niced {
+            let mut c = Command::new("nice");
+            c.args(["-n", "19", "ionice", "-c", "3"]).arg(aot::bin());
+            c
+        } else {
+            Command::new(aot::bin())
+        };
+        c.arg("aot").arg("--jc").arg(jc).args(["app", "drain"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log.try_clone()?);
+        // SAFETY: setsid in the child before exec: the drainer outlives the install that started it
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        c.spawn()
+    };
+    let mut child = start(true).or_else(|_| start(false)).context("starting the AOT queue's drainer")?;
+    // a long-lived caller (the hub, the MCP server) waits for it, so it leaves no zombie
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// `x86sim aot app drain`: runs the queued jobs until the queue is empty. One drainer per cache dir: another one
+/// answers at once.
+pub fn drain(p: &Paths, base: &Config, workers: usize) -> Result<String> {
+    let mut out = vec![];
+    loop {
+        let Some(lock) = Lock::try_acquire(&queue_lock(&p.jc))? else {
+            out.push("another drainer runs: it takes the queued jobs".to_string());
+            break;
+        };
+        loop {
+            settle(&p.jc);
+            let jobs = pending(&p.jc);
+            if jobs.is_empty() {
+                break;
+            }
+            for l in run_jobs(p, base, &jobs, workers) {
+                eprintln!("x86sim-aot: {l}");
+                out.push(l);
+            }
+            for (f, _) in &jobs {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        drop(lock);
+        // a job queued after the last look whose own drainer found the lock still held: taken here
+        if pending(&p.jc).is_empty() {
+            break;
+        }
+    }
+    Ok(if out.is_empty() { "queue empty".into() } else { out.join("\n") })
+}
+
+/// Waits until no job was added for SETTLE (at most SETTLE_MAX)
+fn settle(jc: &Path) {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < SETTLE_MAX {
+        let newest = std::fs::read_dir(queue_dir(jc)).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max();
+        let Some(age) = newest.map(|t| SystemTime::now().duration_since(t).unwrap_or_default()) else { return };
+        if age >= SETTLE {
+            return;
+        }
+        std::thread::sleep((SETTLE - age).min(Duration::from_secs(2)).max(Duration::from_millis(200)));
+    }
+}
+
+/// The config of a transaction for `device`: its apps' chunks are built for it, in its iOS version
+fn config_for(base: &Config, device: &Path) -> Config {
+    Config { device: Some(device.to_path_buf()), runtime_root: crate::sim::device_runtime(device), ..base.clone() }
+}
+
+fn short(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+/// What a drainer does with the jobs it found: per phone, the apps to place in one transaction; the prune to run
+/// when there is no install (an install's transaction drops the rows of apps no phone has any more too); a line per
+/// job left out
+#[derive(Debug, Default, PartialEq)]
+struct Batch {
+    installs: BTreeMap<PathBuf, Vec<PathBuf>>,
+    prune: Option<(PathBuf, PathBuf)>,
+    prunes: usize,
+    notes: Vec<String>,
+}
+
+fn batch(jobs: &[Queued]) -> Batch {
+    let mut b = Batch::default();
+    // the newest install of each app (its .app name), over every phone
+    let mut newest: BTreeMap<std::ffi::OsString, (usize, &Queued)> = BTreeMap::new();
+    for (i, j) in jobs.iter().enumerate() {
+        if j.kind != "install" {
+            continue;
+        }
+        let Some(name) = j.path.file_name() else { continue };
+        if let Some((_, old)) = newest.insert(name.to_os_string(), (i, j)) {
+            if old.device != j.device {
+                b.notes.push(format!("{}: {}: translated for {} instead (installed there later); runs live here", short(&old.device), short(&old.path), short(&j.device)));
+            }
+        }
+    }
+    let mut picked: Vec<&(usize, &Queued)> = newest.values().collect();
+    picked.sort_by_key(|x| x.0);
+    for (_, j) in picked {
+        if !j.path.exists() {
+            b.notes.push(format!("{}: {}: uninstalled meanwhile, skipped", short(&j.device), short(&j.path)));
+            continue;
+        }
+        if !j.device.is_dir() {
+            b.notes.push(format!("{}: the device is gone, {} skipped", short(&j.device), short(&j.path)));
+            continue;
+        }
+        let v = b.installs.entry(j.device.clone()).or_default();
+        if !v.contains(&j.path) {
+            v.push(j.path.clone());
+        }
+    }
+    let prunes: Vec<&Queued> = jobs.iter().filter(|j| j.kind == "prune" && j.device.is_dir()).collect();
+    b.prunes = prunes.len();
+    b.prune = prunes.last().filter(|_| b.installs.is_empty()).map(|j| (j.device.clone(), j.path.clone()));
+    b
+}
+
+/// The jobs as transactions (see the module doc); a line per decision
+fn run_jobs(p: &Paths, base: &Config, jobs: &[(PathBuf, Queued)], workers: usize) -> Vec<String> {
+    let jobs: Vec<Queued> = jobs.iter().map(|x| x.1.clone()).collect();
+    let b = batch(&jobs);
+    let mut out = b.notes;
+    for (dev, apps) in &b.installs {
+        let names = apps.iter().map(|a| short(a)).collect::<Vec<_>>().join(", ");
+        match app_install(p, &config_for(base, dev), apps, workers) {
+            Ok(m) => out.push(format!("{}: install {names}: {m}", short(dev))),
+            Err(e) => out.push(format!("{}: install {names}: {e:#}", short(dev))),
+        }
+    }
+    if let Some((dev, data)) = &b.prune {
+        match app_prune(p, &config_for(base, dev), Some(data), workers) {
+            Ok(m) => out.push(format!("prune ({} uninstall(s)): {m}", b.prunes)),
+            Err(e) => out.push(format!("prune ({} uninstall(s)): {e:#}", b.prunes)),
+        }
+    }
+    out
+}
+
 /// Boot-time upkeep (the boot, once the phone is idle): skipped while another build / install holds the cache.
 pub fn maintain(p: &Paths, cfg: &Config) -> Result<String> {
+    // jobs a drainer left (it was killed, the machine went down): a new one takes them
+    if !pending(&p.jc).is_empty() {
+        let _ = spawn_drainer(&p.jc);
+    }
     let Some(_lock) = Lock::try_acquire(&aot::jc_lock_path(p))? else {
         return Ok("busy: another build or install holds the cache".into());
     };
@@ -491,6 +720,39 @@ mod tests {
         assert_eq!(split_name(&format!("{u}-archive.com.apple.WebKit.WebContent.bin")), Some((u, "archive", "com.apple.WebKit.WebContent.bin")));
         assert_eq!(split_name("placement.txt"), None);
         assert_eq!(split_name("mrc.113"), None);
+    }
+
+    #[test]
+    fn queued_jobs_coalesce() {
+        let d = std::env::temp_dir().join(format!("x86sim-appq-{}", std::process::id()));
+        let (a, b) = (d.join("device-a64-a"), d.join("device-a64-b"));
+        let app = |dev: &Path, c: &str, n: &str| {
+            let p = dev.join("data/Containers/Bundle/Application").join(c).join(n);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let (x_a, r_a, x_b) = (app(&a, "1", "X.app"), app(&a, "2", "XUITests-Runner.app"), app(&b, "3", "X.app"));
+        let jc = d.join("jc");
+        let job = |kind: &str, dev: &Path, path: &Path| Queued { kind: kind.into(), device: dev.into(), path: path.into() };
+        // queued in order; read back oldest first
+        for j in [job("install", &a, &x_a), job("install", &a, &r_a), job("prune", &b, &b.join("data")), job("install", &b, &x_b)] {
+            enqueue(&jc, &j).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let jobs: Vec<Queued> = pending(&jc).into_iter().map(|x| x.1).collect();
+        assert_eq!(jobs.iter().map(|j| j.path.clone()).collect::<Vec<_>>(), vec![x_a.clone(), r_a.clone(), b.join("data"), x_b.clone()]);
+        let bt = batch(&jobs);
+        // the app and its runner in one transaction; X.app for the phone that installed it last; the prune rides along
+        assert_eq!(bt.installs.get(&a), Some(&vec![r_a.clone()]));
+        assert_eq!(bt.installs.get(&b), Some(&vec![x_b.clone()]));
+        assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
+        assert!(bt.notes.iter().any(|n| n.contains("X.app") && n.contains("translated for device-a64-b")), "{:?}", bt.notes);
+        // an app uninstalled before its turn is skipped; uninstalls alone run one prune
+        std::fs::remove_dir_all(&r_a).unwrap();
+        let bt = batch(&[job("install", &a, &r_a), job("prune", &a, &a.join("data")), job("prune", &b, &b.join("data"))]);
+        assert!(bt.installs.is_empty() && bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
+        assert_eq!((bt.prune, bt.prunes), (Some((b.clone(), b.join("data"))), 2));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

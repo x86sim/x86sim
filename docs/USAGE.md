@@ -60,7 +60,9 @@ running; `x86sim serve stop` stops the hub.
 ## Command line
 
 `x86sim` follows `xcrun simctl` where there is an equivalent. From the AppImage it is
-`./x86sim-*.AppImage <command>` (or `./x86sim-*.AppImage x86sim <command>`); in a checkout it is `cli/x86sim`.
+`./x86sim-*.AppImage <command>` (or `./x86sim-*.AppImage x86sim <command>`); in a checkout it is `cli/x86sim`. For a plain
+`x86sim` on PATH, link the stable name the AppImage keeps pointed at itself, so updates do not break it:
+`ln -s ~/.local/share/x86sim/x86sim.AppImage ~/.local/bin/x86sim`.
 
 ```sh
 x86sim device models                          # the models a device can be
@@ -182,6 +184,7 @@ phone=$(x86sim pool take --ttl 900 --hold-parent)   # a free booted device, held
 x86sim install "$phone" MyApp.ipa && x86sim launch "$phone" com.example.myapp
 x86sim pool release "$phone"                  # reset in the background, then free again
 x86sim pool status                            # who holds what, memory per device, room for more
+x86sim pool prune                             # drop members that are no device any more (missing, broken)
 x86sim pool down --delete
 ```
 
@@ -195,7 +198,18 @@ x86sim pool down --delete
   then it is reset and handed over. A free member can be stopped for another device's boot when the host is at its
   device limit; the next take that waits boots it again.
 - **Reset on release** (`--reset` at take or release): `apps` (default: uninstall the apps installed during the
-  lease, with their data, then Home), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`.
+  lease, with their data, then Home), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`. Each
+  also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
+  that fails says why in the member's note (`pool status`); one that left no device (a re-clone that failed) marks
+  the member `broken`: it is never handed out, `pool prune` drops it and `pool up N` makes it again.
+- **Taking**: a take hands out a free member at its home screen whose input and SpringBoard answer. With `--wait`
+  (MCP `wait_s`) and none free, a member that is off is booted for it; `--booted-only` (MCP `booted_only`) never
+  does, and waits for a booted one. `--json` also gives the member's folder (`id`) and `path`.
+- **Polling**: `pool status` reads only its own members' processes, and a device process's memory (PSS) read in
+  the last 12 s by any x86sim command is reused, so CI workers polling for a free device cost little; it answers an
+  error after 60 s rather than hang. Installs return once installd has the app; its pre-translation runs in the
+  background, one image per batch of installs ([ARCHITECTURE.md](ARCHITECTURE.md#pre-translation-toolslauncher-x86sim-aot),
+  `X86SIM_APP_AOT`).
 - **Hung devices**: a device whose SpringBoard stops answering (its simax reader, asked on SpringBoard's main
   thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
   `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
@@ -203,7 +217,14 @@ x86sim pool down --delete
   SimulatorHID registered; `x86sim wait home` waits for it as well). The boot watch restarts a device whose input
   has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
 - **Fast creation**: members are clones of `<pool>-template`, a device of the pool's model booted once and stopped,
-  copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID.
+  copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A
+  copy is made beside the device folders (`var/.device-a64-<member>.clone-*`) and moved into place whole, so one cut
+  short never leaves a half-made device; a re-clone (erase, a clean reset) waits for the old phone to be all gone,
+  swaps the new folder in, and has the member's Darling prefix set up anew at its next boot.
+- **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
+  of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
+  next one is booted, and `pool up` exits 1 at the end. `--no-boot` makes them and boots none (a take that waits boots
+  one). `pool prune [--dry-run] [--force]` drops the members that are no device any more, with what is left of them.
 - **Memory**: `pool up` boots a device only while available memory stays above a reserve (3 GB, `--reserve-mb`)
   after the measured cost of one device; it stops short rather than risk the out-of-memory killer (`--force`).
 - **KSM**: pool devices opt in to kernel same-page merging (`PR_SET_MEMORY_MERGE`, no root). KSM itself is off

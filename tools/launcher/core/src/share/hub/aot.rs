@@ -4,6 +4,10 @@
 //! has no image or a stale one. Runs are niced; the new image goes in by a rename, so running devices keep the one they
 //! mapped and their next app start gets the new one.
 //!
+//! An automatic run waits while pool devices are taken or being reset (tests run on them) and while app installs
+//! are still being translated (crate::appcache's queue): its 16-worker rebuild held the cache dir's lock and the CPU
+//! for minutes in the middle of test runs (#294). Start / Update by hand do not wait.
+//!
 //! The automatic runs happen only while the hub is in use (a page of it polled in the last 10 minutes), as they did
 //! while the desktop launcher's window was open: an `x86sim serve` started for a share link or by an agent doesn't
 //! start pre-translating on its own.
@@ -48,6 +52,9 @@ pub struct Aot {
     pub auto_off: bool,
     /// the present versions (what to keep up to date)
     pub runtimes: Vec<PathBuf>,
+    /// why the automatic run waits now ("" = it doesn't), and when that was last looked at
+    pub deferred: String,
+    deferred_at: Option<Instant>,
 }
 
 impl Aot {
@@ -78,6 +85,8 @@ impl Aot {
             auto_paused: false,
             auto_off: !host::load_hub().aot_auto,
             runtimes: vec![],
+            deferred: String::new(),
+            deferred_at: None,
         };
         if a.runtime_root.is_some() {
             a.refresh();
@@ -159,6 +168,19 @@ impl Aot {
         }
         if self.auto_paused || self.building() {
             return;
+        }
+        // devices busy with tests, app installs not yet translated: later (looked at every 30 s; a check's result
+        // waits in its slot meanwhile)
+        if self.auto_queue.is_empty() && !self.auto_checking && !self.auto_at.is_some_and(|t| Instant::now() >= t) {
+            self.deferred.clear();
+        } else {
+            if self.deferred_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                self.deferred_at = Some(Instant::now());
+                self.deferred = busy_reason(&self.runtimes).unwrap_or_default();
+            }
+            if !self.deferred.is_empty() {
+                return;
+            }
         }
         let done = self.auto_result.lock().unwrap().take();
         if let Some((rt, st)) = done {
@@ -330,12 +352,31 @@ impl Aot {
             "max_cores": self.max_cores,
             "auto": !self.auto_off,
             "paused": self.auto_paused,
+            "deferred": self.deferred,
             "built": self.paths.manifest().exists(),
             // the installed translator can't use any image x86sim aot names (key.rs; its symbols, cached by the file's
             // stamp: a reinstall shows without a re-check, and it shows when no version could be planned too)
             "translator_mismatch": crate::key::translator_mismatch(),
         })
     }
+}
+
+/// Why an automatic run should wait now: pool devices taken or resetting (tests run on them), or app installs of a
+/// present version still queued for translation (crate::appcache). Reads a few small files.
+fn busy_reason(runtimes: &[PathBuf]) -> Option<String> {
+    let mut busy = 0;
+    for e in std::fs::read_dir(crate::pool::dir()).into_iter().flatten().flatten() {
+        if !e.path().extension().is_some_and(|x| x == "json") {
+            continue;
+        }
+        let Some(st) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+        busy += st["members"].as_object().into_iter().flatten().filter(|(_, m)| matches!(m["state"].as_str(), Some("leased" | "resetting"))).count();
+    }
+    if busy > 0 {
+        return Some(format!("{busy} pool device(s) taken or resetting"));
+    }
+    let queued: usize = runtimes.iter().map(|rt| crate::appcache::pending(&sim::jc_for(rt)).len()).sum();
+    (queued > 0).then(|| format!("{queued} app install(s) still being translated"))
 }
 
 fn no_auto_env() -> bool {

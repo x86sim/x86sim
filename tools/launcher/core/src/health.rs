@@ -48,9 +48,12 @@ pub fn probe_socket(sock: &Path, timeout: Duration) -> InputState {
         return InputState::Down("no input socket yet".into());
     }
     let path = std::fs::canonicalize(sock).unwrap_or_else(|_| sock.to_path_buf());
-    let mut s = match UnixStream::connect(&path) {
+    // a connect that never blocks (#294): a listener that stopped accepting (a phone stuck under load) with its backlog
+    // full made a blocking connect wait forever, and `x86sim pool status` / `check` with it, for half an hour
+    let mut s: UnixStream = match crate::ax::connect_nb(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return InputState::Down("nothing listens on the input socket".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return InputState::Down(format!("the input socket did not answer within {:.0} s (busy: its backlog is full)", timeout.as_secs_f64())),
         Err(e) => return InputState::Down(format!("input socket: {e}")),
     };
     let _ = s.set_read_timeout(Some(timeout));

@@ -119,6 +119,12 @@ and how long it finally took, and logs the device's first loss with the driver's
 where the driver gives one), also with `MTLVK_HANG_SECS=0`. The device is not recreated: the phones on that mtlvk keep
 their last frame until restarted. On RADV, `RADV_DEBUG=hang` in mtlvk's environment (the launcher's) also writes a hang
 report (`~/radv_dumps_*`); it slows every submission.
+The connect, close and hang lines carry the wall-clock time and the client (connection number, pid, program and the
+phone's systemd scope, `x86sim-<pid>.scope`); a close says how many of its command buffers were still in flight.
+Every phone's completions run on the runtime's one completion thread (`m2v-complete`), so mtlvk never waits on a
+client there: what a client does not read is queued for that connection's writer thread (`conn<n>-out`), and a
+client that leaves 256 MB unread is cut off (issue #295: a dying phone that stopped reading held every other phone's
+completions until its processes were gone).
 
 ## GPU selection
 
@@ -425,7 +431,12 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
   lowerings, default 128). The registryID is Vulkan's vendor << 32 | device id.
 - **Indices**: textures and samplers sit at set-1 indices the consumer chooses. mtlvk grants both whole ranges and
   hands them out process-wide (one device for every phone), a released index again only after 5 s; constexpr
-  samplers keep the index their state words took first.
+  samplers keep the index their state words took first. Sampler states are shared by descriptor across every
+  connection (issue #295): Metal sampler objects with equal `SAMPLER_NEW` descriptors (all that reaches the GPU; the
+  label and `supportArgumentBuffers` stay in metalhostd) are one runtime state at one index with one
+  `gpuResourceID`, freed with the last object or its connection. One index per object ran the 3,999 out at ~31
+  phones on one mtlvk. The indices in use go to `<socket>.state`, mtlvk.log's connect/close lines and
+  `x86sim limits` (`usage.gpu_helpers`), which refuses a boot while a class has less than 5% free.
 - **Memory**: blocks. A guest memfd mapping is one `import_host_memory` block; mtlvk's own buffers (mirrors, copies,
   staging) are Shared blocks. The VRAM proxy of a large IOSurface render target is filled from the surface's buffer
   once and copied back straight into it (`copy_from_texture_to_buffer`) after each command buffer that wrote it.

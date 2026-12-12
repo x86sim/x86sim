@@ -67,12 +67,32 @@ fn line_request(data: &Path, line: &str, is_answer: impl Fn(&str) -> bool, timeo
     bail!("no answer in {timeout} s (is the device booted? see {})", log.display())
 }
 
-/// The device's AOT cache dir when installs update it (X86SIM_APP_AOT=0: they don't)
-fn app_aot_jc(dev: &Path) -> Option<PathBuf> {
-    if std::env::var("X86SIM_APP_AOT").is_ok_and(|v| v != "1") {
+/// How an install / uninstall updates the app tier of the AOT cache (X86SIM_APP_AOT, cli/lib/config.sh)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AppAot {
+    /// unset or 1: queued, translated in the background (crate::appcache's drainer); the install returns at once
+    Queued,
+    /// sync: in the install, which waits for the cache dir's lock and the image (before #294, the only way)
+    Sync,
+    /// 0 (anything else): never; apps run live
+    Off,
+}
+
+pub fn app_aot_mode() -> AppAot {
+    match std::env::var("X86SIM_APP_AOT").unwrap_or_default().trim() {
+        "" | "1" => AppAot::Queued,
+        "sync" => AppAot::Sync,
+        _ => AppAot::Off,
+    }
+}
+
+/// The device's AOT cache dir and how installs update it (None: they don't)
+fn app_aot_jc(dev: &Path) -> Option<(PathBuf, AppAot)> {
+    let mode = app_aot_mode();
+    if mode == AppAot::Off {
         return None;
     }
-    Dev::new(dev).sim_env("X86SIM_A64_JITCACHE_DIR").map(PathBuf::from)
+    Dev::new(dev).sim_env("X86SIM_A64_JITCACHE_DIR").map(|j| (PathBuf::from(j), mode))
 }
 
 /// `x86sim aot --jc <jc> --device <dev> app ...` (crate::appcache): the app tier's placement and image for an
@@ -83,8 +103,31 @@ fn aot_update(dev: &Path, jc: &Path, args: &[&std::ffi::OsStr]) -> Option<String
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().next_back().unwrap_or_default().to_string())
 }
 
+/// Queues an app-tier job and starts the drainer (crate::appcache): the answer line, None when it could not be queued
+fn aot_queue(dev: &Path, jc: &Path, kind: &str, path: &Path) -> Option<String> {
+    let job = crate::appcache::Queued { kind: kind.into(), device: crate::devlife::realpath(dev), path: path.to_path_buf() };
+    match crate::appcache::enqueue(jc, &job).and_then(|_| crate::appcache::spawn_drainer(jc)) {
+        Ok(()) => Some(format!("AOT: queued; the {} is translated in the background (see {})", if kind == "install" { "app" } else { "change" }, crate::appcache::queue_log(jc).display())),
+        Err(e) => {
+            eprintln!("x86sim {kind}: queueing the AOT update failed: {e:#}");
+            None
+        }
+    }
+}
+
+/// The app tier's update after an uninstall or erase of `dev` (data: its data dir), as X86SIM_APP_AOT says
+pub fn aot_after_removal(dev: &Path, jc: &Path) -> Option<String> {
+    let data = dev.join("data");
+    match app_aot_mode() {
+        AppAot::Off => None,
+        AppAot::Sync => aot_update(dev, jc, &["prune".as_ref(), data.as_os_str()]),
+        AppAot::Queued => aot_queue(dev, jc, "prune", &data),
+    }
+}
+
 /// Installs a simulator .app on a running device: staged into its data dir (visible in Darling; installd copies it
-/// again), installed by installd, then translated ahead of time (aot_update). Returns the answer lines.
+/// again), installed by installd, then translated ahead of time: queued (the default) or in the install
+/// (X86SIM_APP_AOT=sync). Returns the answer lines.
 fn install_app(dev: &Path, app: &Path) -> Result<String> {
     let base = app.file_name().context("no app name")?.to_string_lossy().into_owned();
     let data = dev.join("data");
@@ -94,7 +137,7 @@ fn install_app(dev: &Path, app: &Path) -> Result<String> {
     let st = Command::new("cp").arg("-a").arg(app).arg(&stage).status()?;
     anyhow::ensure!(st.success(), "copying {} into the device failed", app.display());
     let answer = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120)?;
-    let Some(jc) = app_aot_jc(dev) else { return Ok(answer) };
+    let Some((jc, mode)) = app_aot_jc(dev) else { return Ok(answer) };
     // the installed copy: the newest container holding it
     let Some(inst) = std::fs::read_dir(data.join("Containers/Bundle/Application"))?
         .flatten()
@@ -104,7 +147,8 @@ fn install_app(dev: &Path, app: &Path) -> Result<String> {
     else {
         return Ok(answer);
     };
-    match aot_update(dev, &jc, &["install".as_ref(), inst.as_os_str()]) {
+    let r = if mode == AppAot::Sync { aot_update(dev, &jc, &["install".as_ref(), inst.as_os_str()]) } else { aot_queue(dev, &jc, "install", &inst) };
+    match r {
         Some(l) => Ok(format!("{answer}\n{l}")),
         None => {
             eprintln!("x86sim install: no AOT image for {base}: it runs live (placement and image unchanged)");
@@ -129,12 +173,13 @@ pub fn install_at(dev: &Path, input: &str) -> Result<Installed> {
 }
 
 /// Uninstalls an app from a running device (simctl uninstall); the app tier's placement and image drop it too
+/// (queued, as installs: X86SIM_APP_AOT)
 pub fn uninstall_at(dev: &Path, bundle_id: &str) -> Result<String> {
     crate::simctl::need_booted(&Dev::new(dev))?;
     let data = dev.join("data");
     let answer = line_request(&data, &format!("uninstall {bundle_id}"), |l| l.starts_with(&format!("uninstall {bundle_id}:")), 60)?;
-    let Some(jc) = app_aot_jc(dev).filter(|j| j.join("placement.txt").is_file()) else { return Ok(answer) };
-    match aot_update(dev, &jc, &["prune".as_ref(), data.as_os_str()]) {
+    let Some((jc, _)) = app_aot_jc(dev).filter(|j| j.0.join("placement.txt").is_file()) else { return Ok(answer) };
+    match aot_after_removal(dev, &jc) {
         Some(l) => Ok(format!("{answer}\n{l}")),
         None => {
             eprintln!("x86sim uninstall: AOT update after uninstall failed; placement and image unchanged");

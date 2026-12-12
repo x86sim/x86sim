@@ -5,6 +5,9 @@
 //! remove-workdir`, which refuses while the prefix's container runs). A Darling installed before that command goes
 //! through pkexec, the privileged helper the launcher's setup uses, only when asked (`privileged`: a password
 //! dialog on the user's desktop), else it is reported with the command that removes it.
+//! Without root (the AppImage's userns mode) the overlay ran in the user's own namespace: its work folder is the
+//! user's, only without permissions (mode 000), so it goes as the user once opened up, else through the same
+//! `darling remove-workdir` run inside that namespace (darling-userns.sh). Neither asks for a password (#296).
 use crate::aot::scratch;
 use crate::instance::{self, Instance, Phase};
 use anyhow::{bail, Context, Result};
@@ -70,16 +73,45 @@ fn safe_workdir(p: &Path) -> bool {
         && p.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
-/// Whether the installed launcher is setuid root and has `darling remove-workdir`: its usage text (printed for no
-/// arguments, before it looks at any prefix) names it. An older launcher would take the word for a program to run.
+/// Whether the installed launcher can remove a work folder as root and has `darling remove-workdir`: its usage text
+/// (printed for no arguments, before it looks at any prefix) names it. An older launcher would take the word for a
+/// program to run. Root: setuid root (system mode), or the user namespace's root (userns mode: bin/darling is
+/// darling-userns.sh, a script that runs Darling's launcher in there; it was taken for a launcher without the command,
+/// #296).
 fn launcher_removes_workdirs() -> bool {
     use std::os::unix::fs::MetadataExt;
     static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HAS.get_or_init(|| {
         let bin = crate::setup::darling_bin();
-        let setuid = std::fs::metadata(&bin).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0);
-        setuid && Command::new(&bin).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("remove-workdir"))
+        let root = crate::setup::userns() || std::fs::metadata(&bin).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0);
+        root && Command::new(&bin).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("remove-workdir"))
     })
+}
+
+/// Removes a folder of this user's that has folders without permissions in it (overlayfs's work dir, made in the
+/// user's own namespace): each opened up (u+rwx) on the way down, then removed. Links are not followed; a folder of
+/// another user's in there fails it.
+fn remove_own_tree(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fn open_up(p: &Path, uid: u32) -> std::io::Result<()> {
+        let m = p.symlink_metadata()?;
+        if !m.is_dir() {
+            return Ok(());
+        }
+        if m.uid() != uid {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        if m.mode() & 0o700 != 0o700 {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
+        }
+        for e in std::fs::read_dir(p)? {
+            open_up(&e?.path(), uid)?;
+        }
+        Ok(())
+    }
+    // SAFETY: getuid has no preconditions
+    open_up(p, unsafe { libc::getuid() })?;
+    std::fs::remove_dir_all(p)
 }
 
 /// Removes the work folder as root through the setuid launcher. DPREFIX names the prefix the folder belongs to
@@ -106,8 +138,15 @@ fn remove_workdir(w: &Path, privileged: bool) -> Result<()> {
         return Ok(());
     }
     anyhow::ensure!(safe_workdir(w), "refusing to remove {} as root: not a prefix work folder in {}", w.display(), scratch().display());
+    // all of it the user's (an overlay of the user's own namespace): no root needed
+    if remove_own_tree(w).is_ok() || w.symlink_metadata().is_err() {
+        return Ok(());
+    }
     if launcher_removes_workdirs() {
         return launcher_remove_workdir(w);
+    }
+    if crate::setup::userns() {
+        bail!("{} holds folders Darling's user namespace made that could not be removed: remove it with `pkexec rm -rf --one-file-system -- {}`", w.display(), w.display());
     }
     if !privileged {
         bail!("{} holds a root-owned folder (overlayfs's work dir) and the installed Darling predates `darling remove-workdir`: reinstall Darling, or remove it with `pkexec rm -rf --one-file-system -- {}` (or pass privileged / --privileged)", w.display(), w.display());
@@ -152,9 +191,8 @@ pub fn delete(inst: &Instance, stop: bool, privileged: bool) -> Result<Deleted> 
     let w = all.iter().find(|p| p.to_string_lossy().ends_with(".workdir")).cloned();
     // its angels in the runtime (crate::mksimdevice::angels_dir): made at each boot, left in the runtime for good
     let angels = crate::mksimdevice::angels_dir(&inst.runtime_root, &inst.dir);
-    if inst.dir.exists() {
-        instance::delete(inst, st.as_ref())?;
-    }
+    // (also for a phone that ran on after its folder went, `instance::orphan`: what it has left)
+    instance::delete(inst, st.as_ref())?;
     let mut left = vec![];
     if let Some(w) = &w {
         if let Err(e) = remove_workdir(w, privileged) {
@@ -176,6 +214,22 @@ pub struct Pruned {
     /// --dry-run: listed, nothing removed
     pub dry_run: bool,
     pub removed: Vec<Angels>,
+    /// phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run:
+    /// listed)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<PathBuf>,
+}
+
+/// Stops the phones that run with no device (`instance::orphans`: a pool clone cut short, a folder removed under a
+/// running phone; #293: one kept 48 processes and 700 MB that nothing could stop); with `dry_run` only lists them
+pub fn stop_orphans(dry_run: bool) -> Result<Vec<PathBuf>> {
+    let v = instance::orphans();
+    if !dry_run {
+        for d in &v {
+            crate::sim::stop(d).with_context(|| format!("stopping the phone of {}", d.display()))?;
+        }
+    }
+    Ok(v)
 }
 
 /// An angels folder of a runtime (crate::mksimdevice::angels_dir) and the device it was made for
@@ -272,6 +326,21 @@ mod tests {
         assert!(!safe_workdir(&sc.join("jc-24B8117.workdir")));
         // a missing folder is not one either (nothing to run pkexec for)
         assert!(!safe_workdir(&sc.join("a64prefix-does-not-exist-zz.workdir")));
+    }
+
+    #[test]
+    fn own_tree_without_permissions_goes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("x86sim-workdir-{}", std::process::id()));
+        // overlayfs's: <workdir>/private/work/work, mode 000, with a folder in it
+        let w = d.join("private/work/work");
+        std::fs::create_dir_all(w.join("x/y")).unwrap();
+        std::os::unix::fs::symlink("/", w.join("x/root")).unwrap();
+        std::fs::set_permissions(w.join("x"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(std::fs::remove_dir_all(&d).is_err());
+        remove_own_tree(&d).unwrap();
+        assert!(d.symlink_metadata().is_err());
     }
 
     #[test]

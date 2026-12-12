@@ -58,6 +58,10 @@ const NEVER: &[&str] = &[
 ];
 /// the wallpaper's poster extension: SpringBoard needs it at every wake and unlock
 const NEVER_EXT: &[&str] = &["MercuryPosterExtension.appex/"];
+/// Daemons an app waits on whose going is logged with their next start (issue #295): MTLCompilerService (the Metal
+/// compiler's XPC service: a client's "Failed to check-in, peer may have been unloaded") and pkd (PlugInKit: "XPC
+/// error talking to pkd: Connection interrupted"), so such lines tell a daemon that went from an app that hangs.
+const WATCHED: &[&str] = &["MTLCompilerService", "pkd"];
 /// UI services reclaimed like background apps once they show nothing (RAM 4, RAM 15)
 const UISVC: &[&str] = &["Spotlight.app/", "DockFolderViewService.app/"];
 
@@ -424,6 +428,10 @@ pub struct Jetsam {
     killed_at: HashMap<String, f64>,
     instant: HashMap<String, i32>,
     seen: HashMap<Key, Seen>,
+    /// the WATCHED daemons running at the last sweep, by (pid, start); None before the first sweep
+    watched: Option<HashMap<Key, String>>,
+    /// the Darling pids of WATCHED daemons this service reclaimed (logged as killed already)
+    reclaimed: HashSet<i64>,
 }
 
 struct Row {
@@ -576,11 +584,40 @@ impl Jetsam {
         }
     }
 
+    /// The WATCHED daemons that went since the last sweep, other than by this service's reclaim, and those that
+    /// started (after the first sweep): one line each, as logged.
+    fn watch(&mut self, procs: &Procs, now: f64) -> Vec<String> {
+        let cur: HashMap<Key, String> =
+            procs.iter().filter(|(_, p)| WATCHED.contains(&name_of(&p.exe))).map(|(d, p)| ((*d, p.start.to_bits()), name_of(&p.exe).to_string())).collect();
+        let mut lines = vec![];
+        if let Some(prev) = self.watched.take() {
+            let mut gone: Vec<(&Key, &String)> = prev.iter().filter(|(k, _)| !cur.contains_key(*k)).collect();
+            gone.sort();
+            for (k, name) in gone {
+                if !self.reclaimed.remove(&k.0) {
+                    lines.push(format!("{name} (pid {}) went after {:.0} s: exited, crashed or unloaded (not reclaimed here)", k.0, now - f64::from_bits(k.1)));
+                }
+            }
+            let mut new: Vec<(&Key, &String)> = cur.iter().filter(|(k, _)| !prev.contains_key(*k)).collect();
+            new.sort();
+            for (k, name) in new {
+                lines.push(format!("{name} started (pid {})", k.0));
+            }
+        }
+        self.watched = Some(cur);
+        lines
+    }
+
     /// One sweep: reclaims what is due (status: prints what would be and when). Returns the Linux pids killed.
     pub fn sweep(&mut self, w: &mut dyn World, verbose: bool, status: bool) -> Vec<i64> {
         let now = w.now();
         let (susp, js, procs) = (w.marks(false), w.marks(true), w.procs());
         self.came_back(&procs);
+        if !status {
+            for l in self.watch(&procs, now) {
+                info!("{l}");
+            }
+        }
         let live: HashSet<Key> = procs.iter().map(|(d, p)| (*d, p.start.to_bits())).collect();
         self.seen.retain(|k, _| live.contains(k));
         let mut rows = vec![];
@@ -729,6 +766,9 @@ impl Jetsam {
         let mut done = vec![];
         for (lpid, dpid, exe, why) in &killed {
             if w.kill(*lpid) {
+                if WATCHED.contains(&name_of(exe)) {
+                    self.reclaimed.insert(*dpid);
+                }
                 self.killed_at.insert(exe.clone(), w.now());
                 info!("killed {} (pid {dpid}, {why})", name_of(exe));
                 done.push(*lpid);
@@ -878,6 +918,21 @@ mod tests {
         assert_eq!(f.dumps[&7][1], "endowments: x>");
         assert_eq!(f.layout, Some(["a", "b"].iter().map(|s| s.to_string()).collect()));
         assert_eq!(parse_front("?\n").front, None);
+    }
+
+    /// issue #295: MTLCompilerService and pkd going (not by a reclaim) and starting are logged; the first sweep, other
+    /// processes and a reclaimed one are not
+    #[test]
+    fn watched_daemons_logged() {
+        let p = |dpid: i64, exe: &str, start: f64| (dpid, Proc { lpid: dpid + 1000, exe: exe.into(), start, cpu: 0.0 });
+        const MTLC: &str = "/Volumes/SystemRoot/System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService.xpc/MTLCompilerService";
+        let mut j = Jetsam::default();
+        assert!(j.watch(&vec![p(10, MTLC, 1.0), p(11, "/usr/libexec/pkd", 2.0), p(12, "/usr/libexec/trustd", 3.0)], 5.0).is_empty());
+        assert_eq!(j.watch(&vec![p(11, "/usr/libexec/pkd", 2.0)], 65.0), ["MTLCompilerService (pid 10) went after 64 s: exited, crashed or unloaded (not reclaimed here)"]);
+        assert_eq!(j.watch(&vec![p(11, "/usr/libexec/pkd", 2.0), p(20, MTLC, 70.0)], 71.0), ["MTLCompilerService started (pid 20)"]);
+        j.reclaimed.insert(11);
+        // pid 11 reused by another pkd: the old one went (reclaimed: not logged), the new one started
+        assert_eq!(j.watch(&vec![p(11, "/usr/libexec/pkd", 80.0), p(20, MTLC, 70.0)], 81.0), ["pkd started (pid 11)"]);
     }
 
     #[test]
