@@ -1606,8 +1606,39 @@ pub struct PoolStatus {
     pub reflink: bool,
 }
 
+/// The live state of this pool's phones and their watches only (#294): `live()` reads every phone on the host (each
+/// process's memory, each SpringBoard probed), ~7 s of kernel time per call with 27 phones up, even for a pool with
+/// none. The members are read from the state file without its lock; one added meanwhile shows at the next call.
+fn live_of_pool(pool: &str) -> BTreeMap<String, instance::Summary> {
+    let st: Option<State> = std::fs::read(dir().join(format!("{pool}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let ids: std::collections::HashSet<String> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.clone()).chain(m.watch.clone())).collect();
+    if ids.is_empty() {
+        return BTreeMap::new();
+    }
+    instance::summaries_where(0, &|i| ids.contains(&i.id)).into_iter().map(|s| (s.id.clone(), s)).collect()
+}
+
+/// How long `status` may take: it answers an error after this rather than hang (#294: CI pollers waited 15-37 min)
+const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The pool's status, within STATUS_TIMEOUT: a read that never returns (the pool's or the limits' lock held by a
+/// stuck process, a phone process's /proc files under an mm lock that never frees) leaves its thread behind and the
+/// caller gets an error (a CLI then exits; the kernel's waits for an mm lock end with the process)
 pub fn status(pool: &str) -> Result<PoolStatus> {
-    let lv = live();
+    check_name(pool)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = pool.to_string();
+    std::thread::Builder::new().name("pool-status".into()).spawn(move || {
+        let _ = tx.send(status_now(&p));
+    })?;
+    match rx.recv_timeout(STATUS_TIMEOUT) {
+        Ok(r) => r,
+        Err(_) => bail!("pool {pool}: no status in {} s (its state lock or a device's process does not answer; try again)", STATUS_TIMEOUT.as_secs()),
+    }
+}
+
+fn status_now(pool: &str) -> Result<PoolStatus> {
+    let lv = live_of_pool(pool);
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);

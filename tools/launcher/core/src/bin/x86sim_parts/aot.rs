@@ -10,6 +10,7 @@
 //!   x86sim aot [--jc DIR] config [KEY VALUE]            scope (hot|loaded|all), budget_mb, follow_features, training
 //!   x86sim aot [--jc DIR] --device D app install APP...  place an installed app and build its chunks (one transaction)
 //!   x86sim aot [--jc DIR] --device D app prune [DATA]     drop the rows / chunks of apps that exist on no phone
+//!   x86sim aot [--jc DIR] app drain                       run the queued installs / uninstalls (started by them)
 //!   x86sim aot [--jc DIR] maintain                        boot upkeep: an image for the current placement, cleanup
 //!   x86sim aot [--jc DIR] gc                              the cleanup alone (AOT cache 1: appcache.rs)
 //!   x86sim aot features list|get ID|set ID on|off|preset full|lean|minimal [--device DIR]
@@ -206,14 +207,15 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         }
         // AOT cache 1 (appcache.rs): the app tier's transactions and the cache dir's upkeep, run by `x86sim install`,
-        // `x86sim uninstall` and the boot; never needed by hand
+        // `x86sim uninstall` (through the queue's drainer) and the boot; never needed by hand
         "app" => {
             let sub = if args.is_empty() { String::new() } else { args.remove(0) };
             let workers = take(&mut args, "--workers").map(|w| w.parse()).transpose()?.unwrap_or(2);
             let msg = match sub.as_str() {
                 "install" if !args.is_empty() => x86sim_core::appcache::app_install(&p, &cfg, &args.iter().map(PathBuf::from).collect::<Vec<_>>(), workers)?,
                 "prune" => x86sim_core::appcache::app_prune(&p, &cfg, args.first().map(std::path::Path::new), workers)?,
-                _ => bail!("app install APP... | app prune [DATA_DIR]"),
+                "drain" => x86sim_core::appcache::drain(&p, &cfg, workers)?,
+                _ => bail!("app install APP... | app prune [DATA_DIR] | app drain"),
             };
             println!("{msg}");
         }

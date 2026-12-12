@@ -496,20 +496,27 @@ pub struct Summary {
 /// (`responsive` / `hung`, up to [`crate::liveness`]'s probe timeout on a busy or stuck phone): callers that only want
 /// the list or the state use [`summaries_unprobed`].
 pub fn summaries(sample_ms: u64) -> Vec<Summary> {
-    summaries_with(sample_ms, true)
+    summaries_with(sample_ms, true, &|_| true)
+}
+
+/// [`summaries`] of the phones `keep` takes only: their processes' memory is read and their SpringBoard probed, no
+/// other phone's (#294: `x86sim pool status` read every process of all 27 phones on the host, seconds of kernel time,
+/// to report one pool)
+pub fn summaries_where(sample_ms: u64, keep: &dyn Fn(&Instance) -> bool) -> Vec<Summary> {
+    summaries_with(sample_ms, true, keep)
 }
 
 /// [`summaries`] without the SpringBoard probe (`responsive` None, `hung` false): picking a phone, waiting for a
 /// state. With the probe, every MCP call that named no phone waited out the probe timeout on a busy phone.
 pub fn summaries_unprobed(sample_ms: u64) -> Vec<Summary> {
-    summaries_with(sample_ms, false)
+    summaries_with(sample_ms, false, &|_| true)
 }
 
-fn summaries_with(sample_ms: u64, probe: bool) -> Vec<Summary> {
+fn summaries_with(sample_ms: u64, probe: bool, keep: &dyn Fn(&Instance) -> bool) -> Vec<Summary> {
     // one Monitor for the process: a fresh one forgot which phones had reached home, so a phone with a dark app open
     // (every watchOS app) was reported "starting" again by the MCP server's phones_list
     static MON: std::sync::Mutex<Option<Monitor>> = std::sync::Mutex::new(None);
-    let insts = list();
+    let insts: Vec<Instance> = list().into_iter().filter(|i| keep(i)).collect();
     let mut guard = MON.lock().unwrap_or_else(|e| e.into_inner());
     let m = guard.get_or_insert_with(Monitor::default);
     let mut st = m.poll(&insts);
@@ -768,6 +775,62 @@ fn pss_mb(pid: u32) -> f64 {
 
 const PSS_EVERY: std::time::Duration = std::time::Duration::from_secs(12);
 
+/// PSS readings shared by every x86sim process of this user (#294): each CLI call (`x86sim pool status`, `check`,
+/// `devices`) started with an empty Monitor and read every phone process's smaps_rollup again, and CI workers polling
+/// a pool every few seconds kept several cores busy in the kernel with 27 phones up. A reading younger than PSS_EVERY
+/// is taken from here instead. Lines "pid start_ticks pss_mb unix_time" in `<run dir>/x86sim-pss.txt`; the start time
+/// tells a reused pid apart.
+struct SharedPss {
+    path: PathBuf,
+    map: HashMap<(u32, u64), (f64, f64)>,
+    fresh: Vec<((u32, u64), (f64, f64))>,
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+impl SharedPss {
+    fn parse(text: &str) -> HashMap<(u32, u64), (f64, f64)> {
+        text.lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                Some(((f.next()?.parse().ok()?, f.next()?.parse().ok()?), (f.next()?.parse().ok()?, f.next()?.parse().ok()?)))
+            })
+            .collect()
+    }
+
+    fn load() -> SharedPss {
+        let path = crate::rundir::run_dir().join("x86sim-pss.txt");
+        let map = Self::parse(&read(&path.to_string_lossy()));
+        SharedPss { path, map, fresh: vec![] }
+    }
+
+    /// A reading of `key` younger than `max` and its age
+    fn get(&self, key: (u32, u64), now: f64, max: f64) -> Option<(f64, f64)> {
+        self.map.get(&key).map(|&(v, t)| (v, now - t)).filter(|&(_, age)| (0.0..max).contains(&age))
+    }
+
+    /// The readings this process made, merged into the file (another process's newer ones kept; old ones dropped)
+    fn save(self, now: f64) {
+        if self.fresh.is_empty() {
+            return;
+        }
+        let mut map = Self::parse(&read(&self.path.to_string_lossy()));
+        for (k, v) in self.fresh {
+            if map.get(&k).is_none_or(|o| o.1 < v.1) {
+                map.insert(k, v);
+            }
+        }
+        map.retain(|_, v| now - v.1 < 4.0 * PSS_EVERY.as_secs_f64());
+        let text: String = map.iter().map(|((p, s), (v, t))| format!("{p} {s} {v:.1} {t:.1}\n")).collect();
+        let tmp = self.path.with_extension(format!("txt.{}", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &self.path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 /// Samples CPU between calls (keeps the last ticks per pid).
 #[derive(Default)]
 pub struct Monitor {
@@ -781,8 +844,10 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    /// (CPU %, PSS MB) of `pid`: CPU since the last poll that saw it, PSS cached for PSS_EVERY
-    fn sample(&mut self, pid: u32, ticks: u64, now: std::time::Instant, hz: f64) -> (f64, f64) {
+    /// (CPU %, PSS MB) of `pid`: CPU since the last poll that saw it, PSS cached for PSS_EVERY (here, and for every
+    /// process of this user in `shared`)
+    fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, shared: &mut SharedPss) -> (f64, f64) {
+        let ticks = r.ticks;
         let cpu = match self.last.get(&pid) {
             Some((t0, at)) if ticks >= *t0 => (ticks - t0) as f64 / hz / now.duration_since(*at).as_secs_f64().max(0.05) * 100.0,
             _ => 0.0,
@@ -791,8 +856,14 @@ impl Monitor {
         let pss = match self.pss.get(&pid) {
             Some((v, at)) if now.duration_since(*at) < PSS_EVERY => *v,
             _ => {
-                let v = pss_mb(pid);
-                self.pss.insert(pid, (v, now));
+                let key = (pid, r.start_ticks);
+                let t = unix_now();
+                let (v, age) = shared.get(key, t, PSS_EVERY.as_secs_f64()).unwrap_or_else(|| {
+                    let v = pss_mb(pid);
+                    shared.fresh.push((key, (v, t)));
+                    (v, 0.0)
+                });
+                self.pss.insert(pid, (v, now.checked_sub(std::time::Duration::from_secs_f64(age)).unwrap_or(now)));
                 v
             }
         };
@@ -801,6 +872,7 @@ impl Monitor {
 
     pub fn poll(&mut self, insts: &[Instance]) -> Vec<Status> {
         let procs = scan();
+        let mut shared = SharedPss::load();
         let now = std::time::Instant::now();
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
         let bt = btime();
@@ -868,7 +940,7 @@ impl Monitor {
                     continue;
                 }
                 let Some(r) = procs.get(p) else { continue };
-                let (c, m) = self.sample(*p, r.ticks, now, hz);
+                let (c, m) = self.sample(*p, r, now, hz, &mut shared);
                 cpu += c;
                 pss += m;
                 // the kernel keeps 15 characters of a name ("TVSystemUIServi"): the full one from the command line
@@ -890,7 +962,7 @@ impl Monitor {
             // a helper shared by several phones is sampled once a poll
             let gpu = gpu_pid.and_then(|(g, sock)| {
                 let r = procs.get(&g)?;
-                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r.ticks, now, hz));
+                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r, now, hz, &mut shared));
                 seen_pids.insert(g);
                 Some(GpuHelper { pid: g, pss_mb: m, cpu_pct: c, users: 0, device: crate::gpu::helper_of_socket(&sock), buffers: crate::gpu::buffers_of_socket(&sock) })
             });
@@ -969,6 +1041,7 @@ impl Monitor {
         }
         self.last.retain(|p, _| seen_pids.contains(p));
         self.pss.retain(|p, _| seen_pids.contains(p));
+        shared.save(unix_now());
         out
     }
 }
@@ -1353,5 +1426,32 @@ mod models2_tests {
         assert!(crate::boot::proc::same_path(&real.join("gone.sock"), &t.join("wt/var/run-a64-p/gone.sock"))); // unlinked
         assert!(!crate::boot::proc::same_path(&a, &real.join("mtlvk-cpu.sock")));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod shared_pss_tests {
+    use super::*;
+
+    /// #294: readings other processes made are taken while young, by pid and start time; saving merges and drops
+    /// old ones
+    #[test]
+    fn readings_are_shared_while_young() {
+        let d = std::env::temp_dir().join(format!("x86sim-pss-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("x86sim-pss.txt");
+        let now = unix_now();
+        std::fs::write(&path, format!("10 500 120.5 {:.1}\n11 600 50.0 {:.1}\njunk\n", now - 3.0, now - 300.0)).unwrap();
+        let s = SharedPss { path: path.clone(), map: SharedPss::parse(&read(&path.to_string_lossy())), fresh: vec![] };
+        let ttl = PSS_EVERY.as_secs_f64();
+        assert!(s.get((10, 500), now, ttl).is_some_and(|(v, age)| v == 120.5 && (2.0..4.0).contains(&age)));
+        // another process at that pid (a new start time), a stale reading: read again
+        assert!(s.get((10, 501), now, ttl).is_none() && s.get((11, 600), now, ttl).is_none());
+        let mut s = s;
+        s.fresh.push(((12, 700), (8.0, now)));
+        s.save(now);
+        let back = SharedPss::parse(&read(&path.to_string_lossy()));
+        assert!(back.contains_key(&(10, 500)) && back.contains_key(&(12, 700)) && !back.contains_key(&(11, 600)), "{back:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
