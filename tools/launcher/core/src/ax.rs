@@ -1857,7 +1857,7 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
             (x, y, e.brief(), Some(snap), sp)
         }
     };
-    anyhow::ensure!(simhid_up(inst), "{}: its touch input (host/indigohid) does not answer (is the device still starting?)", inst.name);
+    anyhow::ensure!(simhid_up(inst), "{}: its touch input (simhid.sock) does not answer (is the device still starting?)", inst.name);
     touch_at(inst, sp, x, y, hold_ms);
     let verb = if hold_ms >= 500 { "long-pressed" } else { "tapped" };
     let mut did = format!("{verb} {what} at ({x:.0},{y:.0})");
@@ -2445,7 +2445,7 @@ pub fn pinch(inst: &Instance, center: Option<&str>, at: Option<(f64, f64)>, (r1,
             anyhow::ensure!((0.0..=w).contains(&x) && (0.0..=h).contains(&y), "a finger at ({x:.0},{y:.0}) would be off the screen ({w:.0}x{h:.0} points): a smaller radius or another center");
         }
     }
-    anyhow::ensure!(simhid_up(inst), "{}: its touch input (host/indigohid) does not answer (is the device still starting?)", inst.name);
+    anyhow::ensure!(simhid_up(inst), "{}: its touch input (simhid.sock) does not answer (is the device still starting?)", inst.name);
     let mut hd = hid_for(inst, sp);
     let n = (ms.max(50) / 16).clamp(4, 200);
     // the fingers rest a moment before they lift, so the gesture ends without a fling

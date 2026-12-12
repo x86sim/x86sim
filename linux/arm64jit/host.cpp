@@ -686,6 +686,131 @@ static void maps_line(u64 a, char *out, size_t n) {
         l = e + 1;
     }
 }
+// x86sim#305: where a guest fault's address is. A bare address ("addr 0x3ce886a00") placed nowhere: mapped or not,
+// a JIT / heap / file mapping, a thread's stack or the guard below one. Runs in the SIGSEGV handler (on Darling's 48 KB
+// sigaltstack): raw syscalls, stack buffers, no malloc; the thread list only if its lock is free (never waits).
+namespace {
+// /proc/self/maps around a: the line containing it, else the last line below it and the first above (the gap between)
+struct MapsAt {
+    char in[384], below[384], above[384];
+    u64 gap_lo = 0, gap_hi = ~0ull;
+    bool ok = false, found = false;
+};
+void maps_at(u64 a, MapsAt &m) {
+    m.in[0] = m.below[0] = m.above[0] = 0;
+    const int fd = (int)syscall(SYS_open, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    m.ok = true;
+    char buf[2048], line[384];
+    size_t ll = 0;
+    bool done = false;
+    auto take = [&] {  // the lines come sorted by address
+        while (ll && line[ll - 1] == ' ') ll--;  // an anonymous mapping without a name ends in a space
+        if (!ll) return;
+        line[ll] = 0;
+        const char *q;
+        const u64 lo = hex(line, &q), hi = hex(*q == '-' ? q + 1 : q, nullptr);
+        if (a >= lo && a < hi) memcpy(m.in, line, ll + 1), m.found = done = true;
+        else if (hi <= a) memcpy(m.below, line, ll + 1), m.gap_lo = hi;
+        else memcpy(m.above, line, ll + 1), m.gap_hi = lo, done = true;
+    };
+    long r;
+    while (!done && (r = syscall(SYS_read, fd, buf, sizeof buf)) > 0)
+        for (long i = 0; i < r && !done; i++) {
+            const char c = buf[i];
+            if (c == '\n') take(), ll = 0;
+            else if (ll < sizeof line - 1 && !(c == ' ' && ll && line[ll - 1] == ' ')) line[ll++] = c;  // maps pads with runs of spaces
+        }
+    if (!done) take();
+    syscall(SYS_close, fd);
+}
+// the stacks of guest threads that exited (and stacks ensure_stack replaced): a pointer into one is a use after free
+struct FreedStack { std::atomic<u64> lo{0}, hi{0}; std::atomic<int> tid{0}; };
+FreedStack g_freed[16];
+std::atomic<unsigned> g_nfreed{0};
+void thread_name(const GuestThread &t, bool self, char *out, size_t n) {
+    if (t.tid && t.tid == (int)getpid()) snprintf(out, n, "the main thread (tid %d%s)", t.tid, self ? ", this thread" : "");
+    else snprintf(out, n, "thread tid %d%s", t.tid, self ? " (this thread)" : "");
+}
+struct StackScan { u64 a; const GuestThread *self; int threads, hits; };
+// a in t's guest stack, in the guard below it, or up to 16 MB below the guard
+void stack_place(GuestThread *t, void *p) {
+    auto &s = *(StackScan *)p;
+    s.threads++;
+    const u64 a = s.a, base = t->stack_base, size = t->stack_size, top = base + size;
+    if (!base) return;
+    const u64 glo = base - GuestThread::kGuestStackGuard;
+    char who[64], rng[96];
+    thread_name(*t, t == s.self, who, sizeof who);
+    snprintf(rng, sizeof rng, "%#lx-%#lx, %lu KB", (unsigned long)base, (unsigned long)top, (unsigned long)(size >> 10));
+    if (a >= base && a < top)
+        logf("  fault addr is in the guest stack of %s (%s), %#lx below its top", who, rng, (unsigned long)(top - a));
+    else if (a >= glo && a < base)
+        logf("  fault addr is in the %lu KB guard below the guest stack of %s (%s), %#lx below its bottom",
+             (unsigned long)(GuestThread::kGuestStackGuard >> 10), who, rng, (unsigned long)(base - a));
+    else if (a < glo && glo - a <= (16ull << 20))
+        logf("  fault addr is %#lx below the guard of the guest stack of %s (%s)", (unsigned long)(glo - a), who, rng);
+    else return;
+    s.hits++;
+}
+}  // namespace
+void note_freed_guest_stack(u64 lo, u64 hi, int tid) {
+    FreedStack &f = g_freed[g_nfreed.fetch_add(1) % 16];
+    f.lo = 0;
+    f.hi = hi;
+    f.tid = tid;
+    f.lo = lo;
+}
+void fault_addr_report(GuestThread &t, u64 a, bool write, int host_sig, int host_code) {
+    const char *why = host_sig == SIGSEGV ? (host_code == SEGV_MAPERR ? "SIGSEGV SEGV_MAPERR: nothing mapped there"
+                                             : host_code == SEGV_ACCERR ? "SIGSEGV SEGV_ACCERR: mapped without that access"
+                                                                        : "SIGSEGV")
+                    : host_sig == SIGBUS ? (host_code == BUS_ADRERR ? "SIGBUS BUS_ADRERR: past the end of a file or memfd"
+                                            : host_code == BUS_ADRALN ? "SIGBUS BUS_ADRALN" : "SIGBUS")
+                                         : "?";
+    MapsAt m;
+    maps_at(a, m);
+    if (!m.ok) logf("  fault addr %#lx (%s; Linux %s): /proc/self/maps unreadable", (unsigned long)a, write ? "write" : "read", why);
+    else if (m.found) logf("  fault addr %#lx (%s; Linux %s) is in %s", (unsigned long)a, write ? "write" : "read", why, m.in);
+    else {
+        logf("  fault addr %#lx (%s; Linux %s) is unmapped: in the gap %#lx-%#lx (%lu KB) between", (unsigned long)a,
+             write ? "write" : "read", why, (unsigned long)m.gap_lo, (unsigned long)m.gap_hi,
+             (unsigned long)((m.gap_hi - m.gap_lo) >> 10));
+        logf("    below: %s", m.below[0] ? m.below : "(nothing)");
+        logf("    above: %s", m.above[0] ? m.above : "(nothing)");
+    }
+    StackScan s{a, &t, 0, 0};
+    stack_place(&t, &s);
+    const bool all = try_each_guest_thread([](GuestThread *g, void *p) { if (g != ((StackScan *)p)->self) stack_place(g, p); }, &s);
+    if (!s.hits) {
+        for (auto &f : g_freed) {
+            const u64 lo = f.lo.load(), hi = f.hi.load();
+            if (lo && a >= lo && a < hi)
+                logf("  fault addr is in the freed stack (with its guard) %#lx-%#lx of guest thread tid %d, which exited",
+                     (unsigned long)lo, (unsigned long)hi, f.tid.load());
+        }
+        logf("  fault addr is in no guest thread's stack or stack guard (guest threads checked: %d%s)", s.threads,
+             all ? "" : ", the thread list was busy: this thread only");
+    }
+    // the faulting thread's own stack: how much of it is in use, and what a runtime sizing its stack would be told
+    // (JavaScriptCore: pthread_get_stacksize_np, on the main thread getrlimit(RLIMIT_STACK))
+    char who[64], alt[80] = "", lim[48] = "unknown";
+    thread_name(t, false, who, sizeof who);
+    const u64 base = t.stack_base, top = base + t.stack_size, sp = t.sp();
+    if (t.alt_size)
+        snprintf(alt, sizeof alt, "; sigaltstack %#lx-%#lx", (unsigned long)t.alt_sp, (unsigned long)(t.alt_sp + t.alt_size));
+    struct rlimit rl;
+    if (syscall(SYS_getrlimit, RLIMIT_STACK, &rl) == 0) {
+        if (rl.rlim_cur == RLIM_INFINITY) snprintf(lim, sizeof lim, "unlimited");
+        else snprintf(lim, sizeof lim, "%lu KB", (unsigned long)(rl.rlim_cur >> 10));
+    }
+    char use[64];
+    if (sp > base && sp <= top) snprintf(use, sizeof use, "%#lx bytes in use", (unsigned long)(top - sp));
+    else snprintf(use, sizeof use, "not in its guest stack");
+    logf("  this thread: %s, guest stack %#lx-%#lx (%lu KB; pthread_get_stacksize_np %lu KB), sp %#lx (%s), call depth %d%s; "
+         "RLIMIT_STACK %s", who, (unsigned long)base, (unsigned long)top, (unsigned long)(t.stack_size >> 10),
+         (unsigned long)(t.stack_reported >> 10), (unsigned long)sp, use, t.depth, alt, lim);
+}
 // Frame-pointer walk of the native stack (Darling's libraries keep rbp frames); stops at an unreadable frame.
 static void native_backtrace(ucontext_t *ctx) {
     char m[256];
@@ -750,6 +875,10 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         const int dsig = sig == SIGSEGV ? 11 : 10;
         if (g_darling_sig && guest_sig_action_set(dsig)) { g_darling_sig(sig, si, uc); return; }
         logf("signal %d sent by pid %d (code %d), no guest action: default action", sig, si->si_pid, si->si_code);
+        if (GuestThread *t = GuestThread::current(); t && t->fault_sig)
+            logf("  sent from inside the guest's handler of signal %d at pc %#lx %s addr %#lx on this thread (it did not "
+                 "return: it re-raised the fault)", t->fault_sig, (unsigned long)t->fault_pc, where(t->fault_pc).c_str(),
+                 (unsigned long)t->fault_addr);
         die_with_signal(sig);
     }
     // Speed 30: a store into a range h_vm_remap froze for a shared remap: wait until it is writable again, retry
@@ -811,7 +940,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
             } else gpc = t->jit->GetPC();
             // a debugger sees the fault first (EXC_BAD_ACCESS, KERN_INVALID_ADDRESS / KERN_PROTECTION_FAILURE, the address)
             if (g_dbg_on.load() && (blk || interp)) dbg_exception(*t, gpc, gsig, 1, gsig == 11 ? 1 : 2, a);
-            const int res = guest_fault_now(*t, gsig, gcode, a, gpc, esr, uc, blk.has_value(), guard);
+            const int res = guest_fault_now(*t, gsig, gcode, a, gpc, esr, uc, blk.has_value(), guard, sig, si->si_code);
             if (res == 1) return;  // the access runs again (fixed, or faults again)
             if (res == 2) {
                 if (blk) {  // leave the block; Run() resumes from the handler's state
@@ -864,6 +993,8 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         char m[256];
         maps_line((u64)si->si_addr, m, sizeof m);
         logf("  fault addr in %s", m[0] ? m : "(unmapped)");
+        if (GuestThread *t = GuestThread::current())
+            fault_addr_report(*t, (u64)si->si_addr, ctx->uc_mcontext.gregs[REG_ERR] & 2, sig, si->si_code);
         if (GuestThread *t = GuestThread::current()) {
             maps_line(t->jit->GetPC(), m, sizeof m);
             logf("  guest pc in %s", m[0] ? m : "(unmapped)");
