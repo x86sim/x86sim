@@ -1107,6 +1107,148 @@ template <bool Variadic> static void h_openat_dprotected(GuestThread &t, u32 i) 
     h_generic(t, i);
 }
 
+// x86sim#264: a guest's own XNU system call, "svc #0x80". Darwin arm64 code may trap itself instead of calling
+// libsystem_kernel: a Unity player's UnityFramework has a helper "mov x16, #0; svc #0x80" (the indirect form) for
+// __sysctl, stat64 and getpid. XNU's convention (bsd/dev/arm/systemcalls.c): x16 is the number (> 0 BSD, 0 the indirect
+// form: number in x0, arguments from x1; < 0 a Mach trap), x0-x7 the arguments. A BSD call returns with the carry flag
+// clear and its result in x0 (the second in x1: pipe; else 0), or carry set, the errno in x0 and x1 = 0; errno is not
+// touched. A Mach trap's kern_return_t (or port) is in x0. Before, svc #0x80 ran whichever thunk had number 0x80 in that
+// process (___open_dprotected_np in the player, the syscall number taken for its path); add_thunk now keeps the
+// number for this handler. A call goes to the thunk of the libsystem_kernel export when that export has a handler of
+// its own (signals, memory, kill, exit, kevent's timebase; every Mach trap goes to its export's thunk), the rest to
+// Darling's syscall(), which takes XNU numbers. Each number is logged the first time it is seen.
+namespace {
+struct XnuRoute { int n; const char *names[2]; };
+constexpr XnuRoute kBsdRoutes[] = {
+    {1, {"___exit", "__exit"}}, {37, {"___kill", "_kill"}}, {46, {"___sigaction", nullptr}},
+    {48, {"_sigprocmask", nullptr}}, {53, {"___sigaltstack", "_sigaltstack"}}, {73, {"___munmap", "_munmap"}},
+    {74, {"___mprotect", "_mprotect"}}, {75, {"___madvise", "_madvise"}}, {78, {"_mincore", nullptr}},
+    {197, {"___mmap", "_mmap"}}, {328, {"___pthread_kill", nullptr}}, {329, {"___pthread_sigmask", "_pthread_sigmask"}},
+    {331, {"___disable_threadsignal", nullptr}}, {363, {"_kevent", nullptr}}, {369, {"_kevent64", nullptr}},
+    {374, {"_kevent_qos", nullptr}}, {375, {"_kevent_id", nullptr}}, {521, {"___abort_with_payload", "_abort_with_payload"}},
+};
+// osfmk/mach/syscall_sw.h (-3 / -4: arm64's fast time traps). The vm traps go to the exports with handlers of their
+// own (same arguments as the traps).
+constexpr XnuRoute kMachTraps[] = {
+    {-3, {"_mach_absolute_time_kernel", "_mach_absolute_time"}}, {-4, {"_mach_continuous_time_kernel", "_mach_continuous_time"}},
+    {-10, {"_mach_vm_allocate", "__kernelrpc_mach_vm_allocate_trap"}}, {-11, {"__kernelrpc_mach_vm_purgable_control_trap", nullptr}},
+    {-12, {"_mach_vm_deallocate", "__kernelrpc_mach_vm_deallocate_trap"}}, {-14, {"_mach_vm_protect", "__kernelrpc_mach_vm_protect_trap"}},
+    {-15, {"__kernelrpc_mach_vm_map_trap", nullptr}}, {-16, {"__kernelrpc_mach_port_allocate_trap", nullptr}},
+    {-18, {"__kernelrpc_mach_port_deallocate_trap", nullptr}}, {-19, {"__kernelrpc_mach_port_mod_refs_trap", nullptr}},
+    {-20, {"__kernelrpc_mach_port_move_member_trap", nullptr}}, {-21, {"__kernelrpc_mach_port_insert_right_trap", nullptr}},
+    {-22, {"__kernelrpc_mach_port_insert_member_trap", nullptr}}, {-23, {"__kernelrpc_mach_port_extract_member_trap", nullptr}},
+    {-24, {"__kernelrpc_mach_port_construct_trap", nullptr}}, {-25, {"__kernelrpc_mach_port_destruct_trap", nullptr}},
+    {-26, {"_mach_reply_port", nullptr}}, {-27, {"_thread_self_trap", nullptr}}, {-28, {"_task_self_trap", nullptr}},
+    {-29, {"_host_self_trap", nullptr}}, {-31, {"_mach_msg_trap", nullptr}}, {-33, {"_semaphore_signal_trap", nullptr}},
+    {-34, {"_semaphore_signal_all_trap", nullptr}}, {-35, {"_semaphore_signal_thread_trap", nullptr}},
+    {-36, {"_semaphore_wait_trap", nullptr}}, {-37, {"_semaphore_wait_signal_trap", nullptr}},
+    {-38, {"_semaphore_timedwait_trap", nullptr}}, {-39, {"_semaphore_timedwait_signal_trap", nullptr}},
+    {-40, {"__kernelrpc_mach_port_get_attributes_trap", nullptr}}, {-41, {"__kernelrpc_mach_port_guard_trap", nullptr}},
+    {-42, {"__kernelrpc_mach_port_unguard_trap", nullptr}}, {-43, {"_mach_generate_activity_id", nullptr}},
+    {-44, {"_task_name_for_pid", nullptr}}, {-45, {"_task_for_pid", nullptr}}, {-46, {"_pid_for_task", nullptr}},
+    {-50, {"_thread_get_special_reply_port", nullptr}}, {-59, {"_swtch_pri", nullptr}}, {-60, {"_swtch", nullptr}},
+    {-61, {"_syscall_thread_switch", nullptr}}, {-62, {"_clock_sleep_trap", nullptr}},
+    {-70, {"_host_create_mach_voucher_trap", nullptr}}, {-72, {"_mach_voucher_extract_attr_recipe_trap", nullptr}},
+    {-76, {"__kernelrpc_mach_port_type_trap", nullptr}}, {-77, {"__kernelrpc_mach_port_request_notification_trap", nullptr}},
+    {-89, {"_mach_timebase_info_trap", nullptr}}, {-90, {"_mach_wait_until", nullptr}}, {-91, {"_mk_timer_create", nullptr}},
+    {-92, {"_mk_timer_destroy", nullptr}}, {-93, {"_mk_timer_arm", nullptr}}, {-94, {"_mk_timer_cancel", nullptr}},
+    {-95, {"_mk_timer_arm_leeway", nullptr}},
+};
+constexpr int kXnuBsdMax = 640, kXnuMachMax = 128;
+// thunk number + 1 of a routed call, ~0u for none, 0 not looked up yet
+std::atomic<u32> g_xnu_route[kXnuBsdMax + kXnuMachMax];
+std::atomic<uint64_t> g_xnu_seen[(kXnuBsdMax + kXnuMachMax + 63) / 64];
+
+u32 xnu_route(long n) {  // -1: Darling's syscall()
+    const int slot = n >= 0 ? (int)n : kXnuBsdMax - 1 - (int)n;
+    u32 v = g_xnu_route[slot].load(std::memory_order_relaxed);
+    if (!v) {
+        const char *const *names = nullptr;
+        for (const auto &r : kBsdRoutes) if (n >= 0 && r.n == n) names = r.names;
+        for (const auto &r : kMachTraps) if (n < 0 && r.n == n) names = r.names;
+        v = ~0u;
+        for (int k = 0; names && k < 2 && v == ~0u && names[k]; k++)
+            for (u32 i = 0, m = thunk_count(); i < m; i++)
+                if (g_thunks[i].name == names[k]) { v = i + 1; break; }
+        g_xnu_route[slot].store(v, std::memory_order_relaxed);
+    }
+    return v == ~0u ? ~0u : v - 1;
+}
+}  // namespace
+
+void h_xnu_syscall(GuestThread &t, u32) {
+    const u64 pc = t.jit->GetPC();
+    long n = (long)t.x(16);
+    u64 a[8];
+    for (int k = 0; k < 8; k++) a[k] = t.x(k);
+    const bool indirect = n == 0;  // arm64 XNU: only x16 = 0 (SYS_syscall), not SYS___syscall
+    if (indirect) {
+        n = (long)a[0];
+        for (int k = 0; k < 7; k++) a[k] = a[k + 1];
+        a[7] = t.stack_slot(0);
+    }
+    const bool mach = n < 0 && !indirect;
+    const bool known = mach ? n > -kXnuMachMax : n > 0 && n < kXnuBsdMax;
+    if (known) {
+        const int slot = n >= 0 ? (int)n : kXnuBsdMax - 1 - (int)n;
+        const uint64_t bit = 1ull << (slot & 63);
+        if (!(g_xnu_seen[slot >> 6].fetch_or(bit, std::memory_order_relaxed) & bit))
+            logf("xnu syscall %ld%s (svc #0x80 at %#lx %s, lr %#lx %s)", n, indirect ? " (indirect)" : mach ? " (Mach trap)" : "",
+                 (unsigned long)(pc - 4), where(pc - 4).c_str(), (unsigned long)t.x(30), where(t.x(30)).c_str());
+    } else {
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 8)
+            logf("xnu syscall %#lx (svc #0x80 at %#lx %s): no such call, %s", (unsigned long)n, (unsigned long)(pc - 4),
+                 where(pc - 4).c_str(), mach ? "KERN_INVALID_ARGUMENT" : "ENOSYS");
+    }
+    // the registers a raw svc leaves alone (the thunk handlers and the native call may change them): x1-x15, x17, d0-d7
+    u64 keep[18];
+    for (int k = 1; k < 18; k++) keep[k] = t.x(k);
+    u64 vkeep[16];
+    for (int k = 0; k < 16; k++) vkeep[k] = t.st.vec[k];
+    const u32 nzcv = t.jit->GetPstate();
+    int *err = g_darwin->error();
+    const int errno0 = *err;
+    *err = 0;
+    u64 r0 = 0, r1 = keep[1];
+    int e = 0;
+    const u32 th = known ? xnu_route(n) : ~0u;
+    if (th != ~0u) {
+        for (int k = 0; k < 8; k++) t.set_x(k, a[k]);
+        g_thunks[th].fn(t, th);
+        if (t.jit->GetPC() != pc) { *err = errno0; return; }  // the handler went elsewhere (never for these calls)
+        r0 = t.x(0); r1 = mach ? keep[1] : 0;  // (no routed BSD call has a second result)
+        if (!mach && (int32_t)r0 == -1 && *err) e = *err;
+    } else if (mach) {
+        r0 = 4;  // KERN_INVALID_ARGUMENT, as XNU's kern_invalid
+    } else if (!known) {
+        e = ENOSYS;
+    } else {
+        static const void *sys = dsym("syscall");
+        if (!sys) e = ENOSYS;
+        else {
+            u64 ints[16] = {(u64)n};
+            for (int k = 0; k < 8; k++) ints[k + 1] = a[k];
+            // pipe (42) takes no arguments and answers both descriptors in x0 / x1; Darling's sys_pipe stores them
+            // through its first argument
+            int fds[2] = {-1, -1};
+            if (n == 42) ints[1] = (u64)fds;
+            u64 fps[8] = {};
+            NRet r;
+            a64_ncall(sys, ints, fps, &r);
+            r0 = r.rax; r1 = r.rdx;
+            if ((int32_t)r0 == -1 && *err) e = *err;
+            else if (n == 42) { r0 = (u32)fds[0]; r1 = (u32)fds[1]; }
+        }
+    }
+    *err = errno0;
+    for (int k = 2; k < 18; k++) if (k != 16) t.set_x(k, keep[k]);
+    for (int k = 0; k < 16; k++) t.st.vec[k] = vkeep[k];
+    t.set_x(0, e ? (u64)e : r0);
+    t.set_x(1, e ? 0 : r1);  // x1: a BSD call's second result (pipe; 0 otherwise and on error), a Mach trap's as it was
+    if (!mach) t.jit->SetPstate(e ? nzcv | 0x20000000u : nzcv & ~0x20000000u);  // C: error
+}
+
 // Special handlers that don't use g_thunks[i].native (everything else does)
 bool special_needs_native(const std::string &n) {
     static const char *own[] = {"___libkernel_init", "_pthread_create_with_workgroup_np", "__simple_dprintf", "__simple_vdprintf",

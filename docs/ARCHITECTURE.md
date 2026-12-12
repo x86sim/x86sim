@@ -83,7 +83,8 @@ Inside libarm64jit (`linux/arm64jit`):
   is shared by all threads of the process. Native code can call back into guest code (nested `Jit::Run`).
 - `boundary.cpp`: the `svc` boundary. Guest calls into native Darwin functions go through numbered `svc` thunks that
   move arguments between the arm64 and System V conventions; `guest_callable()` gives native code a trampoline into a
-  guest function.
+  guest function. Number 0x80 is never a thunk: `svc #0x80` is an app's own XNU system call (x16 = number), which
+  `h_xnu_syscall` (`handlers.cpp`) runs with XNU's register and carry-flag convention.
 - `objc.cpp`: an inline x86 `objc_msgSend` cache probe emitted when `_objc_msgSend` is translated.
 - `dyldsim.cpp`: native shortcuts applied to `dyld_sim` before it runs (`X86SIM_A64_DYLD_NATIVE=0` turns them off).
 - `gdbstub.cpp`, `prof.cpp`: the GDB remote stub LLDB attaches to and the CPU sampler, both off until asked for
