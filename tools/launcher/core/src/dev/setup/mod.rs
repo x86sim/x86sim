@@ -121,6 +121,9 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
         say("the toolchain misses libraries this system names differently: adding aliases");
         curses::compat(&dest, say)?;
         anyhow::ensure!(runs("swift"), "swift still does not start (see the unresolved libraries above)");
+    } else if curses::libxml2_alias_stale() {
+        // (an older x86Sim's libxml2.so.2 link: Swift starts, warning each time)
+        curses::libxml2_alias(&dest, say)?;
     }
     let (p, ver) = swift().context("swift still not found")?;
     say(&format!("Swift {ver} at {}", p.display()));
@@ -149,6 +152,8 @@ fn warn_user_tools(say: Say) {
     let pc = Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status();
     if !pc.is_ok_and(|s| s.success()) {
         say("WARNING: libimobiledevice or openssl headers are missing (xtool build); ask an admin for them");
+    } else if let Some(why) = super::status::imobiledevice_too_old() {
+        say(&format!("WARNING: {why}"));
     }
     // lldb links one libpython3.x (3.12 for Swift 6.4); device runs with LLDB need it
     if let Ok(root) = sdk::toolchain_root() {
@@ -219,6 +224,10 @@ fn toolchain(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> 
         }
         let (p, v) = swift().context("no swift on PATH: x86sim dev setup swift")?;
         say(&format!("Swift {v} ({})", p.display()));
+        let managed = dev_home().join("swift");
+        if curses::libxml2_alias_stale() && managed.join("usr/bin/swift").exists() {
+            curses::libxml2_alias(&std::fs::canonicalize(&managed)?, say)?;
+        }
         swiftfe::setup(say);
         sdk::keep_installed_actool()?;
         let (note, plan) = sdk::repair_plan(&sdk::cache_dir(), expected, xip, sdk::source_app().as_deref());

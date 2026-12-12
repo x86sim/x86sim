@@ -319,5 +319,9 @@ x86sim account logout
 A free Apple ID is enough to download Xcode for the SDK and to install on your own device; TestFlight and the App Store
 need a paid developer account. The toolchain installs into your home directory (`x86sim dev setup` never runs sudo;
 when xtool's build needs system packages, `dev status` prints the command for your distribution).
+xtool needs libimobiledevice 1.4.0 or newer (its `idevice_events_subscribe`). Ubuntu 24.04 and Debian 12 ship 1.3.0:
+`dev status` and `dev setup toolchain` say so before the build starts. There, build libplist, libimobiledevice-glue,
+libusbmuxd and libimobiledevice (their 2.6.0 / 1.3.0 / 2.1.0 / 1.4.0 releases, github.com/libimobiledevice) into
+`/usr/local` with `./autogen.sh --prefix=/usr/local && make && sudo make install`, in that order, then `sudo ldconfig`.
 `tools/dev/UPSTREAM.toml` records the omarchy-apple-dev commit the toolchain matches and where each of its files lives
 here, for comparing with upstream by hand.
