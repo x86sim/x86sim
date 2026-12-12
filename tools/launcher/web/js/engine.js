@@ -407,7 +407,8 @@ class Engine {
       this.info = { ...this.info, ...m };
       this.o.wrap.classList.toggle("watch", m.platform === "watchos");
       this.o.wrap.classList.toggle("tv", m.platform === "tvos" || m.platform === "xros");
-      if (m.two_screens && this.duoOK && !this.duo) this.startDuo();
+      // in 3D only when the server has Apple's model (model3d); without it the server streams the screen shown, flat
+      if (m.two_screens && this.duoOK && !this.duo) { if (m.model3d) this.startDuo(); else this.duoOK = false; }
       this.emit("onHello", this.info);
       this.fit();
     } else if (m.t === "state") {
@@ -441,9 +442,10 @@ class Engine {
         model, control: this.o.control, a11y: this.a11y, send: (x) => this.send(x),
         onFrame: (w, hh, s) => { this.frames++; this.setScreen("live"); if (s === "inner" || !this.fw) { this.fw = w; this.fh = hh; } window.__x86simLat = { arrive: performance.now(), drawn: performance.now(), n: ++this.drawnN }; },
         onNoH264: () => { this.emit("toast", "This browser can't decode H.264: using JPEG"); this.codec = "jpeg"; this.connect(); },
-        onLost: () => { this.duo.close(); this.duo = null; this.o.canvas.hidden = false; this.connect(); },
+        onLost: () => { this.duo.close(); this.duo = null; this.o.canvas.hidden = false; this.set3d(false); this.connect(); },
       });
       if (!this.duo) return;
+      this.set3d(true);
       this.o.canvas.hidden = true;
       this.o.wrap.prepend(this.duo.el);
       this.duo.state({ ...this.info, ...this.lastState });
@@ -452,6 +454,8 @@ class Engine {
       this.fit();
     });
   }
+  // the page learns whether the phone is drawn in 3D (view3d, with the hello): the 3D view's own controls follow it
+  set3d(on) { this.info = { ...this.info, view3d: on }; this.emit("onHello", this.info); }
   hinge(deg) { this.send({ t: "hinge", deg, ms: 40 }); if (this.duo) this.duo.command(deg); }
   pose(p) { this.send({ t: "hinge", pose: p.key }); if (this.duo && p.angle != null) this.duo.pose(p.angle, p.orientation); }
   resetView() { this.duo?.resetView?.(); }

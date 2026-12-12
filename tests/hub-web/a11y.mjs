@@ -10,6 +10,7 @@
 //   - every control reachable by Tab, its focus visible and not hidden (2.1.1, 2.4.7, 2.4.11)
 //   - dialogs: named, modal, focus moves in and comes back, Esc closes (2.4.3, 2.1.2)
 //   - status messages in a live region (4.1.3); motion off when reduced motion is asked for (2.3.3)
+//   - the iPhone Duo without Apple's 3D model (an empty X86SIM_DEVICEMODELS): flat, its hinge and poses usable
 // It never touches a real device.
 //
 //   node tests/hub-web/a11y.mjs [--shots DIR] [--only light-1280-devices,...]
@@ -31,7 +32,7 @@ const browser = [process.env.X86SIM_BROWSER, "/usr/bin/chromium", "/usr/bin/chro
 if (!browser) { console.error("hub-a11y: no Chrome / Chromium (X86SIM_BROWSER)"); process.exit(2); }
 
 const T = mkdtempSync(join(process.env.X86SIM_TEST_TMP || tmpdir(), "x86sim-huba11y-"));
-for (const d of ["root/var", "root/runtimes", "rt", "cfg", "state", "scratch", "chrome"]) mkdirSync(join(T, d), { recursive: true });
+for (const d of ["root/var", "root/runtimes", "rt", "cfg", "state", "scratch", "chrome", "devicemodels"]) mkdirSync(join(T, d), { recursive: true });
 symlinkSync(join(X, "cli"), join(T, "root/cli"));
 makeFakeDevices(join(T, "root"));
 // their versions are on this computer (instance.rs looks for the dyld cache): Start shows, as on a real host
@@ -79,7 +80,7 @@ function cleanup() { for (const p of procs) try { process.kill(p.pid, "SIGTERM")
 process.on("exit", () => { cleanup(); try { rmSync(T, { recursive: true, force: true }); } catch {} });
 const deadline = setTimeout(() => { console.error("hub-a11y: timed out"); cleanup(); process.exit(3); }, 480000);
 
-const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1" };
+const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1", X86SIM_DEVICEMODELS: join(T, "devicemodels") };
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 procs.push(srv);
 const base = `http://127.0.0.1:${port}`;
@@ -505,6 +506,11 @@ if (!only || only.some((p) => p.startsWith("device"))) {
   const t2 = await tree();
   ok(t2.some((n) => n.role === "button" && /^Get iOS/.test(n.name)) && t2.some((n) => n.role === "button" && /^Get iOS .* for f-duo$/.test(n.name)), "device: a version not downloaded: Get it (header and screen)");
   await shot("device-not-downloaded");
+  // the Duo without Apple's model: drawn flat (the model never asked for), the hinge and its poses there, no 3D view
+  // to reset
+  ok(await ev("window.__x86simEngine.info?.two_screens === true && window.__x86simEngine.info?.model3d === false && !document.querySelector('canvas.duo3d') && !document.querySelector('canvas.screen').hidden"), "device: the Duo without its 3D model is flat");
+  ok(await ev("performance.getEntriesByType('resource').every(e => !e.name.endsWith('/devicemodel/duo'))"), "…and the page never fetches the model");
+  ok(t2.some((n) => n.role === "slider" && n.name === "Hinge angle") && ["Closed", "Half open", "Open"].every((p) => t2.some((n) => n.role === "button" && n.name === p)) && !t2.some((n) => n.name === "Reset the view"), "…its hinge slider and poses there, no Reset the view");
 }
 // toasts are announced
 if (!only || only.some((p) => p.startsWith("toast"))) {
