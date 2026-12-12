@@ -1,6 +1,7 @@
 //! Apple's own simulator parts the phones run (SimulatorHID, CoreSimulatorBridge, ...): taken from the user's
 //! Xcode.xip (`extract`, read as a stream by xip.rs) into `$XDG_DATA_HOME/x86sim/applesim` (X86SIM_APPLESIM
-//! overrides), never committed or shipped. The boot checks them (`problem`).
+//! overrides), never committed or shipped. The boot checks them (`problem`) and picks the phone's SimulatorHID (`hid`):
+//! Apple's when it is there, else x86Sim's own (host/simhid), so a phone has input without anything from Xcode.
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::os::unix::ffi::OsStringExt;
@@ -18,6 +19,8 @@ const REQUIRED: [&str; 4] = [
     "Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist",
 ];
 pub const FIX: &str = "x86sim account download-xcode (a free Apple ID), or from an Xcode you have: x86sim ctl xip applesim <Xcode.xip | Xcode.app | XcodeSystemResources.pkg>";
+/// What the parts add over x86Sim's own (a phone has input either way)
+pub const ADDS: &str = "Apple's own SimulatorHID (input as in Apple's simulator) and CoreSimulatorBridge (simctl install, launch, ...)";
 
 pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("X86SIM_APPLESIM") {
@@ -29,14 +32,65 @@ pub fn dir() -> PathBuf {
 
 /// A platform's dir of them ("ios": .../Platforms/iphoneos)
 pub fn platform_dir(platform: &str) -> PathBuf {
-    let name = PLATFORMS.iter().find(|p| p.0 == platform).map_or(platform, |p| p.1);
-    dir().join("Platforms").join(name)
+    dir().join("Platforms").join(platform_name(platform))
 }
 
-/// Apple's SimulatorHID.framework for the platform (backboardd's SIMULATOR_HID_SYSTEM_MANAGER), when it is there
-pub fn simulator_hid(platform: &str) -> Option<PathBuf> {
-    let p = platform_dir(platform).join("Library/Frameworks/SimulatorHID.framework");
+fn platform_name(platform: &str) -> &str {
+    PLATFORMS.iter().find(|p| p.0 == platform).map_or(platform, |p| p.1)
+}
+
+/// x86Sim's own SimulatorHID.framework (host/simhid/<arm64 dir>, built here by build/mac-build-arm64-shims.sh simhid)
+/// for the platform, when it is there
+pub fn own_hid(platform: &str) -> Option<PathBuf> {
+    let arch = if platform == "ios" { "arm64".to_string() } else { format!("arm64-{platform}") };
+    let p = crate::aot::repo_root().join("host/simhid").join(arch).join("SimulatorHID.framework");
     p.join("SimulatorHID").is_file().then_some(p)
+}
+
+/// The SimulatorHID a phone's backboardd runs (SIMULATOR_HID_SYSTEM_MANAGER), decided at every boot
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hid {
+    /// Apple's (this SimulatorHID.framework of the user's Xcode.xip), with host/indigohid as its host side
+    Apple(PathBuf),
+    /// x86Sim's own (this host/simhid framework): it listens on simhid.sock itself
+    Own(PathBuf),
+    /// no input on this phone: why
+    None(String),
+}
+
+impl Hid {
+    /// One line for the boot log and status
+    pub fn describe(&self) -> String {
+        match self {
+            Hid::Apple(_) => format!("Apple's SimulatorHID (CoreSimulator {} from Xcode.xip) with host/indigohid", version().unwrap_or_else(|| "?".into())),
+            Hid::Own(_) => "x86Sim's own SimulatorHID (host/simhid)".into(),
+            Hid::None(why) => format!("none: {why}"),
+        }
+    }
+}
+
+/// The phone's SimulatorHID for `platform` ("ios", ...) and X86SIM_HID (`setting`): auto (default, also empty or 1):
+/// Apple's when its parts are set up, else x86Sim's own; apple / own: only that one; 0 (off, none): no input.
+pub fn hid(platform: &str, setting: &str) -> Hid {
+    hid_in(&dir(), own_hid(platform), platform, setting)
+}
+
+fn hid_in(d: &Path, own: Option<PathBuf>, platform: &str, setting: &str) -> Hid {
+    let apple = || match problem_in(d, Some(platform)) {
+        None => Ok(d.join("Platforms").join(platform_name(platform)).join("Library/Frameworks/SimulatorHID.framework")),
+        Some(why) => Err(why),
+    };
+    let own = || own.clone().ok_or_else(|| format!("x86Sim's own SimulatorHID is not built for {platform} (build/mac-build-arm64-shims.sh simhid)"));
+    match setting.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "none" | "no" => Hid::None(format!("X86SIM_HID={setting}")),
+        "apple" => apple().map_or_else(|why| Hid::None(format!("X86SIM_HID=apple: {why}")), Hid::Apple),
+        "own" | "x86sim" => own().map_or_else(Hid::None, Hid::Own),
+        _ => match (apple(), own()) {
+            (Ok(a), _) => Hid::Apple(a),
+            (Err(_), Ok(o)) => Hid::Own(o),
+            (Err(a), Err(o)) => Hid::None(format!("{o}; {a}")),
+        },
+    }
 }
 
 /// None when the parts are there, else why not and the fix. `platform` ("ios", ...): what a phone of it needs for input
@@ -236,6 +290,33 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
 mod tests {
     use super::*;
     use crate::xip::tests::xip;
+
+    #[test]
+    fn picks_apples_hid_else_our_own() {
+        let d = std::env::temp_dir().join(format!("x86sim-applesim-hid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let own = Some(PathBuf::from("/x/host/simhid/arm64/SimulatorHID.framework"));
+        // no parts: our own, or nothing when it is not built either
+        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Own(own.clone().unwrap()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "auto"), Hid::Own(own.clone().unwrap()));
+        assert!(matches!(hid_in(&d, None, "ios", ""), Hid::None(w) if w.contains("not built") && w.contains("not set up")));
+        assert!(matches!(hid_in(&d, own.clone(), "ios", "apple"), Hid::None(w) if w.starts_with("X86SIM_HID=apple: ")));
+        // the parts for iOS: Apple's, unless told otherwise
+        let fw = d.join("Platforms/iphoneos/Library/Frameworks/SimulatorHID.framework");
+        std::fs::create_dir_all(&fw).unwrap();
+        std::fs::write(fw.join("SimulatorHID"), "x").unwrap();
+        std::fs::write(d.join("stamp.json"), format!("{{\"format\": {FORMAT}}}")).unwrap();
+        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Apple(fw.clone()));
+        assert_eq!(hid_in(&d, None, "ios", "apple"), Hid::Apple(fw.clone()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "own"), Hid::Own(own.clone().unwrap()));
+        assert!(matches!(hid_in(&d, own.clone(), "ios", "0"), Hid::None(w) if w == "X86SIM_HID=0"));
+        // another platform's parts missing: ours there
+        assert_eq!(hid_in(&d, own.clone(), "tvos", ""), Hid::Own(own.clone().unwrap()));
+        // parts of an older x86Sim count as missing
+        std::fs::write(d.join("stamp.json"), "{\"format\": 0}").unwrap();
+        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Own(own.unwrap()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn origin_names_xcode_or_the_file() {
