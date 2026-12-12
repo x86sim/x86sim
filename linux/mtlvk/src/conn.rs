@@ -477,9 +477,33 @@ impl Mirror {
     }
 }
 
+/// Optional `MTLVK_SYNC_STATS=1`: logs `EV_BUF_SYNC` raw vs LZ4 wire MB and sync CPU ms every 100 CBs.
+static SYNC_STATS_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MTLVK_SYNC_STATS").is_some());
+static SYNC_STATS: Mutex<(u32, u64, u64, u64)> = Mutex::new((0, 0, 0, 0));
+
+fn sync_stats_add(raw: u64, wire: u64, us: u64) {
+    let mut g = SYNC_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.0 += 1;
+    g.1 += raw;
+    g.2 += wire;
+    g.3 += us;
+    if g.0 >= 100 {
+        let ratio = if g.2 > 0 { g.1 as f64 / g.2 as f64 } else { 1.0 };
+        eprintln!(
+            "mtlvk sync ({} cbs): raw {:.1} MB -> wire {:.1} MB ({:.2}x), diff+lz4 avg {:.2} ms/cb",
+            g.0,
+            g.1 as f64 / (1024.0 * 1024.0),
+            g.2 as f64 / (1024.0 * 1024.0),
+            ratio,
+            (g.3 as f64 / g.0 as f64) / 1000.0
+        );
+        *g = (0, 0, 0, 0);
+    }
+}
+
 /// A buffer mirrored across the Unix <-> TCP bridge (e.g. WSL 2 -> Windows native Vulkan).
 /// `shadow` records the bytes last known to the bridge so only 4 KiB-dirty GPU writes are streamed
-/// back via `EV_BUF_SYNC` right before `EV_CB_DONE`.
+/// back via `EV_BUF_SYNC` / `EV_BUF_SYNC_LZ4` right before `EV_CB_DONE`.
 struct RemoteMirror {
     buffer: Buffer,
     shadow: Vec<u8>,
@@ -487,18 +511,31 @@ struct RemoteMirror {
 }
 
 impl RemoteMirror {
-    fn sync_gpu_to_remote(&mut self, id: u64, out: &Sink) {
-        let Some(c) = self.buffer.contents() else { return };
+    fn sync_gpu_to_remote(&mut self, id: u64, conn: usize, out: &Sink, raw_out: Option<&Arc<TcpOutbox>>) -> (u64, u64) {
+        let Some(c) = self.buffer.contents() else { return (0, 0) };
         if self.len == 0 {
-            return;
+            return (0, 0);
         }
         // SAFETY: `self.len` bytes within the runtime's own shared buffer.
         let cur = unsafe { std::slice::from_raw_parts(c.as_ptr(), self.len) };
+        let (mut raw_total, mut wire_total) = (0u64, 0u64);
         diff_dirty_pages(cur, &mut self.shadow, |off, chunk| {
-            let mut ev = Wr::default();
-            ev.u64(id).u64(off as u64).u64(chunk.len() as u64).bytes(chunk);
-            out(EV_BUF_SYNC, 0, ev.0);
+            raw_total += chunk.len() as u64;
+            if let Some(ob) = raw_out {
+                // Single-allocation path: build the full 16B header + 24B sync header + LZ4/raw payload once.
+                let mut frame = Vec::new();
+                let (_, wire_len) = encode_sync_frame(&mut frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, id, off as u64, chunk);
+                wire_total += wire_len as u64;
+                ob.send(conn, frame);
+            } else {
+                // In-process selftest path (`Sink` expects raw EV_BUF_SYNC payload without 16B header).
+                wire_total += chunk.len() as u64;
+                let mut ev = Wr::default();
+                ev.u64(id).u64(off as u64).u64(chunk.len() as u64).bytes(chunk);
+                out(EV_BUF_SYNC, 0, ev.0);
+            }
         });
+        (raw_total, wire_total)
     }
 }
 
@@ -568,6 +605,7 @@ pub struct State {
     remote_mirrors: HashMap<u64, Arc<Mutex<RemoteMirror>>>,
     helper: CommandQueue,
     out: Sink,
+    raw_out: Option<Arc<TcpOutbox>>,
     pub log: bool,
     /// x86Sim: library bytes (by library id) and (library id, name) by function id, kept so that a refused
     /// render pipeline can be written to var/metal/failed/ and replayed with the metal2vulkan CLI.
@@ -767,6 +805,7 @@ impl State {
             remote_mirrors: HashMap::new(),
             helper,
             out,
+            raw_out: None,
             log: std::env::var_os("MTLVK_LOG").is_some(),
             lib_bytes: HashMap::new(),
             func_src: HashMap::new(),
@@ -1026,6 +1065,29 @@ impl State {
                                 let sn = n.min(g.len.saturating_sub(o));
                                 if sn > 0 {
                                     g.shadow[o..o + sn].copy_from_slice(&data[..sn]);
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            BUF_WRITE_LZ4 => {
+                let (id, off, raw_len) = (r.u64(), r.u64(), r.u64());
+                let comp = r.rest();
+                if let Ok(b) = self.buf(id) {
+                    if let (Some(c), true) = (b.contents(), off.checked_add(raw_len).is_some_and(|e| e <= b.length())) {
+                        let n = raw_len as usize;
+                        // SAFETY: `off..off+n` is inside the buffer's live shared contents.
+                        let dst = unsafe { std::slice::from_raw_parts_mut(c.as_ptr().add(off as usize), n) };
+                        if let Ok(dec) = lz4_flex::block::decompress_into(comp, dst) {
+                            if let Some(rm) = self.remote_mirrors.get(&id) {
+                                if let Ok(mut g) = rm.lock() {
+                                    let o = off as usize;
+                                    let sn = dec.min(g.len.saturating_sub(o));
+                                    if sn > 0 {
+                                        g.shadow[o..o + sn].copy_from_slice(&dst[..sn]);
+                                    }
                                 }
                             }
                         }
@@ -1952,6 +2014,8 @@ impl State {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let out = self.out.clone();
+        let raw_out = self.raw_out.clone();
+        let conn_id = self.conn;
         let t_commit = std::sync::Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
         let t_commit2 = t_commit.clone();
         let token = std::sync::Arc::new(std::sync::OnceLock::<u64>::new());
@@ -1976,10 +2040,17 @@ impl State {
             for m in &mirrors {
                 m.to_host();
             }
+            let sync_t0 = (*SYNC_STATS_ON && !remote_mirrors.is_empty()).then(std::time::Instant::now);
+            let (mut raw_b, mut wire_b) = (0u64, 0u64);
             for (bid, rm) in &remote_mirrors {
                 if let Ok(mut g) = rm.lock() {
-                    g.sync_gpu_to_remote(*bid, &out);
+                    let (r, w) = g.sync_gpu_to_remote(*bid, conn_id, &out, raw_out.as_ref());
+                    raw_b += r;
+                    wire_b += w;
                 }
+            }
+            if let Some(t0) = sync_t0 {
+                sync_stats_add(raw_b, wire_b, t0.elapsed().as_micros() as u64);
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             let mut w = Wr::default();
@@ -3012,8 +3083,10 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
             self.0.close();
         }
     }
+    let state_outbox = outbox.clone();
     let _close = CloseTcpOutbox(outbox);
     let mut state: Option<State> = None;
+    let mut payload = Vec::new();
     let closed = |why: String, state: Option<State>| {
         if let Some(state) = state {
             let in_flight = crate::hang::in_flight(n);
@@ -3032,7 +3105,7 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
         let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
         let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
         let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-        let mut payload = vec![0u8; size];
+        payload.resize(size, 0);
         if size > 0 && stream.read_exact(&mut payload).is_err() {
             closed("truncated message".into(), state);
             return;
@@ -3057,6 +3130,7 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
                 };
                 s.conn = n;
                 s.peer = peer.clone();
+                s.raw_out = Some(state_outbox.clone());
                 crate::hang::connected(n, &peer);
                 crate::bufstate::indices(true);
                 eprintln!("{} mtlvk: conn{n}: connected ({peer}); {}", log_time(), index_use());

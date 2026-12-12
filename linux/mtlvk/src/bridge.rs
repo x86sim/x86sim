@@ -23,23 +23,33 @@ fn send_frame(w: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> std::io:
     hdr[0..4].copy_from_slice(&op.to_le_bytes());
     hdr[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     hdr[8..16].copy_from_slice(&seq.to_le_bytes());
-    w.write_all(&hdr)?;
-    if !payload.is_empty() {
-        w.write_all(payload)?;
+    if payload.len() <= 65536 {
+        let mut buf = Vec::with_capacity(16 + payload.len());
+        buf.extend_from_slice(&hdr);
+        buf.extend_from_slice(payload);
+        w.write_all(&buf)
+    } else {
+        w.write_all(&hdr)?;
+        w.write_all(payload)
     }
-    Ok(())
 }
 
-fn recv_frame(r: &mut impl Read) -> std::io::Result<(u32, u64, Vec<u8>)> {
+fn recv_frame_into(r: &mut impl Read, body: &mut Vec<u8>) -> std::io::Result<(u32, u64)> {
     let mut hdr = [0u8; 16];
     r.read_exact(&mut hdr)?;
     let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
     let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
     let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-    let mut body = vec![0u8; size];
+    body.resize(size, 0);
     if size > 0 {
-        r.read_exact(&mut body)?;
+        r.read_exact(body)?;
     }
+    Ok((op, seq))
+}
+
+fn recv_frame(r: &mut impl Read) -> std::io::Result<(u32, u64, Vec<u8>)> {
+    let mut body = Vec::new();
+    let (op, seq) = recv_frame_into(r, &mut body)?;
     Ok((op, seq, body))
 }
 
@@ -115,6 +125,12 @@ fn connect_tcp(remote: &str) -> Result<TcpStream, String> {
         match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
             Ok(s) => {
                 let _ = s.set_nodelay(true);
+                let sz: libc::c_int = 4 << 20;
+                // SAFETY: standard setsockopt on our connected TCP socket.
+                unsafe {
+                    libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, &sz as *const _ as *const libc::c_void, std::mem::size_of_val(&sz) as libc::socklen_t);
+                    libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, &sz as *const _ as *const libc::c_void, std::mem::size_of_val(&sz) as libc::socklen_t);
+                }
                 return Ok(s);
             }
             Err(e) => last_err = Some(e),
@@ -261,6 +277,18 @@ impl MappedBuf {
             self.shadow[off..off + data.len()].copy_from_slice(data);
         }
     }
+
+    fn write_synced_lz4(&mut self, off: usize, raw_len: usize, comp: &[u8]) {
+        if off <= self.len && raw_len <= self.len - off && raw_len > 0 {
+            // Decompress directly into `shadow` (zero extra allocation), then copy to the shared mmap.
+            if let Ok(dec) = lz4_flex::block::decompress_into(comp, &mut self.shadow[off..off + raw_len]) {
+                if dec > 0 {
+                    // SAFETY: `off + dec <= self.len` within our live `MAP_SHARED` mapping.
+                    unsafe { std::ptr::copy_nonoverlapping(self.shadow.as_ptr().add(off), self.ptr.add(off), dec) };
+                }
+            }
+        }
+    }
 }
 
 struct BridgeConn {
@@ -268,7 +296,7 @@ struct BridgeConn {
 }
 
 impl BridgeConn {
-    fn push_dirty_buf(tcp: &mut TcpStream, id: u64, m: &mut MappedBuf) -> std::io::Result<()> {
+    fn push_dirty_buf(tcp: &mut TcpStream, scratch: &mut Vec<u8>, id: u64, m: &mut MappedBuf) -> std::io::Result<()> {
         if m.len == 0 {
             return Ok(());
         }
@@ -281,50 +309,53 @@ impl BridgeConn {
             if res.is_err() {
                 return;
             }
-            let mut hdr = [0u8; 40];
-            let payload_len = (24 + chunk.len()) as u32;
-            hdr[0..4].copy_from_slice(&BUF_WRITE.to_le_bytes());
-            hdr[4..8].copy_from_slice(&payload_len.to_le_bytes());
-            hdr[8..16].copy_from_slice(&0u64.to_le_bytes());
-            hdr[16..24].copy_from_slice(&id.to_le_bytes());
-            hdr[24..32].copy_from_slice(&(off as u64).to_le_bytes());
-            hdr[32..40].copy_from_slice(&(chunk.len() as u64).to_le_bytes());
-            res = tcp.write_all(&hdr).and_then(|()| tcp.write_all(chunk));
+            encode_sync_frame(scratch, BUF_WRITE, BUF_WRITE_LZ4, id, off as u64, chunk);
+            res = tcp.write_all(scratch);
         });
         res
     }
 
-    fn push_all_dirty(&self, tcp: &mut TcpStream) -> std::io::Result<()> {
+    fn push_all_dirty(&self, tcp: &mut TcpStream, scratch: &mut Vec<u8>) -> std::io::Result<()> {
         let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (&id, m) in map.iter_mut() {
-            Self::push_dirty_buf(tcp, id, m)?;
+            Self::push_dirty_buf(tcp, scratch, id, m)?;
         }
         Ok(())
     }
 
-    fn push_dirty_ids(&self, tcp: &mut TcpStream, ids: &[u64]) -> std::io::Result<()> {
+    fn push_dirty_ids(&self, tcp: &mut TcpStream, scratch: &mut Vec<u8>, ids: &[u64]) -> std::io::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
         let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for &id in ids {
             if let Some(m) = map.get_mut(&id) {
-                Self::push_dirty_buf(tcp, id, m)?;
+                Self::push_dirty_buf(tcp, scratch, id, m)?;
             }
         }
         Ok(())
     }
 
     fn run_tcp_to_unix(&self, mut tcp: TcpStream, mut unix: UnixStream) {
-        while let Ok((op, seq, body)) = recv_frame(&mut tcp) {
-            if op == EV_BUF_SYNC && body.len() >= 24 {
+        // Reuse a single scratch buffer across frames to avoid glibc mmap/munmap page-fault storms.
+        let mut body = Vec::new();
+        while let Ok((op, seq)) = recv_frame_into(&mut tcp, &mut body) {
+            if (op == EV_BUF_SYNC || op == EV_BUF_SYNC_LZ4) && body.len() >= 24 {
                 let mut r = Rd::new(&body);
-                let (id, off, len) = (r.u64(), r.u64() as usize, r.u64() as usize);
-                let data = r.bytes(len);
-                if !r.short {
+                let (id, off, raw_len) = (r.u64(), r.u64() as usize, r.u64() as usize);
+                if op == EV_BUF_SYNC {
+                    let data = r.bytes(raw_len);
+                    if !r.short {
+                        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(m) = map.get_mut(&id) {
+                            m.write_synced(off, data);
+                        }
+                    }
+                } else {
+                    let comp = r.rest();
                     let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(m) = map.get_mut(&id) {
-                        m.write_synced(off, data);
+                        m.write_synced_lz4(off, raw_len, comp);
                     }
                 }
                 continue;
@@ -342,13 +373,15 @@ impl BridgeConn {
         // Maps each TEX_NEW_BUF texture (and views of it) to its backing buffer ID so CB_COMMIT
         // only scans dirty pages for buffers referenced by that command buffer.
         let mut tex_buf: HashMap<u64, u64> = HashMap::new();
+        let mut body = Vec::new();
+        let mut scratch = Vec::new();
         while let Ok((hdr, passed)) = crate::conn::recv_header(unix_fd) {
             // SAFETY: `recv_header` received this fd via SCM_RIGHTS; we own it exclusively.
             let fd = passed.map(|f| unsafe { OwnedFd::from_raw_fd(f) });
             let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
             let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
             let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-            let mut body = vec![0u8; size];
+            body.resize(size, 0);
             if size > 0 && unix.read_exact(&mut body).is_err() {
                 break;
             }
@@ -377,7 +410,7 @@ impl BridgeConn {
                                 }
                                 let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                 let entry = map.entry(id).insert_entry(m).into_mut();
-                                let initial_ok = if entry.as_slice().iter().any(|&b| b != 0) { Self::push_dirty_buf(&mut tcp, id, entry).is_ok() } else { true };
+                                let initial_ok = if entry.as_slice().iter().any(|&b| b != 0) { Self::push_dirty_buf(&mut tcp, &mut scratch, id, entry).is_ok() } else { true };
                                 if !initial_ok {
                                     break;
                                 }
@@ -404,7 +437,7 @@ impl BridgeConn {
                 tex_buf.insert(tex_id, buf_id);
                 let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(m) = map.get_mut(&buf_id) {
-                    if Self::push_dirty_buf(&mut tcp, buf_id, m).is_err() {
+                    if Self::push_dirty_buf(&mut tcp, &mut scratch, buf_id, m).is_err() {
                         break;
                     }
                 }
@@ -424,9 +457,9 @@ impl BridgeConn {
                                 }
                             }
                         }
-                        self.push_dirty_ids(&mut tcp, &bufs).is_ok()
+                        self.push_dirty_ids(&mut tcp, &mut scratch, &bufs).is_ok()
                     }
-                    None => self.push_all_dirty(&mut tcp).is_ok(),
+                    None => self.push_all_dirty(&mut tcp, &mut scratch).is_ok(),
                 };
                 if !ok {
                     break;
@@ -633,7 +666,7 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             rep.i32(0).u32(0).u64(0xDEAD_BEEF);
             send_frame(&mut s, BUF_NEW | REPLY, seq, &rep.0).unwrap();
 
-            // Receive BUF_WRITE frames until CB_COMMIT arrives.
+            // Receive BUF_WRITE / BUF_WRITE_LZ4 frames until CB_COMMIT arrives.
             loop {
                 let (op, _seq, body) = recv_frame(&mut s).unwrap();
                 if op == BUF_WRITE {
@@ -641,15 +674,22 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
                     let (bid, off, blen) = (r.u64(), r.u64() as usize, r.u64() as usize);
                     assert_eq!(bid, 42);
                     remote_buf[off..off + blen].copy_from_slice(r.bytes(blen));
+                } else if op == BUF_WRITE_LZ4 {
+                    let mut r = Rd::new(&body);
+                    let (bid, off, blen) = (r.u64(), r.u64() as usize, r.u64() as usize);
+                    assert_eq!(bid, 42);
+                    let dec = lz4_flex::block::decompress_into(r.rest(), &mut remote_buf[off..off + blen]).unwrap();
+                    assert_eq!(dec, blen);
                 } else if op == CB_COMMIT {
                     // Verify both initial page 0 and post-BUF_NEW page 2 writes arrived before CB_COMMIT!
                     assert!(remote_buf[0..16].iter().all(|&b| b == 0x11));
                     assert!(remote_buf[SYNC_PAGE * 2..SYNC_PAGE * 2 + 8].iter().all(|&b| b == 0x22));
-                    // Send EV_BUF_SYNC updating page 1 with 0x77, then EV_CB_DONE.
-                    let mut sync_ev = Wr::default();
+                    // Send LZ4-compressed EV_BUF_SYNC_LZ4 updating page 1 with 0x77, then EV_CB_DONE.
                     let gpu_out = vec![0x77u8; SYNC_PAGE];
-                    sync_ev.u64(42).u64(SYNC_PAGE as u64).u64(SYNC_PAGE as u64).bytes(&gpu_out);
-                    send_frame(&mut s, EV_BUF_SYNC, 0, &sync_ev.0).unwrap();
+                    let mut sync_frame = Vec::new();
+                    let (comp, _) = encode_sync_frame(&mut sync_frame, EV_BUF_SYNC, EV_BUF_SYNC_LZ4, 42, SYNC_PAGE as u64, &gpu_out);
+                    assert!(comp);
+                    s.write_all(&sync_frame).unwrap();
                     let mut done_ev = Wr::default();
                     done_ev.u64(99).u32(4).u32(0).f64(0.0).f64(0.0);
                     send_frame(&mut s, EV_CB_DONE, 0, &done_ev.0).unwrap();
