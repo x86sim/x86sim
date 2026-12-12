@@ -88,6 +88,10 @@ impl Frame {
     }
 }
 
+/// The longest a caller may wait for a fresh frame (Ring::latest_since): the hub's ?fresh=, MCP's fresh and the CLI's
+/// --fresh=MS all go through it, so a caller cannot hold a hub connection thread for longer (GitHub #309 review)
+pub const FRESH_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub struct Ring {
     pub path: PathBuf,
     mm: Option<Mmap>,
@@ -300,14 +304,18 @@ impl Ring {
     /// what was asked for has not drawn yet).
     pub fn latest_since(&mut self, seq0: u64, timeout: Duration) -> Option<Frame> {
         if self.seq() <= seq0 {
-            self.wait(seq0, timeout);
+            // capped: the wait comes from callers (the hub's ?fresh=, MCP, the CLI), and a still screen publishes no
+            // frame, so an uncapped wait held a hub connection thread for as long as the caller asked
+            self.wait(seq0, timeout.min(FRESH_MAX));
         }
         self.latest()
     }
 
     /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.
     pub fn wait(&mut self, seq: u64, timeout: Duration) -> u64 {
-        let end = Instant::now() + timeout;
+        let now = Instant::now();
+        // (a timeout past what Instant can hold: as long as it can, not a panic)
+        let end = now.checked_add(timeout).unwrap_or_else(|| now + Duration::from_secs(86400 * 365));
         loop {
             let cur = self.seq();
             if cur != seq || self.mm.is_none() {
@@ -593,6 +601,28 @@ mod tests {
         let (got, torn) = (got.load(Relaxed), torn.load(Relaxed));
         assert!(got > 100, "readers got {got} frames");
         assert_eq!(torn, 0, "{torn} of {got} frames read were torn or older than one read before ({} published)", w.n);
+    }
+
+    /// latest_since caps the wait at FRESH_MAX (a caller's huge timeout must not hold a hub thread); wait takes any
+    /// timeout without overflowing
+    #[test]
+    fn fresh_wait_is_capped_and_never_overflows() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("x86sim-ring-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cap.ring");
+        let mut w = Writer::new(&path, 8, 4);
+        w.publish();
+        let mut r = super::Ring::new(&path);
+        let s0 = r.seq();
+        // a still screen and a huge timeout (?fresh=18446744073709551615): back after FRESH_MAX, no panic
+        let t0 = Instant::now();
+        assert!(r.latest_since(s0, Duration::from_millis(u64::MAX)).is_some());
+        let took = t0.elapsed();
+        assert!(took >= super::FRESH_MAX && took < super::FRESH_MAX + Duration::from_secs(5), "{took:?}");
+        // wait itself with Duration::MAX returns at once when seq already differs (and does not overflow Instant)
+        assert_eq!(r.wait(s0 + 1, Duration::MAX), s0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// latest_since: a frame published after the request when one comes in time, else the newest (not newer)

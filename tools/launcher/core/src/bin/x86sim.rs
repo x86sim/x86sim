@@ -384,6 +384,10 @@ fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
         Some("") => Some(1000),
         Some(ms) => Some(ms.strip_prefix('=').and_then(|v| v.parse::<u64>().ok()).with_context(|| format!("screenshot: --fresh=MS, milliseconds: --fresh{ms}"))?),
     };
+    // `--fresh 500`: the 500 would be taken as the divisor, with the default wait
+    if let Some(n) = a.iter().position(|x| x == "--fresh").and_then(|i| a.get(i + 1)).filter(|v| v.parse::<u64>().is_ok()) {
+        anyhow::bail!("screenshot: --fresh=MS takes its milliseconds after '=' (--fresh={n}); a number after a space is the divisor");
+    }
     if let Some(x) = a.iter().find(|x| x.starts_with("--") && *x != "--json" && !x.starts_with("--fresh")) {
         anyhow::bail!("screenshot: unknown option {x} (x86sim screenshot [OUT.png] [DIV] [--fresh[=MS]] [--json])");
     }
