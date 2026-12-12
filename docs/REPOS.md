@@ -114,7 +114,7 @@ this repo the commits it pins.
 
 ```sh
 git clone git@github.com:x86sim/x86sim.git && cd x86sim
-make submodules     # external/darling (recursive, x86sim branches), external/dynarmic and external/metal2vulkan
+make submodules     # external/darling and external/dynarmic (recursive, x86sim branches), external/metal2vulkan
 # our Darling submodules are checked out detached at the x86sim commits; to work on them:
 for d in xnu darlingserver libkqueue iokitd libplatform libpthread dyld libunwind objc4 sqlite; do
   git -C external/darling/src/external/$d checkout x86sim
@@ -129,6 +129,30 @@ git -C external/darling checkout x86sim; git -C external/metal2vulkan checkout x
 3. In this repo: `git add external/darling` (or `external/metal2vulkan`), commit, push `main`.
 
 After `.gitmodules` changes in an existing checkout run `git submodule sync --recursive`.
+
+## What x86Sim builds of Darling
+
+`make submodules` and CI fetch through `build/submodules.sh`, which leaves out the nested submodules no build step reads:
+darling's `src/external/dynarmic` (not built: `WITH_DYNARMIC`) and `xcbuild` (its `add_subdirectory` is commented out),
+the Swift overlays' sources (`swift-foundation`, `swift-cmark`, `swift-crypto`, `swift-log`, `swift-runtime-headers`,
+`OpenSwiftUI`, `OpenAttributeGraph`, `OpenCombine`, `OpenCoreGraphics`, `OpenObservation`, `OpenRenderBox`) and
+darling-swift's AssetKit vendor dir, darling-metal's `deps/indium` (Metal is off), darling-nghttp2's `third-party`
+(only `lib/` is built), and dynarmic's `catch`, `biscuit`, `oaknut` and zydis's own `zycore` (tests off; x86-64 only).
+
+`build/darling-options.sh` gives Darling's CMake options (the Makefile and the release build use it). Nothing in
+x86Sim, its boot or `x86sim dev` uses what they leave out, which is also not shipped in the AppImage:
+
+- `COMPONENTS=cli,gui_frameworks,gui_stubs`: Darling's `stock` without Python 2.7 (with pyobjc), Ruby and Perl (about
+  235 MB installed). CocoaPods runs on its own Ruby, lldb on a Linux Python.
+- `DARLING_OMIT_UNITS` (our fork): libressl 2.2.9, 2.5.5 and 2.6.5 (Darling's own note: used by nothing it builds),
+  vim, bind9, openssh, groff, man, screen, nano, mail_cmds, cups and dbuskit.
+- `DARLING_APPS=OFF` (our fork): TextEdit, Console, Chess, iTerm, System Preferences and its panes.
+  `DARLING_HOST_TESTS=OFF` (our fork): the host tests of Darling's build tools.
+- `SWIFT_TOOLCHAIN=OFF`, `DARLING_ASSETKIT=OFF`: no Swift overlays (their submodules are not fetched). Without them
+  Darling has no Combine.framework, as before: a build machine never had the Swift toolchain they need.
+
+The gui and stub frameworks stay: Cocotron's AppKit (which `x86sim dev` runs macOS tools on) links UIFoundation and
+other stubs, and the prebuilt Swift overlays link them too.
 
 ## Pulling upstream into x86sim
 

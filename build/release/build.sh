@@ -28,16 +28,18 @@ step() { echo "== $1 ($(( $(date +%s) - t0 )) s)"; }
 for s in $STEPS; do case $s in
 darling)
 	step "darling: configure"
+	set --   # Darling as x86Sim uses it: build/darling-options.sh
+	while IFS= read -r o; do set -- "$@" "$o"; done <<-EOF
+	$("$X/build/darling-options.sh" --args)
+	EOF
 	[ -f "$DB/build.ninja" ] || cmake -S "$X/external/darling" -B "$DB" -G Ninja \
 		-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-		-DCMAKE_INSTALL_PREFIX="$PREFIX" -DTARGET_i386=OFF -DCOMPONENTS=stock -DENABLE_METAL=OFF \
-		-DCMAKE_C_FLAGS=-fno-objc-constant-literals -DCMAKE_CXX_FLAGS=-fno-objc-constant-literals -DDARLING_ASSETKIT=OFF \
-		${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache} > "$OUT/dconfigure.log" 2>&1 \
+		-DCMAKE_INSTALL_PREFIX="$PREFIX" -DTARGET_i386=OFF -DENABLE_METAL=OFF \
+		-DCMAKE_C_FLAGS=-fno-objc-constant-literals -DCMAKE_CXX_FLAGS=-fno-objc-constant-literals \
+		${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache} "$@" > "$OUT/dconfigure.log" 2>&1 \
 		|| { tail -40 "$OUT/dconfigure.log"; exit 1; }
-	# darling-swift's AssetKit library is not shipped: nothing in x86Sim uses it (x86sim dev's actool builds its own
-	# AssetKit on the user's machine); a build dir configured before the option existed is switched off too
-	grep -q '^DARLING_ASSETKIT:BOOL=OFF' "$DB/CMakeCache.txt" || cmake -DDARLING_ASSETKIT=OFF "$DB" >> "$OUT/dconfigure.log" 2>&1 \
-		|| { tail -40 "$OUT/dconfigure.log"; exit 1; }
+	# a build dir configured before with other options is switched over
+	"$X/build/darling-options.sh" "$DB" >> "$OUT/dconfigure.log" 2>&1 || { tail -40 "$OUT/dconfigure.log"; exit 1; }
 	step "darling: build"
 	ninja -C "$DB" -j"$JOBS" > "$OUT/dbuild.log" 2>&1 || { grep -E 'FAILED|error:' "$OUT/dbuild.log" | head -30; tail -20 "$OUT/dbuild.log"; exit 1; }
 	step "darling: install (DESTDIR)"
@@ -45,6 +47,8 @@ darling)
 	DESTDIR=$DEST ninja -C "$DB" install > "$OUT/dinstall.log" 2>&1 || { tail -30 "$OUT/dinstall.log"; exit 1; }
 	# as tools/debug/dinstall.sh
 	mkdir -p "$DEST$PREFIX/libexec/darling/private/var/tmp" && chmod 1777 "$DEST$PREFIX/libexec/darling/private/var/tmp"
+	# /private/var/log (syslogd, aslmanager): only cups installed it, and cups is not built (build/darling-options.sh)
+	mkdir -p "$DEST$PREFIX/libexec/darling/private/var/log"
 	python3 -I "$X/tools/debug/set_macho_platform.py" "$DEST$PREFIX/libexec/darling/usr/lib/darling/libkqueue_sim.dylib" >/dev/null
 	;;
 arm64jit)
