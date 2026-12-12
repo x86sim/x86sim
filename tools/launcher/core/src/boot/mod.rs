@@ -395,6 +395,11 @@ impl Boot {
             prep::icon_state(&dev.join("data/Library/SpringBoard"), &sim_var(&senv, "SIMULATOR_LEGACY_ASSET_SUFFIX"), &self.runtime.join("System/Library/CoreServices/SpringBoard.app"))?;
         }
         prep::accessibility_off(&dev.join("data/Library/Preferences/com.apple.Accessibility.plist"))?;
+        // VoiceOver a test turned on (XCUIDevice voiceOverService) and left on: it cannot run here (core axreset.rs)
+        let vo = crate::axreset::clear_offline(&dev)?;
+        if !vo.is_empty() {
+            info!("VoiceOver preferences left on by automation cleared ({})", vo.join(", "));
+        }
         let udid = sim_var(&senv, "SIMULATOR_UDID");
         let lsim_log = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{udid}/launchd.log"));
         for s in ["", ".1", ".2"] {

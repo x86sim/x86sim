@@ -109,7 +109,7 @@ Darling's `bin/darling` must be setuid root and its prefix is fixed; an AppImage
   starts as usual (overlay mounts are allowed in a user namespace since Linux 5.11). Tested: a phone (iPhone 17,
   iOS 27.2) booted to the home screen, GPU rendering, from a fresh data dir (first boot stalled once as usual, the
   second reached home). Differences seen so far: launchd's domain is `user/0` instead of `user/<uid>`; darlingserver
-  can't raise its FD limit above the hard limit or renice itself to -10 (warnings). Inside the namespace `/opt` shows
+  can't raise its FD limit above the hard limit or renice itself to -10 (warnings). Apps and the XCTest agent drop the file-permission capabilities that uid 0 has there (linux/arm64jit `drop_dac_caps`, #297), so POSIX modes deny them as on Apple's simulator; the runtime's daemons keep them. Inside the namespace `/opt` shows
   only `x86sim/` (the host's other `/opt` entries are hidden from Darling, not from Linux).
   **Not available** where unprivileged user namespaces are blocked: Ubuntu 23.10+ (AppArmor
   `kernel.apparmor_restrict_unprivileged_userns=1`), hardened kernels, some containers. AppRun probes what the mode

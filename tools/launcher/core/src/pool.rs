@@ -1210,6 +1210,10 @@ pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], w
                 Err(e) => say(&format!("{}: uninstall {a}: {e:#}", d.name)),
             }
         }
+        // VoiceOver a test turned on and left on (core axreset.rs; restart and erase clear it at boot)
+        if let Err(e) = crate::axreset::clear(&d.dir) {
+            say(&format!("{}: VoiceOver preferences: {e:#}", d.name));
+        }
         crate::hid::Hid::new(&d.sock).press_for("home", 100);
     };
     match mode {
