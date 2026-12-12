@@ -7,7 +7,7 @@
 //!    Linux one (its module maps collide with the iOS SDK's). <base>/toolchain is a view with copies of lldb, lldb-dap
 //!    and liblldb (reflinks where the file system has them) whose usr/lib/swift is the Darwin resource dir.
 use crate::aot::repo_root;
-use crate::dev::{dev_home, sdk_bundle, which};
+use crate::dev::{dev_home, sdk_bundle};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -92,8 +92,10 @@ pub fn sim_sdk(platform: &str) -> Option<PathBuf> {
 pub fn toolchains() -> Vec<PathBuf> {
     let mut c: Vec<PathBuf> = std::env::var_os("X86SIM_SWIFT_TOOLCHAIN").map(|t| PathBuf::from(t).join("usr")).into_iter().collect();
     c.push(dev_home().join("swift/usr"));
-    if let Some(sw) = which("swift") {
-        c.extend(realpath(&sw).parent().and_then(Path::parent).map(Path::to_path_buf));
+    // the swift on PATH: through toolchain_root(), which sees through a proxy such as swiftly's (its swift is a link
+    // to the swiftly binary, whose parent's parent is no toolchain)
+    if let Ok(root) = crate::dev::setup::sdk::toolchain_root() {
+        c.push(root.join("usr"));
     }
     c.extend(["/usr/lib/swift/usr", "/usr/share/swift/usr", "/opt/swift/usr"].map(PathBuf::from));
     let mut out: Vec<PathBuf> = vec![];
