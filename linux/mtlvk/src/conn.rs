@@ -548,6 +548,7 @@ impl Enc {
 /// x86Sim: where a VRAM render target's texels go back to: the IOSurface's buffer, at the plane's offset and pitch.
 struct Proxy {
     buf: Buffer,
+    buf_id: u64,
     offset: u64,
     bpr: u64,
 }
@@ -590,7 +591,11 @@ pub struct State {
     /// surface (it was kept for good: 8 full-screen surfaces, ~100 MB of VRAM, after Settings and Maps).
     proxy_keys: HashMap<u64, VramKey>,
     buf_keys: HashMap<u64, (u64, u64, u64)>,
+    /// Backing buffer ID of each `TEX_NEW_BUF` texture (and views of it), for selective remote mirror sync.
+    tex_buf: HashMap<u64, u64>,
     written: RefCell<std::collections::BTreeSet<u64>>,
+    /// Remote-mirrored buffer IDs potentially written during the current `cb_commit`.
+    cb_written_bufs: RefCell<std::collections::BTreeSet<u64>>,
     stats_seen: u32,
     /// x86Sim RAM 2: what each buffer/texture id is and roughly how many bytes of its own memory it holds
     /// ([`Kind`]), for the `mtlvk stats:` line.
@@ -773,7 +778,9 @@ impl State {
             shared_vram: HashMap::new(),
             proxy_keys: HashMap::new(),
             buf_keys: HashMap::new(),
+            tex_buf: HashMap::new(),
             written: Default::default(),
+            cb_written_bufs: Default::default(),
             stats_seen: 0,
             kinds: HashMap::new(),
             conn: 0,
@@ -784,11 +791,22 @@ impl State {
     }
 
     /// x86Sim: note that a command writes texture `id` (a proxied one is copied back at the end of the command
-    /// buffer).
+    /// buffer, and its backing buffer is synced back to a remote bridge if mirrored).
     fn mark(&self, id: u64) {
-        let id = *self.proxy_views.get(&id).unwrap_or(&id);
-        if self.proxies.contains_key(&id) {
-            self.written.borrow_mut().insert(id);
+        if id == 0 {
+            return;
+        }
+        let root = *self.proxy_views.get(&id).unwrap_or(&id);
+        if self.proxies.contains_key(&root) {
+            self.written.borrow_mut().insert(root);
+        } else if let Some(&buf_id) = self.tex_buf.get(&id) {
+            self.mark_buf_written(buf_id);
+        }
+    }
+
+    fn mark_buf_written(&self, id: u64) {
+        if id != 0 && self.remote_mirrors.contains_key(&id) {
+            self.cb_written_bufs.borrow_mut().insert(id);
         }
     }
 
@@ -893,6 +911,7 @@ impl State {
                 self.proxies.remove(&id);
                 self.proxy_views.remove(&id);
                 self.buf_keys.remove(&id);
+                self.tex_buf.remove(&id);
                 // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
                 self.lib_bytes.remove(&id);
                 self.func_src.remove(&id);
@@ -1482,7 +1501,8 @@ impl State {
                     if self.log {
                         eprintln!("mtlvk: texture {id:#x}: drawn in VRAM, copied to the surface after each command buffer");
                     }
-                    self.proxies.insert(id, Proxy { buf: b, offset, bpr });
+                    self.proxies.insert(id, Proxy { buf: b, buf_id: buf, offset, bpr });
+                    self.tex_buf.insert(id, buf);
                     let rid = v.gpu_resource_id().to_bits();
                     self.objs.insert(id, Obj::Tex(v));
                     self.kinds.insert(id, (Kind::TexProxy, 0));
@@ -1492,6 +1512,7 @@ impl State {
             }
         }
         let t = self.indexed(id, desc.pixel_format, desc.usage, |_, i| b.new_texture(&desc, i, offset, bpr).map_err(err("buffer new_texture")))?;
+        self.tex_buf.insert(id, buf);
         let rid = t.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
@@ -1510,6 +1531,9 @@ impl State {
         let root = *self.proxy_views.get(&parent).unwrap_or(&parent);
         if self.proxies.contains_key(&root) {
             self.proxy_views.insert(id, root);
+        }
+        if let Some(&buf_id) = self.tex_buf.get(&parent) {
+            self.tex_buf.insert(id, buf_id);
         }
         let pf = PixelFormat::try_from(pf).map_err(err("pixel format"))?;
         let tt = TextureType::try_from(ttype).map_err(err("texture type"))?;
@@ -1783,6 +1807,7 @@ impl State {
         let mut dumps: Vec<(String, Buffer)> = Vec::new();
         let mut npass = 0u32;
         let mut sum = crate::hang::Summary::default();
+        self.cb_written_bufs.borrow_mut().clear();
         for _ in 0..count {
             let (kind, size) = (r.u32(), r.u32());
             let body = r.bytes(size as usize);
@@ -1906,6 +1931,7 @@ impl State {
                     let (w, h) = (v.descriptor().width, v.descriptor().height);
                     let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
                     r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                    self.mark_buf_written(p.buf_id);
                 }
             }
             be.end_encoding();
@@ -1917,7 +1943,11 @@ impl State {
         for m in &mirrors {
             m.to_gpu();
         }
-        let remote_mirrors: Vec<(u64, Arc<Mutex<RemoteMirror>>)> = self.remote_mirrors.iter().map(|(&bid, m)| (bid, m.clone())).collect();
+        let cb_written = std::mem::take(&mut *self.cb_written_bufs.borrow_mut());
+        let remote_mirrors: Vec<(u64, Arc<Mutex<RemoteMirror>>)> = cb_written
+            .into_iter()
+            .filter_map(|bid| self.remote_mirrors.get(&bid).map(|m| (bid, m.clone())))
+            .collect();
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2102,6 +2132,7 @@ impl State {
         match kind {
             C_COPY_BB => {
                 let (s, so, d, dof, n) = (c.u64(), c.u64(), c.u64(), c.u64(), c.u64());
+                self.mark_buf_written(d);
                 enc.copy_from_buffer_to_buffer(self.buf(s)?, so, self.buf(d)?, dof, n).map_err(err("copy buffer"))?;
             }
             C_COPY_BT => {
@@ -2123,6 +2154,7 @@ impl State {
                 let origin = origin3(c.u64(), c.u64(), c.u64());
                 let size = origin3(c.u64(), c.u64(), c.u64());
                 let (d, dof, bpr, bpi) = (c.u64(), c.u64(), c.u64(), c.u64());
+                self.mark_buf_written(d);
                 let layout = BufferLayout { offset: dof, bytes_per_row: bpr, bytes_per_image: bpi };
                 enc.copy_from_texture_to_buffer(self.tex(s)?, place(slice, level, origin), size, self.buf(d)?, layout).map_err(err("copy texture to buffer"))?;
             }
@@ -2142,10 +2174,12 @@ impl State {
             }
             C_FILL => {
                 let (b, start, len, v) = (c.u64(), c.u64(), c.u64(), c.u32());
+                self.mark_buf_written(b);
                 enc.fill_buffer(self.buf(b)?, start..start + len, v as u8).map_err(err("fill"))?;
             }
             _ => {
                 let t = c.u64();
+                self.mark(t);
                 if KNOBS.log_passes {
                     eprintln!("mtlvk: blit kind {kind} texture {t:#x}");
                 }
@@ -2168,6 +2202,7 @@ impl State {
             }
             C_CS_BUFFER => {
                 let (b, off, index) = (c.u64(), c.u64(), c.u32());
+                self.mark_buf_written(b);
                 let b = if b == 0 { None } else { Some(self.buf(b)?) };
                 enc.set_buffer(b, off, index).map_err(e)?;
             }
@@ -2227,8 +2262,15 @@ impl State {
                 enc.memory_barrier();
             }
             C_CS_USE => {
-                let (res, usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                let usage = resource_usage(usage);
+                let (res, usage_bits, is_tex) = (c.u64(), c.u32(), c.u32());
+                if usage_bits & 2 != 0 {
+                    if is_tex != 0 {
+                        self.mark(res);
+                    } else {
+                        self.mark_buf_written(res);
+                    }
+                }
+                let usage = resource_usage(usage_bits);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
                 enc.use_resource(r, usage).map_err(e)?;
             }
@@ -2301,6 +2343,7 @@ impl State {
             }
             C_RE_BUFFER => {
                 let (b, off, stage, index) = (c.u64(), c.u64(), c.u32(), c.u32());
+                self.mark_buf_written(b);
                 BOUND.with(|m| {
                     m.borrow_mut().insert((stage, index), (b, off));
                 });
@@ -2340,17 +2383,21 @@ impl State {
                 if stage == 0 { enc.set_vertex_bytes(bytes, index) } else { enc.set_fragment_bytes(bytes, index) }.map_err(e)?;
             }
             C_RE_TEXTURE => {
-                let (t, stage, index) = (c.u64(), c.u32(), c.u32());
+                let (t_id, stage, index) = (c.u64(), c.u32(), c.u32());
                 if KNOBS.log_passes {
-                    let dims = if t == 0 {
+                    let dims = if t_id == 0 {
                         String::new()
                     } else {
-                        self.tex(t).map(|x| format!(" {}x{} f{}", x.descriptor().width, x.descriptor().height, x.descriptor().pixel_format.as_raw())).unwrap_or_default()
+                        self.tex(t_id).map(|x| format!(" {}x{} f{}", x.descriptor().width, x.descriptor().height, x.descriptor().pixel_format.as_raw())).unwrap_or_default()
                     };
-                    eprintln!("mtlvk:   texture {t:#x} stage {stage} index {index}{dims}");
+                    eprintln!("mtlvk:   texture {t_id:#x} stage {stage} index {index}{dims}");
                 }
-                let t = if t == 0 { None } else { Some(self.tex(t)?) };
+                let t = if t_id == 0 { None } else { Some(self.tex(t_id)?) };
                 if let Some(t) = t {
+                    let u = t.descriptor().usage;
+                    if u.is_empty() || u.contains(TextureUsage::SHADER_WRITE) {
+                        self.mark(t_id);
+                    }
                     if SAMPLED_MATCH.with(|c| c.get()) {
                         SAMPLED.with(|v| v.borrow_mut().push((t.clone(), 0)));
                     }
@@ -2461,8 +2508,15 @@ impl State {
                 }
             }
             C_RE_USE => {
-                let (res, usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                let usage = resource_usage(usage);
+                let (res, usage_bits, is_tex) = (c.u64(), c.u32(), c.u32());
+                if usage_bits & 2 != 0 {
+                    if is_tex != 0 {
+                        self.mark(res);
+                    } else {
+                        self.mark_buf_written(res);
+                    }
+                }
+                let usage = resource_usage(usage_bits);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
                 enc.use_resource(r, usage).map_err(e)?;
             }

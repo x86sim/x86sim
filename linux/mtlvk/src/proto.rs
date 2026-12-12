@@ -208,6 +208,114 @@ fn diff_dirty_pages_with_max(cur: &[u8], shadow: &mut [u8], max_chunk: usize, mu
     }
 }
 
+/// Extracts the buffer and texture IDs referenced by a `CB_COMMIT` payload so the Unix <-> TCP
+/// bridge only scans dirty pages for resources touched by this command buffer instead of every
+/// live buffer on the connection. Returns `None` if an unknown command kind is encountered so the
+/// caller can fall back to scanning all mirrored buffers.
+#[cfg(any(unix, test))]
+pub fn collect_cb_refs(cb_payload: &[u8]) -> Option<(Vec<u64>, Vec<u64>)> {
+    let mut r = Rd::new(cb_payload);
+    let _queue = r.u64();
+    let _cb = r.u64();
+    let count = r.u32();
+    let _pad = r.u32();
+    if r.short {
+        return None;
+    }
+    let mut bufs = Vec::new();
+    let mut texes = Vec::new();
+    let push = |v: &mut Vec<u64>, id: u64| {
+        if id != 0 && !v.contains(&id) {
+            v.push(id);
+        }
+    };
+    for _ in 0..count {
+        let (kind, size) = (r.u32(), r.u32());
+        let body = r.bytes(size as usize);
+        if r.short {
+            return None;
+        }
+        let mut c = Rd::new(body);
+        match kind {
+            C_COPY_BB => {
+                let (src, _so, dst) = (c.u64(), c.u64(), c.u64());
+                push(&mut bufs, src);
+                push(&mut bufs, dst);
+            }
+            C_COPY_BT => {
+                let src = c.u64();
+                let _ = c.bytes(6 * 8); // so, bpr, bpi, w, h, d
+                let dst = c.u64();
+                push(&mut bufs, src);
+                push(&mut texes, dst);
+            }
+            C_COPY_TB => {
+                let src = c.u64();
+                let _ = c.bytes(8 + 6 * 8); // slice, level, origin[3], size[3]
+                let dst = c.u64();
+                push(&mut texes, src);
+                push(&mut bufs, dst);
+            }
+            C_COPY_TT => {
+                let src = c.u64();
+                let _ = c.bytes(8 + 6 * 8); // ss, sl, so[3], sz[3]
+                let dst = c.u64();
+                push(&mut texes, src);
+                push(&mut texes, dst);
+            }
+            C_FILL => push(&mut bufs, c.u64()),
+            C_MIPMAPS => push(&mut texes, c.u64()),
+            C_RENDER_PASS => {
+                // MAX_COLOR + depth + stencil attachments, 80 bytes each: tex at +0, resolve at +64.
+                const REC: usize = 8 + 6 * 4 + 4 * 8 + 8 + 4 + 4;
+                for i in 0..(MAX_COLOR + 2) {
+                    let base = i * REC;
+                    if base + REC > body.len() {
+                        break;
+                    }
+                    let t = u64::from_le_bytes(body[base..base + 8].try_into().unwrap());
+                    let rt = u64::from_le_bytes(body[base + 64..base + 72].try_into().unwrap());
+                    push(&mut texes, t);
+                    push(&mut texes, rt);
+                }
+            }
+            C_SIGNAL | C_WAIT => {}
+            C_CS_BUFFER | C_RE_BUFFER => push(&mut bufs, c.u64()),
+            C_CS_TEXTURE | C_RE_TEXTURE => push(&mut texes, c.u64()),
+            C_CS_USE | C_RE_USE => {
+                let (res, _usage, is_tex) = (c.u64(), c.u32(), c.u32());
+                if is_tex != 0 {
+                    push(&mut texes, res);
+                } else {
+                    push(&mut bufs, res);
+                }
+            }
+            C_CS_DISPATCH_INDIRECT => push(&mut bufs, c.u64()),
+            C_RE_DRAW_INDEXED => {
+                let _ = c.bytes(16); // prim, count, itype, inst
+                push(&mut bufs, c.u64());
+            }
+            C_RE_DRAW_INDIRECT => {
+                let _ = c.bytes(8); // prim, pad
+                push(&mut bufs, c.u64());
+            }
+            C_RE_DRAW_INDEXED_INDIRECT => {
+                let _ = c.bytes(8); // prim, itype
+                let xb = c.u64();
+                let _xoff = c.u64();
+                let ib = c.u64();
+                push(&mut bufs, xb);
+                push(&mut bufs, ib);
+            }
+            C_CS_BEGIN | C_CS_PIPELINE | C_CS_BYTES | C_CS_SAMPLER | C_CS_TGMEM | C_CS_DISPATCH | C_CS_BARRIER | C_CS_END | C_CS_BUFFER_OFFSET | C_CS_STAGE_IN_REGION | C_RE_PIPELINE
+            | C_RE_BYTES | C_RE_SAMPLER | C_RE_BUFFER_OFFSET | C_RE_VIEWPORT | C_RE_SCISSOR | C_RE_CULL | C_RE_WINDING | C_RE_FILL | C_RE_DEPTH_BIAS | C_RE_STENCIL_REF | C_RE_BLEND_COLOR
+            | C_RE_DSS | C_RE_DEPTH_CLIP | C_RE_DRAW | C_RE_END | C_RE_VIEWPORTS | C_RE_SCISSORS => {}
+            _ => return None,
+        }
+    }
+    Some((bufs, texes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +351,37 @@ mod tests {
         let mut again = 0usize;
         diff_dirty_pages(&cur, &mut shadow, |_, _| again += 1);
         assert_eq!(again, 0);
+    }
+
+    #[test]
+    fn collect_cb_refs_finds_buffers_and_textures() {
+        let mut cmds = Wr::default();
+        // C_COPY_BB: buf 10 -> buf 20
+        let mut bb = Wr::default();
+        bb.u64(10).u64(0).u64(20).u64(0).u64(64);
+        cmds.u32(C_COPY_BB).u32(bb.0.len() as u32).bytes(&bb.0);
+        // C_RE_TEXTURE: tex 30
+        let mut rt = Wr::default();
+        rt.u64(30).u32(1).u32(0);
+        cmds.u32(C_RE_TEXTURE).u32(rt.0.len() as u32).bytes(&rt.0);
+        // C_CS_USE: buf 40 (write)
+        let mut cu = Wr::default();
+        cu.u64(40).u32(2).u32(0);
+        cmds.u32(C_CS_USE).u32(cu.0.len() as u32).bytes(&cu.0);
+        // C_RE_DRAW_INDEXED: index buffer 50
+        let mut di = Wr::default();
+        di.u32(3).u32(6).u32(0).u32(1).u64(50).u64(0).i32(0).u32(0);
+        cmds.u32(C_RE_DRAW_INDEXED).u32(di.0.len() as u32).bytes(&di.0);
+
+        let mut cb = Wr::default();
+        cb.u64(1).u64(2).u32(4).u32(0).bytes(&cmds.0);
+        let (bufs, texes) = collect_cb_refs(&cb.0).unwrap();
+        assert_eq!(bufs, vec![10, 20, 40, 50]);
+        assert_eq!(texes, vec![30]);
+
+        // Unknown command kind returns None so callers fall back safely.
+        let mut bad = Wr::default();
+        bad.u64(1).u64(2).u32(1).u32(0).u32(9999).u32(0);
+        assert!(collect_cb_refs(&bad.0).is_none());
     }
 }

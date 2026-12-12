@@ -283,6 +283,19 @@ impl BridgeConn {
         Ok(())
     }
 
+    fn push_dirty_ids(&self, tcp: &mut TcpStream, ids: &[u64]) -> std::io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &id in ids {
+            if let Some(m) = map.get_mut(&id) {
+                Self::push_dirty_buf(tcp, id, m)?;
+            }
+        }
+        Ok(())
+    }
+
     fn run_tcp_to_unix(&self, mut tcp: TcpStream, mut unix: UnixStream) {
         while let Ok((op, seq, body)) = recv_frame(&mut tcp) {
             if op == EV_BUF_SYNC && body.len() >= 24 {
@@ -307,6 +320,9 @@ impl BridgeConn {
 
     fn run_unix_to_tcp(&self, mut unix: UnixStream, mut tcp: TcpStream) {
         let unix_fd = unix.as_raw_fd();
+        // Maps each TEX_NEW_BUF texture (and views of it) to its backing buffer ID so CB_COMMIT
+        // only scans dirty pages for buffers referenced by that command buffer.
+        let mut tex_buf: HashMap<u64, u64> = HashMap::new();
         while let Ok((hdr, passed)) = crate::conn::recv_header(unix_fd) {
             // SAFETY: `recv_header` received this fd via SCM_RIGHTS; we own it exclusively.
             let fd = passed.map(|f| unsafe { OwnedFd::from_raw_fd(f) });
@@ -364,19 +380,41 @@ impl BridgeConn {
             drop(fd);
 
             if op == TEX_NEW_BUF && body.len() >= 16 {
+                let tex_id = u64::from_le_bytes(body[0..8].try_into().unwrap());
                 let buf_id = u64::from_le_bytes(body[8..16].try_into().unwrap());
+                tex_buf.insert(tex_id, buf_id);
                 let mut map = self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(m) = map.get_mut(&buf_id) {
                     if Self::push_dirty_buf(&mut tcp, buf_id, m).is_err() {
                         break;
                     }
                 }
+            } else if op == TEX_VIEW && body.len() >= 16 {
+                let tex_id = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                let parent_id = u64::from_le_bytes(body[8..16].try_into().unwrap());
+                if let Some(&buf_id) = tex_buf.get(&parent_id) {
+                    tex_buf.insert(tex_id, buf_id);
+                }
             } else if op == CB_COMMIT {
-                if self.push_all_dirty(&mut tcp).is_err() {
+                let ok = match collect_cb_refs(&body) {
+                    Some((mut bufs, texes)) => {
+                        for t in texes {
+                            if let Some(&b) = tex_buf.get(&t) {
+                                if !bufs.contains(&b) {
+                                    bufs.push(b);
+                                }
+                            }
+                        }
+                        self.push_dirty_ids(&mut tcp, &bufs).is_ok()
+                    }
+                    None => self.push_all_dirty(&mut tcp).is_ok(),
+                };
+                if !ok {
                     break;
                 }
             } else if op == OBJ_DEL && body.len() >= 8 {
                 let id = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                tex_buf.remove(&id);
                 self.mirrors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
             }
 
@@ -610,10 +648,12 @@ eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         let mut r = Rd::new(&rep);
         assert_eq!((r.i32(), r.u32(), r.u64()), (0, 0, 0xDEAD_BEEF));
 
-        // Client mutates page 2 in its mmap and commits a command buffer.
+        // Client mutates page 2 in its mmap and commits a command buffer referencing buf 42.
         mem[SYNC_PAGE * 2..SYNC_PAGE * 2 + 8].fill(0x22);
+        let mut use_cmd = Wr::default();
+        use_cmd.u64(42).u32(1 | 2).u32(0);
         let mut cb = Wr::default();
-        cb.u64(1).u64(99).u32(0).u32(0);
+        cb.u64(1).u64(99).u32(1).u32(0).u32(C_CS_USE).u32(use_cmd.0.len() as u32).bytes(&use_cmd.0);
         send_frame(&mut client, CB_COMMIT, 0, &cb.0).unwrap();
 
         // Client must receive EV_CB_DONE directly (EV_BUF_SYNC is intercepted by the bridge),
