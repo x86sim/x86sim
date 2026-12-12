@@ -285,7 +285,7 @@ Apple Account (`x86sim account help`; the hub's Settings › Apple Account)
                        and the dev toolchain's signing (xtool, signed in with it)
   account download-xcode [VERSION]
                        Xcode.xip from developer.apple.com (resumable, Apple's signature checked), then the dev SDK
-                       and the device types from it
+                       and the device types from it; signs in first when not signed in or Apple ended the sign-in
 
 Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test, x86sim ctl boot)
   limits [--json]      host-wide limits and their use: devices running / X86SIM_MAX_DEVICES, free memory /

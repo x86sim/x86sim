@@ -209,8 +209,10 @@ Notes per toolchain:
 > outside those terms, which could put your Apple Developer Program membership at risk. To be completely safe, build
 > and ship releases on Apple hardware: a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners,
 > Codemagic, Bitrise, ...) does it without a Mac of your own, and x86Sim stays for developing and testing. Every
-> store or notarized build prints this notice. The MCP `dev_ship` tool refuses one unless the call has
-> `accept_risk: true`, which agents pass only after the user accepts the risk, and returns the notice as `notice`. *This is not
+> store or notarized build, upload and publish prints this notice and goes on only once you accept the risk: a `y`
+> at the prompt, or `X86SIM_SHIP_ACCEPT_RISK=1` for a script or CI run (without a terminal and without it, the
+> command stops with exit 1). The MCP `dev_ship` tool refuses one unless the call has `accept_risk: true`, which
+> agents pass only after the user accepts the risk, and returns the notice as `notice`. *This is not
 > legal advice.*
 
 - **Run on a device**: `x86sim dev device` (core `dev/device/`) builds, signs, installs and launches the app on an
@@ -278,20 +280,28 @@ One sign-in serves Xcode downloads and the dev toolchain's signing: `x86sim acco
 (`tools/launcher/core/src/account.rs`) and the launcher's Settings > Apple Account.
 
 ```sh
+x86sim account agree                         # Apple's SDK terms (Apple-branded computers only), agreed to once
 x86sim account login me@example.com          # password (no echo, never stored) and a two-factor code
 x86sim account login                         # also signs xtool in with the same password entry, once
-x86sim account status                        # who is signed in, what it can do, when it needs renewing
+x86sim account status                        # who is signed in, what it can do, when it signs in again
 x86sim account download-xcode --list         # the Xcode releases this account can download
 x86sim account download-xcode 27.2           # Xcode.xip (resumable), checked, then the SDK and the rest from it
 x86sim account verify-xip Xcode_27.2.xip     # only the check
 x86sim account logout
 ```
 
+- **Apple's terms.** Apple's Xcode and Apple SDKs Agreement allows Xcode and Apple's SDKs only on Apple-branded
+  computers ([the agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)). The sign-in and the download wait until
+  that has been agreed to once: `x86sim account agree` (`--yes`, or `X86SIM_ACCEPT_APPLE_TERMS=1`, for scripts), a
+  question at the terminal, or I agree in the hub's Settings › Apple Account and Download Xcode dialog. The date goes
+  into `~/.config/x86sim/apple-terms.json` and `account status`.
 - **Sign-in.** Apple's web sign-in for developer.apple.com (idmsa.apple.com): SRP-6a with SHA-256, the password
   stretched with PBKDF2. Apple gets only the SRP proof; the password never leaves the process and is not stored.
   Two-factor is the code Apple pushes to the account's trusted devices, or an SMS (`sms` at the prompt). The session
   (cookies) goes into the Secret Service keyring (`secret-tool`), else a 0600 file under `~/.config/x86sim`. The
-  account holder's name is neither kept nor shown.
+  account holder's name is neither kept nor shown. Only downloads need it: Apple ends the session after about a day,
+  and `download-xcode` (or the hub's Download Xcode) then signs in again, with the password only while this computer
+  is trusted (no code until the date `status` shows). Signing (xtool) keeps its own sign-in, good for about a year.
 - **Xcode download.** `download-xcode` takes the release from developer.apple.com's download list, downloads the
   `.xip` with curl into your download folder (a `.part` file resumes) and checks it before use: its size, the xar
   table of contents' checksum, Apple's signature (the certificate chain up to Apple Root CA, pinned by fingerprint)
@@ -299,7 +309,8 @@ x86sim account logout
   frameworks come with it), takes Apple's simulator parts the phones run (SimulatorHID, CoreSimulatorBridge, into
   `~/.local/share/x86sim/applesim`) and xcresulttool, Xcode's 3D device models (the iPhone Duo's, into
   `~/.local/share/x86sim/devicemodels`) and compares Xcode's device types with x86Sim's (`--update-devicetypes` writes
-  `cli/lib`). The `.xip` is kept unless `--delete-xip`.
+  `cli/lib`). The `.xip` is kept unless `--delete-xip`; one already in the folder (same size) is checked and used
+  again, not downloaded again.
 - **Signing.** xtool cannot use the web session: Apple's developer services want a GrandSlam token. `login`
   drives xtool's own password sign-in once from the same password entry (and a second code if Apple asks), so the
   user signs in once. `x86sim dev auth` is xtool's sign-in by itself.

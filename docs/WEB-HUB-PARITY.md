@@ -101,7 +101,7 @@ has = the same feature, partial = some of it, missing = not there. "core" names 
 |---|---|---|
 | Hub: appearance, live previews, open on start, card size | missing | appearance, open on start; previews and card size dropped with the cards |
 | This computer: GPU helpers running, disk use (measure) | missing | has |
-| Apple Account: sign in (Apple ID, password), 2FA (trusted device code, SMS), sign out, check, xtool signing | missing | has (this machine's browser, or the owner on their own tailnet; the password is wiped after the SRP proof, never logged) |
+| Apple Account: Apple's SDK terms (I agree, once), sign in (Apple ID, password), 2FA (trusted device code, SMS), sign out, check, xtool signing | missing | has (this machine's browser, or the owner on their own tailnet; the password is wiped after the SRP proof, never logged) |
 | Updates: version, channel (stable / pre-release), check, download, restart into the new version | missing | has (the new AppImage's server takes over; devices keep running) |
 | Share: tunnels (Tailscale, Funnel, Cloudflare), links, QR | partial (Share dialog) | has (tunnels in Settings › Remote access, links and QR in the Share dialog; the server itself is the hub, always on) |
 | Resource limits (PR #119) | n/a | web hub only: Settings › Limits (limits.env), a badge on Devices (running of the limit · free memory · load), a Limits fold on the device page |
@@ -123,7 +123,7 @@ has = the same feature, partial = some of it, missing = not there. "core" names 
 | Feature | Before | After |
 |---|---|---|
 | Toolchain rows (Swift, SDK from Xcode .xip, Swift Build, CocoaPods) with Install / Update / Repair / Verify | missing | has |
-| Download Xcode (needs Apple Account) | missing | has |
+| Download Xcode (needs Apple Account) | missing | has (a dialog: Apple's terms and a sign-in first when needed, keep the .xip) |
 | Live setup log, cancel | missing | has |
 | Copy command | missing | has |
 

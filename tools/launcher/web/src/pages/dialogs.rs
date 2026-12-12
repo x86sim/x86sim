@@ -80,9 +80,6 @@ fn AddDevice(onclose: EventHandler<()>) -> Element {
     let pick = if fits.iter().any(|r| r["root"] == rt()) { rt() } else { fits.iter().find(|r| r["preferred"] == true).or(fits.last()).and_then(|r| r["root"].as_str()).unwrap_or("").to_string() };
     let can = m.is_some() && !pick.is_empty() && !busy;
     let pname = m.as_ref().and_then(|m| m["platform_name"].as_str()).unwrap_or("iOS").to_string();
-    let order = ["ios", "tvos", "watchos", "xros"];
-    let mut items: Vec<PickItem> = list.iter().map(|x| PickItem { value: x["name"].as_str().unwrap_or("").into(), label: x["name"].as_str().unwrap_or("").into(), group: x["platform_name"].as_str().unwrap_or("").into(), ..Default::default() }).collect();
-    items.sort_by_key(|i| order.iter().position(|p| list.iter().find(|x| x["name"] == i.value.as_str()).is_some_and(|x| x["platform"] == *p)).unwrap_or(9));
     let (m_c, pick_c) = (m.clone(), pick.clone());
     let create = move |_| {
         let Some(m) = m_c.clone() else { return };
@@ -93,7 +90,7 @@ fn AddDevice(onclose: EventHandler<()>) -> Element {
     };
     let mm = m.clone();
     rsx! {
-        Modal { title: "Add a device", onclose, busy, onsubmit: create,
+        Modal { title: "Add a device", onclose, busy, onsubmit: create, wide: true,
             footer: rsx! {
                 if busy { Busy { text: "Setting it up…" } }
                 button { class: "btn ghost", r#type: "button", disabled: busy, onclick: move |_| onclose.call(()), "Cancel" }
@@ -103,9 +100,7 @@ fn AddDevice(onclose: EventHandler<()>) -> Element {
             },
             if models.get().is_none() { Busy { text: "Reading…" } } else {
                 div { class: "grid gap-4",
-                    FormField { label: "Model", for_id: "add-model",
-                        Pick { id: "add-model", autofocus: true, items, value: mm.as_ref().and_then(|m| m["name"].as_str()).unwrap_or("").to_string(), onchange: move |v| model.set(v), class: "w-full" }
-                    }
+                    ModelPicker { list: list.clone(), value: mm.as_ref().and_then(|m| m["name"].as_str()).unwrap_or("").to_string(), onchange: move |v| model.set(v) }
                     FormField { label: "{pname} version", for_id: "add-version",
                         {version_field(mm.clone(), pick.clone(), rt, models)}
                     }
@@ -114,6 +109,68 @@ fn AddDevice(onclose: EventHandler<()>) -> Element {
                             "aria-invalid": "{!err.is_empty()}", "aria-describedby": (!err.is_empty()).then_some("add-err") }
                     }
                     if !err.is_empty() { ErrorLine { id: "add-err", text: err.clone() } }
+                }
+            }
+        }
+    }
+}
+
+/// A model's family, as the picker groups and filters them
+fn family(x: &Value) -> &'static str {
+    match x["platform"].as_str() {
+        Some("tvos") => "tv",
+        Some("watchos") => "watch",
+        Some("xros") => "vision",
+        _ if x["name"].as_str().unwrap_or("").starts_with("iPad") => "ipad",
+        _ => "iphone",
+    }
+}
+
+const FAMILIES: [(&str, &str, &str); 5] = [("iphone", "iPhone", "iPhone"), ("ipad", "iPad", "iPad"), ("tv", "TV", "Apple TV"), ("watch", "Watch", "Apple Watch"), ("vision", "Vision", "Apple Vision Pro")];
+
+/// The model to add: a search, the family, and the models (one radio group, by family); a model no installed version
+/// takes says Not downloaded (the version field offers the download)
+#[component]
+fn ModelPicker(list: Vec<Value>, value: String, onchange: EventHandler<String>) -> Element {
+    let mut q = use_signal(String::new);
+    let mut fam = use_signal(|| "all".to_string());
+    let lid = use_id("models");
+    let needle = q().trim().to_lowercase();
+    let shown = |f: &str| -> Vec<Value> {
+        list.iter().filter(|x| family(x) == f && (fam() == "all" || fam() == f) && (needle.is_empty() || x["name"].as_str().unwrap_or("").to_lowercase().contains(&needle) || x["id"].as_str().unwrap_or("").to_lowercase().contains(&needle))).cloned().collect()
+    };
+    let groups: Vec<(&str, Vec<Value>)> = FAMILIES.iter().map(|(k, _, title)| (*title, shown(k))).filter(|(_, v)| !v.is_empty()).collect();
+    let mut seg = vec![("all".to_string(), "All".to_string(), String::new())];
+    seg.extend(FAMILIES.iter().map(|(k, short, _)| (k.to_string(), short.to_string(), String::new())));
+    rsx! {
+        div { class: "grid gap-2",
+            span { class: "text-sm font-medium", id: "{lid}-label", "Model" }
+            div { class: "flex flex-wrap items-center gap-2",
+                input { r#type: "search", class: "input min-w-0 flex-[1_1_12rem]", placeholder: "Search models", "aria-label": "Search models", "aria-controls": "{lid}",
+                    autocomplete: "off", spellcheck: "false", autofocus: true, value: "{q}", oninput: move |e| q.set(e.value()) }
+                Seg { items: seg, value: fam(), label: "Family", onchange: move |f: String| fam.set(f) }
+            }
+            div { id: "{lid}", role: "radiogroup", "aria-labelledby": "{lid}-label", class: "max-h-72 overflow-y-auto rounded-lg border", "data-scroll": "1",
+                if groups.is_empty() { Empty { text: "No model matches" } }
+                for (title, models) in groups {
+                    div { key: "{title}", role: "group", "aria-label": "{title}",
+                        div { class: "sticky top-0 border-b bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400", "aria-hidden": "true", "{title}" }
+                        for x in models {
+                            {
+                                let name = x["name"].as_str().unwrap_or("").to_string();
+                                let ready = x["runtimes"].as_array().is_some_and(|r| r.iter().any(|r| r["present"] == true && r["fits"] == true));
+                                let sel = name == value;
+                                let n2 = name.clone();
+                                rsx! {
+                                    label { key: "{name}", class: "flex cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-zinc-50 has-[:checked]:bg-zinc-100 dark:hover:bg-zinc-800/60 dark:has-[:checked]:bg-zinc-800",
+                                        input { r#type: "radio", class: "size-6 shrink-0 cursor-pointer accent-zinc-900 dark:accent-zinc-50", name: "add-model", value: "{name}", checked: sel, onchange: move |_| onchange.call(n2.clone()) }
+                                        span { class: "min-w-0 flex-1 truncate", "{name}" }
+                                        if !ready { span { class: "shrink-0 text-xs text-zinc-600 dark:text-zinc-400", "Not downloaded" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

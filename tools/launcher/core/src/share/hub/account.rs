@@ -30,6 +30,13 @@ struct Run {
 #[derive(Default)]
 pub struct Account {
     status: Arc<Mutex<Option<Result<account::Status, String>>>>,
+    /// why the last sign-in's xtool part (signing) didn't work: its line, shown until signing works
+    signing_error: Arc<Mutex<Option<String>>>,
+    /// when the status was read last, and asked of Apple last (view() keeps it fresh while the page polls)
+    read_at: Arc<Mutex<Option<std::time::Instant>>>,
+    live_at: Arc<Mutex<Option<std::time::Instant>>>,
+    /// a read without Apple is running (quiet: the page's Checking… is only for asking Apple)
+    reading: Arc<Mutex<bool>>,
     checking: Arc<Mutex<bool>>,
     run: Option<Arc<Mutex<Run>>>,
     code_tx: Option<Sender<CodeAnswer>>,
@@ -82,22 +89,43 @@ fn signing_line(s: &str) -> String {
 impl Account {
     /// The status, asking Apple whether the session still works (`live`), on a thread
     pub fn refresh(&self, live: bool) {
-        let mut c = self.checking.lock().unwrap();
+        // asking Apple shows as checking; a read from disk is quiet. One of each at a time.
+        let flag = if live { &self.checking } else { &self.reading };
+        let mut c = flag.lock().unwrap();
         if *c {
             return;
         }
         *c = true;
-        let (st, chk) = (self.status.clone(), self.checking.clone());
+        drop(c);
+        let (st, chk) = (self.status.clone(), flag.clone());
+        *self.read_at.lock().unwrap() = Some(std::time::Instant::now());
+        if live {
+            *self.live_at.lock().unwrap() = Some(std::time::Instant::now());
+        }
         std::thread::spawn(move || {
-            let s = account::status(live).map_err(|e| format!("{e:#}"));
+            let mut s = account::status(live).map_err(|e| format!("{e:#}"));
+            // read without Apple: what Apple last said about the session (same Apple ID) stays
+            if let (false, Ok(new), Some(Ok(old))) = (live, s.as_mut(), st.lock().unwrap().as_ref()) {
+                if new.signed_in && old.signed_in && new.apple_id.eq_ignore_ascii_case(&old.apple_id) && old.session_ok.is_some() {
+                    new.session_ok = old.session_ok;
+                    new.expired = old.expired;
+                    new.downloads = old.downloads.clone();
+                    new.renew = old.renew.clone();
+                }
+            }
             *st.lock().unwrap() = Some(s);
             *chk.lock().unwrap() = false;
         });
     }
 
     pub fn view(&mut self) -> Value {
-        if self.status.lock().unwrap().is_none() {
+        // kept fresh while the page polls: read again every 20 s (a sign-in at the terminal, xtool's), and asked of
+        // Apple every 10 min (an ended session)
+        let since = |t: &Arc<Mutex<Option<std::time::Instant>>>| t.lock().unwrap().map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX);
+        if self.status.lock().unwrap().is_none() || since(&self.live_at) >= 600 {
             self.refresh(true);
+        } else if since(&self.read_at) >= 20 {
+            self.refresh(false);
         }
         // a finished, successful sign-in: the status again, the run closes itself
         if let Some(r) = &self.run {
@@ -105,7 +133,8 @@ impl Account {
                 self.run = None;
                 self.code_tx = None;
                 self.choice_tx = None;
-                self.refresh(false);
+                // what Apple says now: downloads and signing as the sign-in left them
+                self.refresh(true);
             }
         }
         let st = self.status.lock().unwrap().clone();
@@ -116,6 +145,9 @@ impl Account {
                 let mut v = serde_json::to_value(s).unwrap_or_default();
                 v["signing_line"] = json!(signing_line(&s.signing));
                 v["signing_ok"] = json!(s.signing.starts_with("ok"));
+                if s.signing.starts_with("ok") {
+                    *self.signing_error.lock().unwrap() = None;
+                }
                 v
             }
         };
@@ -133,11 +165,13 @@ impl Account {
             "checking": *self.checking.lock().unwrap(),
             "run": run,
             "apple_id": account::load_meta().map(|m| m.apple_id).unwrap_or_default(),
+            "signing_error": self.signing_error.lock().unwrap().clone(),
+            "terms": {"accepted": account::terms_accepted().map(account::date).unwrap_or_default(), "text": account::TERMS, "url": account::TERMS_URL},
         })
     }
 
     /// Starts a sign-in. `password` is taken (wiped here once the thread has its copy moved in).
-    pub fn login(&mut self, apple_id: &str, password: &mut String, signing: bool, signing_only: bool, remember: Option<bool>) -> Result<(), String> {
+    pub fn login(&mut self, apple_id: &str, password: &mut String, signing: bool, signing_only: bool) -> Result<(), String> {
         if self.run.as_ref().is_some_and(|r| r.lock().unwrap().done.is_none()) {
             return Err("a sign-in is already running".into());
         }
@@ -154,10 +188,18 @@ impl Account {
         let mut pw = std::mem::take(password);
         let mut ask = WebAsk { run: run.clone(), code_rx, choice_rx };
         let st = self.status.clone();
+        let se = self.signing_error.clone();
+        *se.lock().unwrap() = None;
         std::thread::spawn(move || {
-            let r = if signing_only { account::login_signing(&id, &mut pw, &mut ask).map(|_| None) } else { account::login(&id, &mut pw, signing, remember, &mut ask).map(Some) };
+            let r = if signing_only { account::login_signing(&id, &mut pw, &mut ask).map(|_| None) } else { account::login(&id, &mut pw, signing, &mut ask).map(Some) };
             wipe(&mut pw);
             let mut g = run.lock().unwrap();
+            // the account signed in but xtool not (its failure doesn't fail the sign-in): kept for the page
+            let xe = g.lines.iter().rev().find_map(|l| l.strip_prefix("signing (xtool) not signed in: ")).map(String::from);
+            *se.lock().unwrap() = match (&r, xe) {
+                (Err(e), _) if signing_only => Some(format!("{e:#}")),
+                (_, x) => x,
+            };
             g.done = Some(match r {
                 Ok(s) => {
                     if let Some(s) = s {
@@ -196,9 +238,9 @@ impl Account {
         }
     }
 
-    /// Renewal off: the kept password forgotten (on needs a sign-in with `remember`)
-    pub fn renew_off(&mut self) -> Result<(), String> {
-        account::set_renew(false).map_err(|e| format!("{e:#}"))?;
+    /// Apple's SDK terms agreed to (I agree)
+    pub fn agree(&mut self) -> Result<(), String> {
+        account::accept_terms().map_err(|e| format!("{e:#}"))?;
         self.refresh(false);
         Ok(())
     }

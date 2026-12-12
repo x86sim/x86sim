@@ -14,7 +14,7 @@ fn set(k: &str) -> bool {
 }
 
 pub fn ship(app: &Path, upload: bool) -> Result<i32> {
-    crate::dev::ship::store_notice();
+    crate::dev::ship::store_gate()?;
     let app = std::fs::canonicalize(app).unwrap_or_else(|_| app.to_path_buf());
     let out = app.join("build/ios-sdkfree/release");
     let bundle = out.join("Runner.app");

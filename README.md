@@ -244,8 +244,9 @@ checked.
 ```sh
 git lfs install                                  # Darling's ICU keeps its data in Git LFS
 git config --global url.https://github.com/.insteadOf git@github.com:   # only without an SSH key on GitHub
-git clone --recursive https://github.com/x86sim/x86sim.git
+git clone https://github.com/x86sim/x86sim.git
 cd x86sim
+make submodules                                  # the submodules the build uses (build/submodules.sh)
 cp x86sim.env.example x86sim.env
 
 make darling-install                             # the system layer; asks for sudo
@@ -265,7 +266,7 @@ Apple's Xcode and Apple SDKs Agreement allows its SDKs and simulators only on Ap
 on any other PC is outside Apple's terms. If you publish to the App Store or run a commercial service with x86Sim,
 read the Apple Developer Program License Agreement too. To be completely safe, build and ship your releases on Apple
 hardware, from a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise, ...), and
-use x86Sim to develop and test; `x86sim dev ship` and the other publishing commands print this as a notice.
+use x86Sim to develop and test; `x86sim dev ship` and the other publishing commands say this and ask you to accept the risk before they go on.
 
 *This is not legal advice.*
 

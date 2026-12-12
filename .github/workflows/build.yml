@@ -135,12 +135,12 @@ jobs:
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" --add
           git submodule sync
           [ "$B_MTLVK" != true ] || git submodule update --init --depth 1 --jobs 8 external/metal2vulkan
-          [ "$B_ARM64JIT" != true ] || git submodule update --init --recursive --depth 1 --jobs 8 external/dynarmic
+          [ "$B_ARM64JIT" != true ] || build/submodules.sh --depth 1 --jobs 8 external/dynarmic
           if [ "$B_DARLING" = true ]; then
             # Darling's ICU keeps its data archive (icudt78l.dat.xz) in Git LFS: the checkout must run the LFS filter
             git lfs install
             git submodule sync --recursive external/darling
-            git submodule update --init --recursive --depth 1 --jobs 8 external/darling
+            build/submodules.sh --depth 1 --jobs 8 external/darling   # without the nested ones nothing builds
           fi
           du -sh external/*
 

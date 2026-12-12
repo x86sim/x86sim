@@ -751,7 +751,14 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
                     ship::STORE_NOTICE.lines().map(str::trim).collect::<Vec<_>>().join(" ")
                 );
             }
-            let (rc, out) = captured(passthrough(verb, Path::new(&s("project")), &args)?, 1800)?;
+            let mut c = passthrough(verb, &dir, &args)?;
+            if a["accept_risk"].as_bool().unwrap_or(false) {
+                c.env(ship::ACCEPT_RISK_ENV, "1");
+            } else {
+                // a step the check above let through never inherits an acceptance from the server's environment
+                c.env_remove(ship::ACCEPT_RISK_ENV);
+            }
+            let (rc, out) = captured(c, 1800)?;
             let mut r = json!({"exit": rc, "ok": rc == 0, "output_tail": last_lines(&out, 60)});
             // the store / notarized builds' notice, which the output's tail may have scrolled past
             if out.iter().any(|l| l == ship::STORE_NOTICE.lines().next().unwrap_or_default()) {

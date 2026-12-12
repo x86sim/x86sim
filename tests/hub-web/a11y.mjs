@@ -358,6 +358,9 @@ ok((await tree()).some((n) => /install\.sh/.test(n.desc + " " + n.name)), "aot: 
 // dialogs and menus (owner, 1280)
 await go("/#/", "document.body.innerText.includes('Add device')");
 await dialogCheck("dialog-add-device", "[...document.querySelectorAll('main button')].find(b => b.textContent.includes('Add device'))");
+// Develop › Download Xcode: Apple's terms, the sign-in and the download in one dialog
+await go("/#/develop", "document.body.innerText.includes('Download Xcode')");
+await dialogCheck("dialog-download-xcode", "[...document.querySelectorAll('main button')].find(b => b.textContent.includes('Download Xcode'))");
 // an agent link in the list (its kind and name read out)
 await fetch(`${base}/api/links`, { method: "POST", headers: { "X-X86sim": "1", "Content-Type": "application/json" }, body: JSON.stringify({ role: "agent-devices", ttl_s: 600, label: "a11y" }) });
 await go("/#/", "document.body.innerText.includes('Share')");

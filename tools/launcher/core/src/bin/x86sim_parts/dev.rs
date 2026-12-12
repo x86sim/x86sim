@@ -65,6 +65,8 @@ Real devices and publishing (run in DIR)
                        an App Store .ipa: built, signed (the local TEST identity unless ASC_KEY_ID is set), validated
                        offline, --upload to TestFlight; --device / --simulator: the app laid out for an install
                        (a Flutter app: x86sim dev flutter ship)
+                       Store builds, upload, publish and ship-mac first ask you to accept the risk of building
+                       outside Apple's SDK terms (X86SIM_SHIP_ACCEPT_RISK=1: without asking; docs/BUILDING-APPS.md)
   ship validate IPA | upload IPA | publish IPA|APP NOTES.json | xcarchive APP [-o OUT] | provision-dev --bundle-id ID...
        | sign-dev APP OUT.ipa | fill-team-prefix --team T|--profile P|--from-xtool-auth BUNDLE... | stamp | stamp-sdk
        | frameworks | identity | given-identity | test-identity | appintents

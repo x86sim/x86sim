@@ -42,7 +42,8 @@ Its pages:
   failed because of the host (no socket, no disk space, Darling gone) is retried by the next update, and an update
   where many chunks failed keeps the previous image rather than a much smaller one. `x86sim aot status` and
   `x86sim check` warn when an image holds far fewer chunks than it should; a boot then updates it.
-- **Settings**: appearance (System, Dark or Light), the Apple Account sign-in
+- **Settings**: appearance (System, Dark or Light), the Apple Account (Apple's SDK terms, then the sign-in; Develop's
+  Download Xcode asks for both when needed)
   ([BUILDING-APPS.md](BUILDING-APPS.md#apple-account); in this machine's own browser only), updates (AppImage), GPU
   helpers and disk use.
 - **Setup**: the first-run steps, which stay available afterwards as a check of the computer.
