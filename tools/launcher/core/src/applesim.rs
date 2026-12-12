@@ -17,7 +17,7 @@ const REQUIRED: [&str; 4] = [
     "usr/libexec/CoreSimulatorBridge",
     "Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist",
 ];
-pub const FIX: &str = "x86sim dev setup sdk --xip <Xcode.xip> (or x86sim account download-xcode)";
+pub const FIX: &str = "x86sim account download-xcode (a free Apple ID), or from an Xcode you have: x86sim ctl xip applesim <Xcode.xip | Xcode.app | XcodeSystemResources.pkg>";
 
 pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("X86SIM_APPLESIM") {
@@ -69,6 +69,20 @@ pub fn version() -> Option<String> {
     let b = std::fs::read(dir().join("stamp.json")).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
     v.get("coresimulator").and_then(|s| s.as_str()).map(String::from)
+}
+
+/// Where the parts came from, for a status line: "Xcode 27.2" (an Xcode.xip or Xcode.app), else the file they were
+/// taken from (a bare XcodeSystemResources.pkg has no Xcode version: issue #312)
+pub fn origin() -> Option<String> {
+    origin_of(&std::fs::read(dir().join("stamp.json")).ok()?)
+}
+
+fn origin_of(stamp: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(stamp).ok()?;
+    v.get("xcode").and_then(|s| s.as_str()).map(|x| format!("Xcode {x}")).or_else(|| {
+        let src = v.get("source")?.as_str()?;
+        Path::new(src).file_name().map(|n| n.to_string_lossy().into_owned())
+    })
 }
 
 /// Under the package's CoreSimulator.framework: its version.plist and Platforms/<platform>/...
@@ -222,6 +236,13 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
 mod tests {
     use super::*;
     use crate::xip::tests::xip;
+
+    #[test]
+    fn origin_names_xcode_or_the_file() {
+        assert_eq!(origin_of(br#"{"xcode": "27.2", "source": "/d/Xcode_27.2.xip"}"#).as_deref(), Some("Xcode 27.2"));
+        assert_eq!(origin_of(br#"{"xcode": null, "source": "/d/XcodeSystemResources.pkg"}"#).as_deref(), Some("XcodeSystemResources.pkg"));
+        assert_eq!(origin_of(b"{}"), None);
+    }
 
     #[test]
     fn extracts_platforms_stamp_and_members() {
