@@ -1442,7 +1442,9 @@ impl State {
                 Err(e) => eprintln!("mtlvk: texture {id:#x}: no VRAM proxy ({e}); drawing into the surface"),
             }
         }
-        if desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS {
+        // with MTLVK_TIMING (or MTLVK_LOG) only: a video's frames or a layer's surfaces can make one of these per
+        // frame, and mtlvk's log is kept for the life of the helper
+        if (*TIMING || self.log) && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS {
             eprintln!(
                 "mtlvk: texture {id:#x} over buffer {buf:#x}{}: {:?} {}x{} usage {:?}, in the runtime's copy form",
                 if iosurface != 0 { " (IOSurface)" } else { "" },
