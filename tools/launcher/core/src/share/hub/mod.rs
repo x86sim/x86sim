@@ -783,7 +783,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     "up" => {
                         let n = b["n"].as_u64().unwrap_or(1) as usize;
                         let watch = b["watch"].as_bool().unwrap_or(false);
-                        crate::pool::up(&p, n, &crate::pool::UpOpts { watch: watch.then(String::new), ..Default::default() }, &mut log).map(|up| format!("Pool {p}: {} running", up.len()))
+                        crate::pool::up(&p, n, &crate::pool::UpOpts { watch: watch.then(String::new), ..Default::default() }, &mut log).map(|up| format!("Pool {p}: {} running{}", up.running.len(), if up.failed.is_empty() { String::new() } else { format!(", not booted: {}", up.failed.join(", ")) }))
                     }
                     "down" => crate::pool::down(&p, false, false, &mut log).map(|_| format!("Pool {p} stopped")),
                     "release" => {

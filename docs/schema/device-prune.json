@@ -38,6 +38,13 @@
       "const": 1,
       "description": "the layout version of this JSON",
       "type": "integer"
+    },
+    "stopped": {
+      "description": "phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run:\nlisted)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

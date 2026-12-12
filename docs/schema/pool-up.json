@@ -2,6 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`x86sim pool up N --json`: the pool's devices at their home screen",
   "properties": {
+    "failed": {
+      "description": "members whose boot failed: left off, why in their note (pool status)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "pool": {
       "type": "string"
     },

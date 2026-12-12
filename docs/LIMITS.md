@@ -158,7 +158,7 @@ longest. A device paired to go together with it (a phone's watch) needs its slot
 **Pools** have the same queue for their members, beside the host's for device slots; a take passes both. The first
 in line for a pool gets, in this order: a free booted member; a parked member (reset, then handed over); and, when it
 waits, a member that is off, booted for it through the host's queue as the taker (which may stop a parked device or
-another pool's free member). A pool member stopped for someone's boot stays off until a take that waits needs it, or
+another pool's free member; not with `x86sim pool take --booted-only`, MCP `booted_only`). A pool member stopped for someone's boot stays off until a take that waits needs it, or
 `x86sim pool up`. A pool never grows by itself: a take that waits out its time with every member held fails
 saying who holds them and, when the host has room, how to get one (`x86sim pool up N+1`, or a device of your own).
 

@@ -178,7 +178,7 @@
           ]
         },
         "state": {
-          "description": "free | leased | resetting",
+          "description": "free | leased | resetting | broken (no device left after a failed re-clone: never handed out; pool prune)",
           "type": "string"
         },
         "watch": {

@@ -8,7 +8,10 @@
 //!   3. stops the device's last container (container.rs) and starts its host services (`x86sim ctl simaudio`,
 //!      `jetsam`, `mdnsresponder`, `fmrelay`: crate::services),
 //!   4. starts the container in a systemd scope with IO / CPU / memory caps (`x86sim ctl boot inner`),
-//!   5. keeps watching the phone: its GPU helper, the AOT image check, the page-cache records, the boot watchdog
+//!   5. with A64_KEEP=1, waits for the container to start the phone's launchd_sim: a container that does not (Darling
+//!      gave up waiting for its shellspawn, or nothing within A64_LAUNCH_WAIT s, default 300) is stopped with its
+//!      scope, <state>/boot-failed says why, and the boot ends (exit 1),
+//!   6. keeps watching the phone: its GPU helper, the AOT image check, the page-cache records, the boot watchdog
 //!      (crate::bootwatch). SECS (default 90) seconds in, it prints a summary; without A64_KEEP=1 it then stops the
 //!      phone, else it lives on until its watches end (the GPU helper's: with the container).
 //!
@@ -19,7 +22,7 @@
 //! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID / MTLVK_DEVICE, A64_MTLVK_SOCKET
 //! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
 //! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
-//! X86SIM_LIMITS(_WAIT), A64_PREFETCH, A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
+//! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH, A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
 //! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID, X86SIM_AOT_AUTOUPDATE. Everything else comes
 //! from cli/lib/config.sh (environment > x86sim.env > limits.env > defaults) and goes to the container's environment.
 pub mod container;
@@ -55,6 +58,59 @@ pub fn boots() -> Vec<BootProc> {
 /// A boot of `dev` runs (starting, or watching its phone)
 pub fn booting(dev: &Path) -> bool {
     boots().iter().any(|b| same_path(&b.device, dev))
+}
+
+/// <state>/boot-failed: a boot whose container never started the phone writes its time and why, then ends
+fn failure_file(st: &Path) -> PathBuf {
+    st.join("boot-failed")
+}
+
+/// Why the last boot of the state dir `st` failed, when it did at or after `since` (unix seconds)
+pub fn failure(st: &Path, since: f64) -> Option<String> {
+    let t = std::fs::read_to_string(failure_file(st)).ok()?;
+    let (at, why) = t.split_once('\n')?;
+    (at.trim().parse::<f64>().ok()? >= since).then(|| why.trim().to_string()).filter(|w| !w.is_empty())
+}
+
+/// What the container's launcher said last (lsim.out: Darling's own messages, such as "Timed out waiting for
+/// shellspawn in container"), its last few lines
+fn launcher_said(st: &Path) -> String {
+    let t = std::fs::read_to_string(st.join("lsim.out")).unwrap_or_default();
+    let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(3)..].join(" / ")
+}
+
+/// The container's launcher (`darling shell` under `timeout`) has started the phone's launchd_sim: Ok. It is gone with
+/// none started, or none appeared within `first_s`, or the phone is not up within `limit_s`: Err (why). Darling's
+/// launcher gives up a minute in when the container's shellspawn never comes up ("Timed out waiting for shellspawn
+/// in container", a prefix whose first setup was cut short: #293); its container stayed up, and this boot watched a
+/// phone at "starting" for good.
+fn await_launch(up: &dyn Fn() -> bool, launcher: &dyn Fn() -> bool, first_s: f64, limit_s: f64, poll: Duration) -> std::result::Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let mut seen = false;
+    loop {
+        if up() {
+            return Ok(());
+        }
+        let l = launcher();
+        seen |= l;
+        let waited = t0.elapsed().as_secs_f64();
+        let why = if seen && !l {
+            Some("the container's launcher ended without starting the phone".to_string())
+        } else if !seen && waited >= first_s {
+            Some(format!("no container launcher after {first_s:.0} s"))
+        } else if waited >= limit_s {
+            Some(format!("the phone did not start within {limit_s:.0} s"))
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            // launchd_sim may have come up as the launcher handed over
+            std::thread::sleep(poll);
+            return if up() { Ok(()) } else { Err(why) };
+        }
+        std::thread::sleep(poll);
+    }
 }
 
 /// cli/lib/config.sh's settings: `all` as the shell sees them (x86sim.env's plain assignments too), `env` what it
@@ -361,6 +417,7 @@ impl Boot {
         std::env::set_current_dir(&root)?;
         std::fs::create_dir_all(&st)?;
         std::fs::create_dir_all(&dev)?;
+        let _ = std::fs::remove_file(failure_file(&st));
         // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
         std::fs::write(st.join("device"), format!("{}\n", dev.display()))?;
         for e in std::fs::read_dir(dev.join("data/var/log")).into_iter().flatten().flatten() {
@@ -430,6 +487,15 @@ impl Boot {
         }
         let hot = if prefetch { hot.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(" ") } else { String::new() };
         self.start_container(&st, &prefix, &cmdfile, &hot)?;
+        // the container must start the phone: one that did not is stopped (its scope goes with it), and this boot
+        // ends with the reason (exit 1) instead of watching a phone "starting" for good
+        let limit: f64 = self.cfg.or("A64_LAUNCH_WAIT", "300").parse().unwrap_or(300.0);
+        if self.keep {
+            let launched = await_launch(&|| crate::devlife::running(&dev), &|| !container::launchers(&darling, &dev, &st, &prefix).is_empty(), 60.0, limit, Duration::from_secs(1));
+            if let Err(why) = launched {
+                return Err(self.launch_failed(&dev, &st, &prefix, &darling, &why));
+            }
+        }
         let mut watches = vec![];
         if let (true, Some(bin)) = (self.metal() && self.cfg.var("A64_MTLVK_WATCH") != "0", mtlvk_bin.filter(|b| is_exec(b))) {
             if let Some(sock) = self.cfg.env.get("X86SIM_MTLVK_SOCKET").cloned() {
@@ -464,6 +530,34 @@ impl Boot {
         let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
         watches.into_iter().for_each(|t| drop(t.join()));
         Ok(0)
+    }
+
+    /// A container that did not start the phone (`await_launch`): its reason recorded (<state>/boot-failed, which `x86sim
+    /// start` and the pool report), the container stopped with its scope, the boot's services and its slot let go. A
+    /// launcher that never saw shellspawn has the phone's own Darling prefix set up anew at the next boot.
+    fn launch_failed(&self, dev: &Path, st: &Path, prefix: &Path, darling: &Path, why: &str) -> anyhow::Error {
+        let said = launcher_said(st);
+        let why = if said.is_empty() { why.to_string() } else { format!("{why}: {said}") };
+        let _ = std::fs::write(failure_file(st), format!("{:.0}\n{why}\n", crate::services::now()));
+        warn!("{}: {why}; stopping its container", dev.display());
+        container::stop(darling, dev, st, prefix);
+        mtlvk::stop_all(st, Some(prefix));
+        stop_services(st);
+        let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
+        let id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut msg = format!("x86sim boot: {id} did not start: {why}");
+        if said.contains("shellspawn") && same_path(prefix, &crate::instance::own_prefix(&id)) && id != "device-a64" {
+            match crate::instance::reset_prefix(&id) {
+                Ok(left) => {
+                    msg += &format!("; its Darling prefix {} is set up anew at its next boot", prefix.display());
+                    if let Some(l) = left {
+                        warn!("the old prefix could not all be removed: {}", l.display());
+                    }
+                }
+                Err(e) => warn!("setting up the prefix anew: {e:#}"),
+            }
+        }
+        fail(1, msg)
     }
 
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
@@ -1103,6 +1197,54 @@ fn root_links_cmd(view: &str, root: &str, host_home: Option<&Path>, prefix_in_vi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #293: a container whose launcher gave up (Darling's "Timed out waiting for shellspawn") is a failed boot at once,
+    /// not a phone left "starting"; one that never shows a launcher, or never starts the phone, fails at its limit
+    #[test]
+    fn launch_waits_end() {
+        use std::cell::Cell;
+        let ms = Duration::from_millis(1);
+        let n = Cell::new(0);
+        // the launcher runs, then the phone is up
+        let up = || {
+            n.set(n.get() + 1);
+            n.get() > 3
+        };
+        assert_eq!(await_launch(&up, &|| true, 60.0, 60.0, ms), Ok(()));
+        // the launcher runs for a while, then ends with no phone
+        let k = Cell::new(0);
+        let launcher = || {
+            k.set(k.get() + 1);
+            k.get() < 5
+        };
+        let e = await_launch(&|| false, &launcher, 60.0, 60.0, ms).unwrap_err();
+        assert!(e.contains("launcher ended"), "{e}");
+        // no launcher ever
+        assert!(await_launch(&|| false, &|| false, 0.01, 60.0, ms).unwrap_err().contains("no container launcher"));
+        // a launcher that never starts the phone
+        assert!(await_launch(&|| false, &|| true, 60.0, 0.02, ms).unwrap_err().contains("did not start within"));
+        // the phone came up as the launcher handed over
+        let m = Cell::new(0);
+        let late = || {
+            m.set(m.get() + 1);
+            m.get() > 1
+        };
+        assert_eq!(await_launch(&late, &|| false, 0.0, 60.0, ms), Ok(()));
+    }
+
+    #[test]
+    fn boot_failure_record() {
+        let d = std::env::temp_dir().join(format!("x86sim-bootfail-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(failure(&d, 0.0), None);
+        std::fs::write(failure_file(&d), "1000\nthe container's launcher ended without starting the phone: Timed out waiting for shellspawn in container\n").unwrap();
+        assert!(failure(&d, 999.0).unwrap().ends_with("Timed out waiting for shellspawn in container"));
+        // an older boot's failure is not this one's
+        assert_eq!(failure(&d, 1001.0), None);
+        std::fs::write(d.join("lsim.out"), "a\n\nSetting up\nTimed out waiting for shellspawn in container\n").unwrap();
+        assert_eq!(launcher_said(&d), "a / Setting up / Timed out waiting for shellspawn in container");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     fn run_root_links(view: &Path, guest: &Path, host_home: Option<&Path>, prefix_in_view: Option<&Path>) {
         let script = root_links_cmd(&view.display().to_string(), &guest.display().to_string(), host_home, prefix_in_view);

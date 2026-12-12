@@ -152,9 +152,8 @@ pub fn delete(inst: &Instance, stop: bool, privileged: bool) -> Result<Deleted> 
     let w = all.iter().find(|p| p.to_string_lossy().ends_with(".workdir")).cloned();
     // its angels in the runtime (crate::mksimdevice::angels_dir): made at each boot, left in the runtime for good
     let angels = crate::mksimdevice::angels_dir(&inst.runtime_root, &inst.dir);
-    if inst.dir.exists() {
-        instance::delete(inst, st.as_ref())?;
-    }
+    // (also for a phone that ran on after its folder went, `instance::orphan`: what it has left)
+    instance::delete(inst, st.as_ref())?;
     let mut left = vec![];
     if let Some(w) = &w {
         if let Err(e) = remove_workdir(w, privileged) {
@@ -176,6 +175,22 @@ pub struct Pruned {
     /// --dry-run: listed, nothing removed
     pub dry_run: bool,
     pub removed: Vec<Angels>,
+    /// phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run:
+    /// listed)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<PathBuf>,
+}
+
+/// Stops the phones that run with no device (`instance::orphans`: a pool clone cut short, a folder removed under a
+/// running phone; #293: one kept 48 processes and 700 MB that nothing could stop); with `dry_run` only lists them
+pub fn stop_orphans(dry_run: bool) -> Result<Vec<PathBuf>> {
+    let v = instance::orphans();
+    if !dry_run {
+        for d in &v {
+            crate::sim::stop(d).with_context(|| format!("stopping the phone of {}", d.display()))?;
+        }
+    }
+    Ok(v)
 }
 
 /// An angels folder of a runtime (crate::mksimdevice::angels_dir) and the device it was made for

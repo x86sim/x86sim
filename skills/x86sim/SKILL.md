@@ -48,6 +48,11 @@ queue instead of failing (`x86sim start NAME --wait 600`, `x86sim pool take --wa
 will not need for a while (a build, a long read, waiting on another agent), park: `x86sim limits park "$phone"`
 (`unpark` takes it back). Parked, it stays yours and as it is unless someone waits for room.
 
+A take hands out only a phone whose SpringBoard and input answer; with `--wait` and none free it may boot a member that
+is off (`--booted-only`: never, it waits for a booted one). Release puts the phone back in portrait and the template's
+appearance. `x86sim pool status` shows members whose folder is no device (`missing`, `broken`); `x86sim pool prune`
+drops them and `x86sim pool up N` makes them again (`--no-boot`: without booting).
+
 `--hold-parent` ties the lease to the calling shell. If each of your commands runs in a fresh shell, that shell exits
 at once and the lease ends with it: use `--ttl` (or `--pid` of a process that lives as long as your job).
 

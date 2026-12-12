@@ -60,6 +60,7 @@ json::` (in tools/launcher) writes them.
 | [pool-status](#pool-status) | 1 | `x86sim pool status --json`, MCP pool_status |
 | [pool-take](#pool-take) | 1 | `x86sim pool take --json`, MCP phone_take: a leased device |
 | [pool-up](#pool-up) | 1 | `x86sim pool up N --json`: the pool's devices at their home screen |
+| [pool-prune](#pool-prune) | 1 | `x86sim pool prune --json`: the members dropped |
 | [pool-ksm](#pool-ksm) | 1 | `x86sim pool ksm --json`: the kernel's same-page merging, which pool devices opt in to |
 | [dev-status](#dev-status) | 1 | `x86sim dev status --json`, MCP dev_status: the app toolchain's state |
 | [dev-projects](#dev-projects) | 1 | `x86sim dev projects --json`: the recent app projects |
@@ -924,6 +925,7 @@ One that waits, as `x86sim limits` shows it
 | `dry_run` | boolean | always | --dry-run: listed, nothing removed |
 | `removed` | [Angels] | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
+| `stopped` | [string] | optional | phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run: listed) |
 
 `Angels`
 
@@ -1453,7 +1455,7 @@ A device someone holds, as `x86sim limits` shows it
 | `phone` | string | always |  |
 | `ready` | boolean | always | booted, at its home screen and its SpringBoard answers |
 | `reset` | string or null | always |  |
-| `state` | string | always | free \| leased \| resetting |
+| `state` | string | always | free \| leased \| resetting \| broken (no device left after a failed re-clone: never handed out; pool prune) |
 | `watch` | WatchStatus | optional | its paired watch, if it has one |
 
 `Slice`
@@ -1560,8 +1562,25 @@ One that waits, as `x86sim limits` shows it
 
 | field | type | present | meaning |
 |---|---|---|---|
+| `failed` | [string] | optional | members whose boot failed: left off, why in their note (pool status) |
 | `pool` | string | always |  |
 | `running` | [string] | always |  |
+| `schema` | 1 | always | the layout version of this JSON |
+<!-- /fields -->
+
+### pool-prune
+
+<!-- fields pool-prune -->
+`pool-prune`
+
+`x86sim pool prune --json`: the members dropped
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `dropped` | [string] | always | the members dropped (their folders) |
+| `dry_run` | boolean | always | --dry-run: listed, nothing dropped |
+| `kept` | [string] | optional | members that are no device but taken or resetting: kept (--force drops a taken one) |
+| `pool` | string | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
 <!-- /fields -->
 

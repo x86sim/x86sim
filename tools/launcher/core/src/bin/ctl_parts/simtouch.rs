@@ -15,7 +15,8 @@ fn device_size() -> (f64, f64) {
 }
 
 pub fn main(a: Vec<String>) -> Result<i32> {
-    run(&a).map_err(|e| anyhow::anyhow!("simtouch: {e:#}"))
+    // (a usage error keeps its exit status: 2)
+    run(&a).map_err(|e| x86sim_core::exit::fail(x86sim_core::exit::code(&e), format!("simtouch: {e:#}")))
 }
 
 fn run(a: &[String]) -> Result<i32> {
@@ -67,8 +68,20 @@ fn run(a: &[String]) -> Result<i32> {
                 anyhow::bail!("unsupported character {c:?} (U+{:04X}): HID text only supports US ASCII", c as u32);
             }
         }
-        "tap" | "swipe" | "edgeswipe" | "pinch" | "pan2" | "home" | "lock" | "button" | "orientation" | "crown" | "key" | "raw" => {}
-        "shake" | "rotate" | "biometric" | "gamepad" | "pointer" | "gesture" | "appswitcher" | "standby" | "trackpad" => {}
+        // a name indigohid does not know was only logged there, and the current orientation printed with exit 0
+        "orientation" => {
+            if let Some(o) = a.get(1).filter(|o| x86sim_core::hid::orientation_name(o).is_none()) {
+                return Err(x86sim_core::exit::fail(2, format!("orientation: {o:?} is not one of {} (or 1-6)", x86sim_core::hid::ORIENTATIONS.join(", "))));
+            }
+            anyhow::ensure!(a.len() <= 2, "orientation [NAME]: one name");
+        }
+        "rotate" => {
+            if !a.get(1).is_some_and(|d| d == "left" || d == "right") {
+                return Err(x86sim_core::exit::fail(2, "rotate: left or right"));
+            }
+        }
+        "tap" | "swipe" | "edgeswipe" | "pinch" | "pan2" | "home" | "lock" | "button" | "crown" | "key" | "raw" => {}
+        "shake" | "biometric" | "gamepad" | "pointer" | "gesture" | "appswitcher" | "standby" | "trackpad" => {}
         _ => {
             eprintln!("{USAGE}");
             return Ok(1);

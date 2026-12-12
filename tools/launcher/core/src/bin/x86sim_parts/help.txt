@@ -12,13 +12,14 @@ Devices
                        or Apple Watch model takes the newest tvOS / watchOS runtime in runtimes/
   device delete NAME [--stop] [--privileged] [--json] | device path NAME
                        delete a device: its folder, state and run folders, prefix and overlay work folder, frame ring,
-                       its LaunchAngels folder in the runtime;
+                       its LaunchAngels folder in the runtime (also a folder that is no device: a half-made clone);
                        --stop stops a running one first. Darling's launcher removes the overlay's root-owned work
                        folder; with an older Darling, --privileged does through pkexec (else it is reported; exit 3).
                        path: the folder of a device named by its name, folder, path or UDID
   device prune [--dry-run] [--json]
                        remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<device>) of
-                       devices that are gone; never one of a device that exists or runs
+                       devices that are gone; never one of a device that exists or runs. Also stops phones that run
+                       with no device (their folder gone or half made)
   runtime list [ios|tvos|watchos|all] | url B | fetch B
                        27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
@@ -139,7 +140,8 @@ Display and input
                        wallet (Apple Pay) playpause tv select menu back mute (per platform; see docs/protocols/SIMHID.md)
   shake | rotate left|right | orientation [NAME] | memwarn
                        Device > Shake, Rotate Left / Right, set or print the orientation (portrait portraitUpsideDown
-                       landscapeLeft landscapeRight faceUp faceDown), Simulate Memory Warning
+                       landscapeLeft landscapeRight faceUp faceDown, or 1-6; another name: exit 2), Simulate Memory
+                       Warning
   biometric enroll|unenroll|match|nomatch [face|touch|optic]
                        Face ID / Touch ID / Optic ID enrollment and a matching / non-matching attempt
   gamepad press B | B down|up | stick left|right X Y
@@ -297,15 +299,17 @@ Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test,
   limits check [NAME]  would a boot start now (exit 3 and why not)
   start NAME [--wait S] | stop NAME | restart NAME
                        boot / stop / restart a device; at a host limit the boot is refused (exit 1, the reason), or
-                       waits up to S seconds for room
+                       waits up to S seconds for room. start returns once the phone is starting (exit 1 when its
+                       container did not start it, with why); stop also stops a phone that runs from a folder that is
+                       no device (a half-made pool clone)
   pause NAME | resume NAME
                        freeze a running device (no CPU, its memory kept) / let it run on where it was, with no boot
 
 Pool (devices kept booted for agents / CI; `x86sim pool help`)
-  pool up N [--model M] [--preset lean]   clone and boot N devices (memory permitting)
-  pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S]
+  pool up N [--model M] [--preset lean] [--no-boot]   clone and boot N devices (memory permitting)
+  pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S] [--booted-only]
                        a booted free device's name; the lease ends at the TTL or when the holder process exits
-  pool release PHONE [--reset MODE] | renew PHONE | status | down [--delete] | ksm [on|off]
+  pool release PHONE [--reset MODE] | renew PHONE | status | prune | down [--delete] | ksm [on|off]
                        (--pool NAME for another pool; default "pool")
 
 Tools
