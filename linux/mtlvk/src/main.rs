@@ -266,7 +266,10 @@ fn check_tcp_bind_addr(addr: &str, allow_remote: bool) -> Result<Vec<SocketAddr>
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
-    ListGpus(Option<String>),
+    ListGpus {
+        bridge: Option<String>,
+        fallback_local: bool,
+    },
     Selftest,
     SelftestCompute {
         path: String,
@@ -274,10 +277,12 @@ enum Mode {
     ServeTcp {
         addr: String,
     },
+    ServeStdio,
     #[cfg(unix)]
     ServeBridge {
         remote: String,
         sock: String,
+        fallback_unix: bool,
     },
     #[cfg(unix)]
     ServeUnix {
@@ -285,16 +290,22 @@ enum Mode {
     },
 }
 
-fn parse_cli(args: &[String], env_remote: Option<&str>, env_tcp: Option<&str>, env_device_id: Option<&str>) -> Result<Mode, String> {
+#[cfg(unix)]
+fn remote_disabled(val: &str) -> bool {
+    let v = val.trim();
+    v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("none")
+}
+
+fn parse_cli(args: &[String], env_remote: Option<&str>, env_tcp: Option<&str>, env_device_id: Option<&str>, auto_win_exe: Option<&str>) -> Result<Mode, String> {
     #[cfg(not(unix))]
-    let _ = (env_remote, env_device_id);
+    let _ = (env_remote, env_device_id, auto_win_exe);
     let mut bridge_arg: Option<String> = None;
     let mut rest: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--bridge" {
             let Some(val) = args.get(i + 1) else {
-                return Err("--bridge requires <host:port|tcp://host:port|auto>".into());
+                return Err("--bridge requires <exec:mtlvk.exe|host:port|tcp://host:port|auto>".into());
             };
             bridge_arg = Some(val.clone());
             i += 2;
@@ -309,16 +320,31 @@ fn parse_cli(args: &[String], env_remote: Option<&str>, env_tcp: Option<&str>, e
 
     #[cfg(not(unix))]
     if bridge_arg.is_some() {
-        return Err("--bridge is only supported on Unix (run mtlvk.exe tcp://127.0.0.1:7390 on Windows)".into());
+        return Err("--bridge is only supported on Unix (run mtlvk.exe --stdio or mtlvk.exe tcp://127.0.0.1:7390 on Windows)".into());
     }
 
     let first = rest.first().copied();
     if matches!(first, Some("--list-gpus" | "list-gpus")) {
         #[cfg(unix)]
-        let bridge = bridge_arg.or_else(|| env_remote.filter(|s| !s.trim().is_empty()).map(str::to_string));
+        let (bridge, fallback_local) = if let Some(b) = bridge_arg {
+            (Some(b), false)
+        } else if let Some(r) = env_remote.map(str::trim).filter(|s| !s.is_empty()) {
+            if remote_disabled(r) {
+                (None, false)
+            } else {
+                (Some(r.to_string()), false)
+            }
+        } else if let Some(exe) = auto_win_exe {
+            (Some(format!("exec:{exe}")), true)
+        } else {
+            (None, false)
+        };
         #[cfg(not(unix))]
-        let bridge = None;
-        return Ok(Mode::ListGpus(bridge));
+        let (bridge, fallback_local) = (None, false);
+        return Ok(Mode::ListGpus { bridge, fallback_local });
+    }
+    if first == Some("--stdio") {
+        return Ok(Mode::ServeStdio);
     }
     if first == Some("selftest") {
         return Ok(Mode::Selftest);
@@ -334,17 +360,24 @@ fn parse_cli(args: &[String], env_remote: Option<&str>, env_tcp: Option<&str>, e
     #[cfg(unix)]
     {
         let sock = first.unwrap_or(DEFAULT_SOCKET).to_string();
-        let explicit = bridge_arg.is_some();
-        let remote = bridge_arg.or_else(|| {
-            if env_device_id.map(str::trim) == Some("cpu") {
-                None
+        let want_cpu = env_device_id.map(str::trim) == Some("cpu");
+        let (remote, fallback_unix) = if let Some(b) = bridge_arg {
+            (Some(b), false)
+        } else if want_cpu {
+            (None, false)
+        } else if let Some(r) = env_remote.map(str::trim).filter(|s| !s.is_empty()) {
+            if remote_disabled(r) {
+                (None, false)
             } else {
-                env_remote.filter(|s| !s.trim().is_empty()).map(str::to_string)
+                (Some(r.to_string()), false)
             }
-        });
+        } else if let Some(exe) = auto_win_exe {
+            (Some(format!("exec:{exe}")), true)
+        } else {
+            (None, false)
+        };
         if let Some(remote) = remote {
-            let _ = explicit;
-            return Ok(Mode::ServeBridge { remote, sock });
+            return Ok(Mode::ServeBridge { remote, sock, fallback_unix });
         }
         let _ = env_tcp;
         Ok(Mode::ServeUnix { sock })
@@ -417,24 +450,31 @@ fn main() {
     let env_remote = std::env::var("MTLVK_REMOTE").ok();
     let env_tcp = std::env::var("MTLVK_TCP_ADDR").ok();
     let env_device_id = std::env::var("MTLVK_DEVICE_ID").ok();
-    let mode = parse_cli(&args, env_remote.as_deref(), env_tcp.as_deref(), env_device_id.as_deref()).unwrap_or_else(|e| {
+    #[cfg(unix)]
+    let auto_win_exe = bridge::discover_win_exe();
+    #[cfg(not(unix))]
+    let auto_win_exe: Option<String> = None;
+    let mode = parse_cli(&args, env_remote.as_deref(), env_tcp.as_deref(), env_device_id.as_deref(), auto_win_exe.as_deref()).unwrap_or_else(|e| {
         eprintln!("mtlvk: {e}");
         std::process::exit(2);
     });
-    match mode {
-        Mode::ListGpus(bridge) => {
+    let mode = match mode {
+        Mode::ListGpus { bridge, fallback_local } => {
             #[cfg(unix)]
             if let Some(remote) = bridge {
-                std::process::exit(match bridge::list_gpus(&remote) {
-                    Ok(()) => 0,
+                match bridge::list_gpus(&remote) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) if fallback_local => {
+                        eprintln!("mtlvk: WSL Windows GPU bridge unavailable ({e}); falling back to local Vulkan");
+                    }
                     Err(e) => {
                         eprintln!("mtlvk: {e}");
-                        1
+                        std::process::exit(1);
                     }
-                });
+                }
             }
             #[cfg(not(unix))]
-            let _ = bridge;
+            let _ = (bridge, fallback_local);
             std::process::exit(match gpus::list() {
                 Ok(()) => 0,
                 Err(e) => {
@@ -444,91 +484,104 @@ fn main() {
             });
         }
         #[cfg(unix)]
-        Mode::ServeBridge { remote, sock } => {
-            if let Err(e) = bridge::run(&remote, &sock) {
+        Mode::ServeBridge { remote, sock, fallback_unix } => match bridge::run(&remote, &sock) {
+            Ok(()) => std::process::exit(0),
+            Err(e) if fallback_unix => {
+                eprintln!("mtlvk: WSL Windows GPU bridge unavailable ({e}); falling back to local Vulkan");
+                Mode::ServeUnix { sock }
+            }
+            Err(e) => {
                 eprintln!("mtlvk: {e}");
                 std::process::exit(1);
             }
-        }
-        mode => {
-            // Validate TCP bind address before opening Vulkan so refused/bad addresses fail immediately.
-            let tcp_bind = match &mode {
-                Mode::ServeTcp { addr } => {
-                    let allow_remote = std::env::var("MTLVK_ALLOW_REMOTE").ok().as_deref() == Some("1");
-                    let addrs = check_tcp_bind_addr(addr, allow_remote).unwrap_or_else(|e| {
-                        eprintln!("mtlvk: {e}");
-                        std::process::exit(1);
-                    });
-                    Some((addrs, allow_remote))
-                }
-                _ => None,
-            };
-            let (device, gpu, list_json) = match open_device() {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("mtlvk: no Vulkan device: {e}");
+        },
+        other => other,
+    };
+    {
+        // Validate TCP bind address before opening Vulkan so refused/bad addresses fail immediately.
+        let tcp_bind = match &mode {
+            Mode::ServeTcp { addr } => {
+                let allow_remote = std::env::var("MTLVK_ALLOW_REMOTE").ok().as_deref() == Some("1");
+                let addrs = check_tcp_bind_addr(addr, allow_remote).unwrap_or_else(|e| {
+                    eprintln!("mtlvk: {e}");
                     std::process::exit(1);
-                }
-            };
-            let (name, registry) = conn::device_identity(&device);
-            eprintln!("mtlvk: device {name} (registryID {registry:#x})");
-            match mode {
-                Mode::SelftestCompute { path } => {
-                    let data = std::fs::read(&path).unwrap_or_else(|e| {
-                        eprintln!("mtlvk: {path}: {e}");
-                        std::process::exit(1);
-                    });
-                    exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
-                }
-                Mode::Selftest => {
-                    exit_with("mtlvk selftest", conn::selftest(&device));
-                }
-                Mode::ServeTcp { addr } => {
-                    let (addrs, allow_remote) = tcp_bind.unwrap();
-                    hang::start(device.clone());
-                    memstat::start(device.clone());
-                    start_trim(device.clone());
-                    serve_tcp_loop(&addrs, &addr, allow_remote, device, &gpu, list_json);
-                }
-                #[cfg(unix)]
-                Mode::ServeUnix { sock: path } => {
-                    hang::start(device.clone());
-                    memstat::start(device.clone());
-                    start_trim(device.clone());
-                    let _ = std::fs::remove_file(&path);
-                    if let Some(dir) = std::path::Path::new(&path).parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    gpus::record(&path, &gpu);
-                    let listener = UnixListener::bind(&path).unwrap_or_else(|e| {
-                        eprintln!("mtlvk: bind {path}: {e}");
-                        std::process::exit(1);
-                    });
-                    eprintln!("mtlvk: listening on {path}");
-                    bufstate::init(&path, &name);
-                    start_idle_exit(path.clone());
-                    for (n, stream) in listener.incoming().enumerate() {
-                        match stream {
-                            Ok(s) => {
-                                let device = device.clone();
-                                // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
-                                let guard = ConnGuard::new();
-                                std::thread::Builder::new()
-                                    .name(format!("conn{n}"))
-                                    .spawn(move || {
-                                        let _g = guard;
-                                        conn::serve(n, device, s)
-                                    })
-                                    .ok();
-                            }
-                            Err(e) => eprintln!("mtlvk: accept: {e}"),
-                        }
-                    }
-                }
-                Mode::ListGpus(_) => unreachable!(),
-                #[cfg(unix)]
-                Mode::ServeBridge { .. } => unreachable!(),
+                });
+                Some((addrs, allow_remote))
             }
+            _ => None,
+        };
+        let (device, gpu, list_json) = match open_device() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("mtlvk: no Vulkan device: {e}");
+                std::process::exit(1);
+            }
+        };
+        let (name, registry) = conn::device_identity(&device);
+        eprintln!("mtlvk: device {name} (registryID {registry:#x})");
+        match mode {
+            Mode::SelftestCompute { path } => {
+                let data = std::fs::read(&path).unwrap_or_else(|e| {
+                    eprintln!("mtlvk: {path}: {e}");
+                    std::process::exit(1);
+                });
+                exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
+            }
+            Mode::Selftest => {
+                exit_with("mtlvk selftest", conn::selftest(&device));
+            }
+            Mode::ServeTcp { addr } => {
+                let (addrs, allow_remote) = tcp_bind.unwrap();
+                hang::start(device.clone());
+                memstat::start(device.clone());
+                start_trim(device.clone());
+                serve_tcp_loop(&addrs, &addr, allow_remote, device, &gpu, list_json);
+            }
+            Mode::ServeStdio => {
+                hang::start(device.clone());
+                memstat::start(device.clone());
+                start_trim(device.clone());
+                let gpu_info = Arc::new((list_json, gpus::record_json(&gpu)));
+                conn::serve_stdio(device, gpu_info);
+            }
+            #[cfg(unix)]
+            Mode::ServeUnix { sock: path } => {
+                hang::start(device.clone());
+                memstat::start(device.clone());
+                start_trim(device.clone());
+                let _ = std::fs::remove_file(&path);
+                if let Some(dir) = std::path::Path::new(&path).parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                gpus::record(&path, &gpu);
+                let listener = UnixListener::bind(&path).unwrap_or_else(|e| {
+                    eprintln!("mtlvk: bind {path}: {e}");
+                    std::process::exit(1);
+                });
+                eprintln!("mtlvk: listening on {path}");
+                bufstate::init(&path, &name);
+                start_idle_exit(path.clone());
+                for (n, stream) in listener.incoming().enumerate() {
+                    match stream {
+                        Ok(s) => {
+                            let device = device.clone();
+                            // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
+                            let guard = ConnGuard::new();
+                            std::thread::Builder::new()
+                                .name(format!("conn{n}"))
+                                .spawn(move || {
+                                    let _g = guard;
+                                    conn::serve(n, device, s)
+                                })
+                                .ok();
+                        }
+                        Err(e) => eprintln!("mtlvk: accept: {e}"),
+                    }
+                }
+            }
+            Mode::ListGpus { .. } => unreachable!(),
+            #[cfg(unix)]
+            Mode::ServeBridge { .. } => unreachable!(),
         }
     }
 }
@@ -548,10 +601,11 @@ mod tests {
     #[test]
     fn cli_parses_tcp_and_selftest() {
         let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_cli(&s(&["tcp://127.0.0.1:7391"]), None, None, None).unwrap(), Mode::ServeTcp { addr: "127.0.0.1:7391".into() });
-        assert_eq!(parse_cli(&s(&["selftest"]), None, None, None).unwrap(), Mode::Selftest);
+        assert_eq!(parse_cli(&s(&["tcp://127.0.0.1:7391"]), None, None, None, None).unwrap(), Mode::ServeTcp { addr: "127.0.0.1:7391".into() });
+        assert_eq!(parse_cli(&s(&["--stdio"]), None, None, None, None).unwrap(), Mode::ServeStdio);
+        assert_eq!(parse_cli(&s(&["selftest"]), None, None, None, None).unwrap(), Mode::Selftest);
         assert_eq!(
-            parse_cli(&s(&["selftest-compute", "foo.metallib"]), None, None, None).unwrap(),
+            parse_cli(&s(&["selftest-compute", "foo.metallib"]), None, None, None, None).unwrap(),
             Mode::SelftestCompute { path: "foo.metallib".into() }
         );
     }
@@ -560,23 +614,34 @@ mod tests {
     #[test]
     fn cli_parses_unix_and_bridge_modes() {
         let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_cli(&s(&[]), None, None, None).unwrap(), Mode::ServeUnix { sock: DEFAULT_SOCKET.into() });
+        assert_eq!(parse_cli(&s(&[]), None, None, None, None).unwrap(), Mode::ServeUnix { sock: DEFAULT_SOCKET.into() });
         assert_eq!(
-            parse_cli(&s(&["--bridge", "127.0.0.1:7390", "/tmp/a.sock"]), None, None, None).unwrap(),
-            Mode::ServeBridge { remote: "127.0.0.1:7390".into(), sock: "/tmp/a.sock".into() }
+            parse_cli(&s(&["--bridge", "127.0.0.1:7390", "/tmp/a.sock"]), None, None, None, None).unwrap(),
+            Mode::ServeBridge { remote: "127.0.0.1:7390".into(), sock: "/tmp/a.sock".into(), fallback_unix: false }
         );
         assert_eq!(
-            parse_cli(&s(&["/tmp/a.sock"]), Some("auto"), None, None).unwrap(),
-            Mode::ServeBridge { remote: "auto".into(), sock: "/tmp/a.sock".into() }
+            parse_cli(&s(&["/tmp/a.sock"]), Some("auto"), None, None, None).unwrap(),
+            Mode::ServeBridge { remote: "auto".into(), sock: "/tmp/a.sock".into(), fallback_unix: false }
         );
-        // MTLVK_DEVICE_ID=cpu bypasses ambient MTLVK_REMOTE so a device set to CPU uses local lavapipe.
+        // Auto-discovered Windows mtlvk.exe on WSL 2 becomes the zero-config default with safe local fallback.
         assert_eq!(
-            parse_cli(&s(&["/tmp/a.sock"]), Some("127.0.0.1:7390"), None, Some("cpu")).unwrap(),
+            parse_cli(&s(&["/tmp/a.sock"]), None, None, None, Some("/mnt/c/mtlvk.exe")).unwrap(),
+            Mode::ServeBridge { remote: "exec:/mnt/c/mtlvk.exe".into(), sock: "/tmp/a.sock".into(), fallback_unix: true }
+        );
+        assert_eq!(
+            parse_cli(&s(&["--list-gpus"]), None, None, None, Some("/mnt/c/mtlvk.exe")).unwrap(),
+            Mode::ListGpus { bridge: Some("exec:/mnt/c/mtlvk.exe".into()), fallback_local: true }
+        );
+        // MTLVK_REMOTE=0 explicitly opts out of auto-discovered Windows GPU bridging.
+        assert_eq!(parse_cli(&s(&["/tmp/a.sock"]), Some("0"), None, None, Some("/mnt/c/mtlvk.exe")).unwrap(), Mode::ServeUnix { sock: "/tmp/a.sock".into() });
+        // MTLVK_DEVICE_ID=cpu bypasses both MTLVK_REMOTE and auto-discovered mtlvk.exe.
+        assert_eq!(
+            parse_cli(&s(&["/tmp/a.sock"]), Some("127.0.0.1:7390"), None, Some("cpu"), Some("/mnt/c/mtlvk.exe")).unwrap(),
             Mode::ServeUnix { sock: "/tmp/a.sock".into() }
         );
         assert_eq!(
-            parse_cli(&s(&["--list-gpus"]), Some("127.0.0.1:7390"), None, None).unwrap(),
-            Mode::ListGpus(Some("127.0.0.1:7390".into()))
+            parse_cli(&s(&["--list-gpus"]), Some("127.0.0.1:7390"), None, None, None).unwrap(),
+            Mode::ListGpus { bridge: Some("127.0.0.1:7390".into()), fallback_local: false }
         );
     }
 }

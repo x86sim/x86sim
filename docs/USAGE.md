@@ -311,13 +311,20 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 - **Optional hardware GPU acceleration via Windows Vulkan.** WSL 2 does not expose host PCIe Vulkan drivers directly,
   so `mtlvk` can also be built natively on Windows (`cargo build --release --bin mtlvk` in `linux/mtlvk`) and bridged
   from WSL 2:
-  1. On Windows, start `mtlvk.exe` (listens on `tcp://127.0.0.1:7390` by default; pass `tcp://<addr:port>` or
-     `MTLVK_TCP_ADDR` to change it. Non-loopback binds such as `0.0.0.0:7390` for WSL 2 NAT mode require
-     `MTLVK_ALLOW_REMOTE=1` because VKMTL over TCP has no authentication).
-  2. In WSL 2, set `MTLVK_REMOTE=127.0.0.1:7390` (or `MTLVK_REMOTE=auto`, which tries `127.0.0.1:7390` and then the
-     WSL 2 default gateway on port `7390`) in `x86sim.env` or the shell, or run `mtlvk --bridge <host:port|auto>
-     <socket>` directly. The Linux `mtlvk` bridges `metalhostd`'s Unix socket and `memfd` buffers to Windows over TCP
-     with 4 KiB dirty-page sync; devices explicitly set to `cpu` still render on local lavapipe.
+  - **Zero-config fast path (recommended, WSL 2 `hvsocket` via `--stdio`):** place `mtlvk.exe` next to the Linux
+    `mtlvk` binary (or on `PATH`, or set `MTLVK_WIN_EXE=/mnt/c/.../mtlvk.exe`). On WSL 2, `mtlvk` automatically
+    discovers `mtlvk.exe`, spawns `mtlvk.exe --stdio` over WSL 2's built-in `hvsocket` interop pipe (~1.2–1.6 GB/s,
+    no Windows daemon to start, no open TCP port, no admin privileges), and falls back cleanly to local `lavapipe` if
+    unavailable or when a device is set to `cpu` (`MTLVK_REMOTE=0` disables auto-discovery). You can also invoke it
+    explicitly via `MTLVK_REMOTE=exec:/mnt/c/.../mtlvk.exe`.
+  - **TCP server mode (optional, for a persistent Windows daemon or remote host):** start `mtlvk.exe` on Windows
+    (listens on `tcp://127.0.0.1:7390` by default; pass `tcp://<addr:port>` or `MTLVK_TCP_ADDR` to change it.
+    Non-loopback binds such as `0.0.0.0:7390` for WSL 2 NAT mode require `MTLVK_ALLOW_REMOTE=1` because VKMTL over TCP
+    has no authentication), and in WSL 2 set `MTLVK_REMOTE=127.0.0.1:7390` (or `MTLVK_REMOTE=auto`, which prefers a
+    discovered `mtlvk.exe` via `--stdio`, then `127.0.0.1:7390`, then the WSL 2 default gateway on port `7390`) or run
+    `mtlvk --bridge <exec:mtlvk.exe|host:port|auto> <socket>`. Both modes sync 4 KiB dirty pages with adaptive LZ4
+    compression and skip readback for offscreen GPU-consumed IOSurfaces; devices explicitly set to `cpu` still render
+    on local lavapipe.
 
 ## NixOS and containers
 

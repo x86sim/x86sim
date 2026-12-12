@@ -2589,7 +2589,7 @@ impl State {
                 if let Some(t) = t {
                     if let Some(&k) = self.vram_consumers.get(&t_id) {
                         if self.gpu_consumed_vram.borrow_mut().insert(k) && *SYNC_STATS_ON {
-                            eprintln!("mtlvk sync: offscreen VRAM surface {}x{} marked GPU-consumed (skipping TCP readback)", k.4, k.5);
+                            eprintln!("mtlvk sync: offscreen VRAM surface {}x{} marked GPU-consumed (skipping host readback)", k.4, k.5);
                         }
                     }
                     let u = t.descriptor().usage;
@@ -2964,15 +2964,21 @@ impl Outbox {
     }
 }
 
-/// Non-blocking bounded writer queue for TCP connections (works on both Windows and Linux),
+/// Non-blocking bounded writer queue for remote bridge connections (TCP or stdio/hvsocket pipe),
 /// preserving the same guarantee as `Outbox` that the runtime's completion thread never blocks on a slow client.
 struct TcpOutbox {
-    stream: TcpStream,
+    stream: Option<TcpStream>,
     q: Mutex<OutboxQ>,
     more: std::sync::Condvar,
 }
 
 impl TcpOutbox {
+    fn shutdown_stream(&self) {
+        if let Some(s) = &self.stream {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
     fn send(&self, conn: usize, m: Vec<u8>) {
         let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if q.closed {
@@ -2984,7 +2990,7 @@ impl TcpOutbox {
             eprintln!("{} mtlvk: conn{conn}: client read nothing of {} MB sent: cut off", log_time(), q.bytes >> 20);
             q.closed = true;
             q.queued.clear();
-            let _ = self.stream.shutdown(Shutdown::Both);
+            self.shutdown_stream();
         }
         self.more.notify_one();
     }
@@ -2993,11 +2999,12 @@ impl TcpOutbox {
         let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         q.closed = true;
         q.queued.clear();
-        let _ = self.stream.shutdown(Shutdown::Both);
+        self.shutdown_stream();
         self.more.notify_one();
     }
 
-    fn write_queued(&self, mut stream: TcpStream, conn: usize) {
+    fn write_queued<W: Write>(&self, writer: W, conn: usize) {
+        let mut writer = std::io::BufWriter::with_capacity(512 << 10, writer);
         let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             while q.queued.is_empty() && !q.closed {
@@ -3010,7 +3017,7 @@ impl TcpOutbox {
             q.bytes = 0;
             drop(q);
             let t0 = std::time::Instant::now();
-            let ok = took.iter().all(|m| stream.write_all(m).is_ok());
+            let ok = took.iter().all(|m| writer.write_all(m).is_ok()) && writer.flush().is_ok();
             let waited = t0.elapsed();
             if waited.as_secs_f64() >= 1.0 {
                 eprintln!("{} mtlvk: conn{conn}: client took {:.1} s to read its replies ({})", log_time(), waited.as_secs_f64(), if ok { "read" } else { "gone" });
@@ -3019,7 +3026,7 @@ impl TcpOutbox {
             if !ok {
                 q.closed = true;
                 q.queued.clear();
-                let _ = self.stream.shutdown(Shutdown::Both);
+                self.shutdown_stream();
             }
         }
     }
@@ -3171,30 +3178,16 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
     }
 }
 
-/// Serves one TCP bridge connection (Windows native mtlvk.exe or remote TCP mode on Linux).
-pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<(String, String)>) {
-    let _ = stream.set_nodelay(true);
-    let peer = stream.peer_addr().map(|a| format!("tcp {a}")).unwrap_or_else(|_| "tcp ?".into());
-    let writer = match stream.try_clone() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{} mtlvk: conn{n} ({peer}): clone stream: {e}", log_time());
-            return;
-        }
-    };
-    let closer = match stream.try_clone() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{} mtlvk: conn{n} ({peer}): clone stream: {e}", log_time());
-            return;
-        }
-    };
+fn serve_stream<R: Read, W: Write + Send + 'static>(n: usize, peer: String, device: Device, mut reader: R, writer: W, closer: Option<TcpStream>, gpu_info: Arc<(String, String)>) {
     let outbox = Arc::new(TcpOutbox { stream: closer, q: Mutex::new(OutboxQ::default()), more: std::sync::Condvar::new() });
     let ob = outbox.clone();
-    if let Err(e) = std::thread::Builder::new().name(format!("conn{n}-out")).spawn(move || ob.write_queued(writer, n)) {
-        eprintln!("{} mtlvk: conn{n} ({peer}): no writer thread: {e}", log_time());
-        return;
-    }
+    let writer_thread = match std::thread::Builder::new().name(format!("conn{n}-out")).spawn(move || ob.write_queued(writer, n)) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{} mtlvk: conn{n} ({peer}): no writer thread: {e}", log_time());
+            return;
+        }
+    };
     let ob = outbox.clone();
     let out: Sink = Arc::new(move |op, seq, payload: Vec<u8>| {
         let mut m = Vec::with_capacity(16 + payload.len());
@@ -3204,14 +3197,17 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
         m.extend_from_slice(&payload);
         ob.send(n, m);
     });
-    struct CloseTcpOutbox(Arc<TcpOutbox>);
+    struct CloseTcpOutbox(Arc<TcpOutbox>, Option<std::thread::JoinHandle<()>>);
     impl Drop for CloseTcpOutbox {
         fn drop(&mut self) {
             self.0.close();
+            if let Some(h) = self.1.take() {
+                let _ = h.join();
+            }
         }
     }
     let state_outbox = outbox.clone();
-    let _close = CloseTcpOutbox(outbox);
+    let _close = CloseTcpOutbox(outbox, Some(writer_thread));
     let mut state: Option<State> = None;
     let mut payload = Vec::new();
     let closed = |why: String, state: Option<State>| {
@@ -3225,7 +3221,7 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
     };
     loop {
         let mut hdr = [0u8; 16];
-        if let Err(e) = stream.read_exact(&mut hdr) {
+        if let Err(e) = reader.read_exact(&mut hdr) {
             closed(e.to_string(), state);
             return;
         }
@@ -3233,7 +3229,7 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
         let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
         let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
         payload.resize(size, 0);
-        if size > 0 && stream.read_exact(&mut payload).is_err() {
+        if size > 0 && reader.read_exact(&mut payload).is_err() {
             closed("truncated message".into(), state);
             return;
         }
@@ -3265,7 +3261,7 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
             }
         };
         if st.log {
-            eprintln!("mtlvk: conn{n}: tcp op {op} size {size} seq {seq}");
+            eprintln!("mtlvk: conn{n}: remote op {op} size {size} seq {seq}");
         }
         let reply = st.handle(op, &payload, None);
         if let Some(reply) = reply {
@@ -3274,6 +3270,57 @@ pub fn serve_tcp(n: usize, device: Device, mut stream: TcpStream, gpu_info: Arc<
             }
         }
     }
+}
+
+/// Serves one TCP bridge connection (Windows native mtlvk.exe or remote TCP mode on Linux).
+pub fn serve_tcp(n: usize, device: Device, stream: TcpStream, gpu_info: Arc<(String, String)>) {
+    let _ = stream.set_nodelay(true);
+    let peer = stream.peer_addr().map(|a| format!("tcp {a}")).unwrap_or_else(|_| "tcp ?".into());
+    let writer = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{} mtlvk: conn{n} ({peer}): clone stream: {e}", log_time());
+            return;
+        }
+    };
+    let closer = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{} mtlvk: conn{n} ({peer}): clone stream: {e}", log_time());
+            return;
+        }
+    };
+    serve_stream(n, peer, device, std::io::BufReader::with_capacity(256 << 10, stream), writer, Some(closer), gpu_info);
+}
+
+/// Clones raw binary stdin/stdout OS handles as `File`s so stdio framing bypasses Rust's `LineWriter`.
+fn raw_stdio_files() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsFd, OwnedFd};
+        let inp: OwnedFd = std::io::stdin().as_fd().try_clone_to_owned()?;
+        let out: OwnedFd = std::io::stdout().as_fd().try_clone_to_owned()?;
+        Ok((std::fs::File::from(inp), std::fs::File::from(out)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsHandle, OwnedHandle};
+        let inp: OwnedHandle = std::io::stdin().as_handle().try_clone_to_owned()?;
+        let out: OwnedHandle = std::io::stdout().as_handle().try_clone_to_owned()?;
+        Ok((std::fs::File::from(inp), std::fs::File::from(out)))
+    }
+}
+
+/// Serves a single VKMTL bridge session over raw binary stdin/stdout (WSL 2 interop `hvsocket` pipe).
+pub fn serve_stdio(device: Device, gpu_info: Arc<(String, String)>) {
+    let (inp, out) = match raw_stdio_files() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{} mtlvk: stdio handles: {e}", log_time());
+            return;
+        }
+    };
+    serve_stream(0, "stdio".into(), device, std::io::BufReader::with_capacity(256 << 10, inp), out, None, gpu_info);
 }
 
 /// Exercises the handlers on this GPU the way metalhostd drives them, with a memfd as the app's memory.
@@ -4213,7 +4260,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let mut client = TcpStream::connect(addr).unwrap();
         let (server, _) = listener.accept().unwrap();
-        let ob = Arc::new(TcpOutbox { stream: server.try_clone().unwrap(), q: Mutex::new(OutboxQ::default()), more: std::sync::Condvar::new() });
+        let ob = Arc::new(TcpOutbox { stream: Some(server.try_clone().unwrap()), q: Mutex::new(OutboxQ::default()), more: std::sync::Condvar::new() });
         let o = ob.clone();
         let writer = std::thread::spawn(move || o.write_queued(server, 0));
         const N: u32 = 1000;
