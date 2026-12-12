@@ -1,4 +1,5 @@
 #include <sys/prctl.h>
+#include <linux/capability.h>
 #include <sys/resource.h>
 #include <sys/personality.h>
 #include <algorithm>
@@ -1634,6 +1635,35 @@ void print_stats() {
 
 using namespace a64;
 
+// GitHub issue #297: an app holds no file-permission override. In the userns mode (docs/RELEASE.md) the container runs
+// as uid 0 of the holder's user namespace with every capability in it, so an app's chmod 000 file or 555 directory
+// never denied it anything (CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER), where Apple's simulator runs the app
+// as the Mac's user and iOS as mobile. Apps (and their extensions: a container bundle's executables) and the XCTest
+// agent (logic tests) give those three up, from the bounding set too, before any of their code runs; their files are
+// still their own (the user outside is uid 0 inside), so POSIX modes apply as the owner's. Darling's own processes and
+// the runtime's daemons keep them (daemons take root paths on uid 0). No-op where the process has none of them (setuid
+// and nonroot Darling: the user's ids). X86SIM_A64_DAC_CAPS=1 keeps them. Capabilities are per thread: this runs on
+// the main thread before the guest starts any, so every guest thread inherits the drop.
+static void drop_dac_caps(const std::string &exe) {
+    if (const char *e = getenv("X86SIM_A64_DAC_CAPS"); e && atoi(e) == 1) return;
+    const char *b = strrchr(exe.c_str(), '/');
+    b = b ? b + 1 : exe.c_str();
+    if (exe.find("/Containers/Bundle/Application/") == std::string::npos && strcmp(b, "xctest") != 0) return;
+    __user_cap_header_struct h = {_LINUX_CAPABILITY_VERSION_3, 0};
+    __user_cap_data_struct d[2] = {};
+    if (syscall(SYS_capget, &h, d) != 0) return;
+    const int caps[] = {CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER};  // all below 32: d[0]
+    uint32_t mask = 0;
+    for (int c : caps) mask |= 1u << c;
+    if (!((d[0].effective | d[0].permitted | d[0].inheritable) & mask)) return;
+    // the bounding set first (PR_CAPBSET_DROP needs CAP_SETPCAP, which stays): an exec as uid 0 would get them back
+    for (int c : caps) prctl(PR_CAPBSET_DROP, c, 0, 0, 0);
+    d[0].effective &= ~mask;
+    d[0].permitted &= ~mask;
+    d[0].inheritable &= ~mask;  // (and so from the ambient set)
+    if (syscall(SYS_capset, &h, d) != 0) logf("dac caps: capset: %s", strerror(errno));
+}
+
 // Speed 30: set by the a64-penv constructor (end of this file) when it applied a variable
 static bool g_penv_applied = false;
 // "K=V K=V" applied from <device>/translator.conf (a64_penv), for the log line in main
@@ -1708,6 +1738,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         if (fd >= 0) close(fd);
         else exe = "/Volumes/SystemRoot" + exe;
     }
+    drop_dac_caps(exe);
 
     // Guest environment: mldr renamed DYLD_* to X86SIM_A64_DYLD_* so Darling's dyld ignores them.
     std::vector<char *> genv;
