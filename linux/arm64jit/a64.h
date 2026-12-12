@@ -248,6 +248,10 @@ void h_variadic(GuestThread &t, u32 i);      // fixed args in registers, the res
 void h_noop(GuestThread &t, u32 i);           // leaves every register as it is (___chkstk_darwin)
 void h_zero(GuestThread &t, u32 i);           // returns 0 (__libkernel_init and friends: native side is initialized)
 void h_missing(GuestThread &t, u32 i);        // not provided by Darling: logs once, returns -1/ENOSYS
+// "svc #0x80": the guest's own XNU system call (x16 = number), never a thunk's stub: add_thunk keeps number 0x80 for
+// h_xnu_syscall (handlers.cpp). Before, a guest's raw syscall ran whatever thunk had that number (x86sim#264).
+constexpr u32 kXnuSvc = 0x80;
+void h_xnu_syscall(GuestThread &t, u32 i);
 
 // Native -> guest: a native function pointer that runs guest function pc on the calling thread's Jit.
 const void *guest_callable(u64 pc);

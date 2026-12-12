@@ -1,6 +1,7 @@
 // libarm64jit: the svc boundary between guest arm64 code and native x86 Darwin code.
 //
-// Guest -> native: thunk i is reached by "svc #i" (the runtime itself never executes svc). dynarmic's CallSVC runs the
+// Guest -> native: thunk i is reached by "svc #i" (the runtime itself never executes svc; number 0x80 is never a thunk
+// of ours: "svc #0x80" is a guest's own XNU syscall, h_xnu_syscall). dynarmic's CallSVC runs the
 // handler with the guest state flushed; the handler reads x0-x7/d0-d7 and the guest stack, calls the native function
 // (System V: x0-x5 -> rdi..r9, x6/x7 and further stack slots -> the native stack, d0-d7 -> xmm0-7), and writes
 // x0/x1/d0/d1. The guest continues at the "ret" after the svc.
@@ -48,6 +49,11 @@ void boundary_init() {
 u32 add_thunk(const std::string &name, Handler fn, const void *native, int nfixed) {
     std::lock_guard<std::mutex> lock(g_thunks_mu);
     u32 i = (u32)g_thunks.size();
+    if (i == kXnuSvc) {  // svc #0x80 is the guest's own XNU syscall (a64.h kXnuSvc), not a thunk of ours
+        g_thunks.push_back({"<xnu syscall>", h_xnu_syscall, nullptr, 0});
+        emit_stub(&g_stub_page[2 * i], i);
+        i++;
+    }
     if (i >= kMaxThunks) die("too many thunks");
     g_thunks.push_back({name, fn, native, nfixed});
     emit_stub(&g_stub_page[2 * i], i);
