@@ -900,7 +900,8 @@ fn unsign(img: &[u8], sig: usize, st: usize, le: usize) -> Option<Vec<u8>> {
     let size = le32(img, sig + 4)? as usize;
     let (dataoff, datasize) = (le32(img, sig + 8)? as usize, le32(img, sig + 12)? as usize);
     let strend = le32(img, st + 16)? as usize + le32(img, st + 20)? as usize;
-    if sig + size != 32 + sizeofcmds || sig < st.max(le) || dataoff + datasize != img.len() || strend > dataoff {
+    // the strings end after the load commands (a stroff pointing into them would have the cut below index past the end)
+    if sig + size != 32 + sizeofcmds || sig < st.max(le) || strend < sig + size || dataoff + datasize != img.len() || strend > dataoff {
         return None;
     }
     if img.get(strend..dataoff)?.iter().any(|&c| c != 0) {
@@ -1102,6 +1103,14 @@ ld64.lld: error: duplicate symbol: _dup\n\
         let strend = le32(&gap, 120).unwrap() as usize + 7;
         gap[strend] = 1;
         assert!(align_thin(&gap).is_none(), "non-padding between the strings and the blob is refused");
+        // strings that end inside LC_CODE_SIGNATURE (an empty blob at the end, zeros after them): refused, no panic
+        let mut inside = signed.clone();
+        inside[140..].fill(0);
+        inside[120..124].copy_from_slice(&132u32.to_le_bytes());
+        inside[124..128].copy_from_slice(&8u32.to_le_bytes());
+        let len = inside.len() as u32;
+        inside[136..140].copy_from_slice(&len.to_le_bytes());
+        assert!(align_thin(&inside).is_none(), "strings ending inside the load commands are refused");
     }
 
     #[test]
