@@ -113,6 +113,8 @@ pub mod setup;
 pub mod simenv;
 /// Share: phones in a browser (x86sim serve)
 pub mod share;
+/// x86sim window: the screen in a native window on this machine (the hub streams it to a browser)
+pub mod viewer;
 pub mod sim;
 /// simctl's developer commands for a device (x86sim ctl simctl): host/openurl requests, apps, the screen, spawn
 pub mod simctl;

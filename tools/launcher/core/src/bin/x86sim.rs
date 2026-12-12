@@ -172,7 +172,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "net" => not(&["capture", "log", "ls", "show", "request", "clear", "mock", "mocks"]),
         "profile" | "debug" => n >= 2 && not(&[]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
-        "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
+        "start" | "stop" | "restart" | "pause" | "resume" | "window" => not(&[]),
         "env" => not(&["show", "help"]),
         c if SIMCTL.contains(&c) => n >= 2 || c == "listapps",
         c if SETTINGS.contains(&c) => n >= 2 || ["erase", "keychain", "ui", "fidelity", "timezone", "locale", "pbpaste", "pbsync"].contains(&c),
@@ -225,7 +225,29 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         // open URL: on the device (a scheme:...); else the hub
         "open" if a.first().is_some_and(|u| u.contains(':')) => Ok(Done::Exit(ax::main(with("open", a)))),
         "open" | "gui" | "launcher" | "view" => {
+            // a device's screen: the native window or the hub's page, as --native / --web or X86SIM_VIEWER say
+            let native = a.iter().any(|x| x == "--native" || x == "--window");
+            let web = a.iter().any(|x| x == "--web");
+            let a: Vec<String> = a.into_iter().filter(|x| !["--native", "--window", "--web"].contains(&x.as_str())).collect();
+            const PAGES: [&str; 5] = ["versions", "aot", "settings", "setup", "develop"];
+            let dev = match a.first() {
+                Some(d) if !PAGES.contains(&d.as_str()) => pick(d),
+                Some(_) => None,
+                None if picked || native => Some(instance::load(&devlife::configured_device())),
+                None => None,
+            };
+            if let Some(dev) = dev.filter(|_| native || (!web && x86sim_core::viewer::choice() == x86sim_core::viewer::Choice::Native)) {
+                // in a process of its own, as the hub's window: `open` returns at once either way
+                x86sim_core::viewer::spawn(&dev)?;
+                println!("{}: native window", dev.name);
+                return Ok(Done::Code(0));
+            }
             serve::main(with("open", a));
+            Ok(Done::Code(0))
+        }
+        // the screen in a native window (viewer.rs); the hub's page is `open`
+        "window" | "win" => {
+            x86sim_core::viewer::run(instance::load(&devlife::configured_device()))?;
             Ok(Done::Code(0))
         }
         "serve" | "share" => {

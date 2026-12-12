@@ -15,6 +15,10 @@ name = "x86sim"
 path = "src/bin/x86sim.rs"
 
 [dependencies]
+# x86sim window (viewer.rs): the screen in a native window, no encoding: winit's window (Wayland or X11, loaded at
+# run time; its own title bar where the compositor draws none, as GNOME) and softbuffer to show the pixels
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "x11"] }
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 # the hub's JSON API types, shared with the page (web/)
 x86sim-hubapi = { path = "../web/hubapi", features = ["schema"] }
 # the documented JSON outputs' JSON Schema (json.rs, docs/schema/), from the types
