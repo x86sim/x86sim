@@ -27,7 +27,8 @@ use std::process::Command;
 #[command(name = "x86sim dev ship", args_override_self = true, args_conflicts_with_subcommands = true)]
 /// Build the xtool project's App Store .ipa, sign it (TEST identity unless ASC_KEY_ID is set), validate it offline;
 /// --upload sends it to TestFlight. Env: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH, BUILD_NUMBER, TRIPLE, CONFIGURATION,
-/// XCODE_VERSION / XCODE_BUILD, SSU_RESOURCES, DSYMS_DIR, APP_GROUPS, ASC_ENTITLEMENTS_PATH, ASC_EXPORT_OPTIONS
+/// XCODE_VERSION / XCODE_BUILD, SSU_RESOURCES, DSYMS_DIR, APP_GROUPS, ASC_ENTITLEMENTS_PATH, ASC_EXPORT_OPTIONS,
+/// X86SIM_SHIP_ACCEPT_RISK=1 (accepts the Apple-terms risk without the prompt)
 struct Args {
     /// then upload to App Store Connect (needs ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH and the app record)
     #[arg(long)]
@@ -279,9 +280,37 @@ pub fn needs_acceptance(verb: &str, dir: &Path, args: &[String]) -> bool {
     step.is_none_or(|s| s != "validate")
 }
 
-/// STORE_NOTICE on stderr, as a store or notarized build starts
-pub fn store_notice() {
+/// The environment variable that accepts STORE_NOTICE's risk for one run without asking (scripts, CI, MCP's
+/// dev_ship accept_risk=true)
+pub const ACCEPT_RISK_ENV: &str = "X86SIM_SHIP_ACCEPT_RISK";
+
+/// Before a store or notarized build, an upload or a publish: STORE_NOTICE on stderr, then go on only when the risk
+/// is accepted: X86SIM_SHIP_ACCEPT_RISK=1, else a yes at the terminal. Without a terminal to ask, refused (exit 1).
+pub fn store_gate() -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
     eprintln!("{STORE_NOTICE}\n");
+    if std::env::var(ACCEPT_RISK_ENV).is_ok_and(|v| v == "1") {
+        eprintln!("risk accepted ({ACCEPT_RISK_ENV}=1)\n");
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(crate::exit::fail(1, format!("refused: no terminal to ask whether you accept the risk; set {ACCEPT_RISK_ENV}=1 to accept it")));
+    }
+    eprint!("Accept the risk and go on here? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    if accepted(&answer) {
+        eprintln!();
+        Ok(())
+    } else {
+        Err(crate::exit::fail(1, "stopped: the risk was not accepted; nothing was built or sent"))
+    }
+}
+
+/// A yes at store_gate's prompt
+fn accepted(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// The default CFBundleVersion: UTC yyyymmddHHMM, always increasing
@@ -293,7 +322,7 @@ pub(crate) fn utc_stamp() -> String {
 fn ship(d: &Path, a: &Args) -> Result<i32> {
     let env = env_file(d);
     if a.device.is_none() && !a.simulator {
-        store_notice();
+        store_gate()?;
     }
     if a.upload {
         for k in ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_PATH"] {
@@ -409,11 +438,11 @@ pub fn main(dir: &Path, args: &[String]) -> Result<i32> {
         Cmd::TestIdentity { app, out } => sign::test(&app, &out)?,
         Cmd::Validate { ipa } => return validate::validate(&ipa),
         Cmd::Upload { ipa } => {
-            store_notice();
+            store_gate()?;
             asc::upload(&ipa)?
         }
         Cmd::Publish { target, notes } => {
-            store_notice();
+            store_gate()?;
             asc::publish(&target, &notes)?
         }
         Cmd::Xcarchive(o) => out(archive::write(&o))?,
@@ -477,5 +506,7 @@ mod tests {
         assert!(!v(&[&name, "validate", "A.ipa"]));
         assert!(v(&[&name, "upload", "A.ipa"]));
         assert!(v(&[&name]));
+        assert!(accepted("y\n") && accepted(" YES ") && accepted("Yes"));
+        assert!(!accepted("\n") && !accepted("n") && !accepted("yep") && !accepted("no"));
     }
 }

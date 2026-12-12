@@ -265,7 +265,7 @@ Apple's Xcode and Apple SDKs Agreement allows its SDKs and simulators only on Ap
 on any other PC is outside Apple's terms. If you publish to the App Store or run a commercial service with x86Sim,
 read the Apple Developer Program License Agreement too. To be completely safe, build and ship your releases on Apple
 hardware, from a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners, Codemagic, Bitrise, ...), and
-use x86Sim to develop and test; `x86sim dev ship` and the other publishing commands print this as a notice.
+use x86Sim to develop and test; `x86sim dev ship` and the other publishing commands say this and ask you to accept the risk before they go on.
 
 *This is not legal advice.*
 

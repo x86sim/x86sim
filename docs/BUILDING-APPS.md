@@ -209,8 +209,10 @@ Notes per toolchain:
 > outside those terms, which could put your Apple Developer Program membership at risk. To be completely safe, build
 > and ship releases on Apple hardware: a macOS CI or build service (Xcode Cloud, GitHub Actions macOS runners,
 > Codemagic, Bitrise, ...) does it without a Mac of your own, and x86Sim stays for developing and testing. Every
-> store or notarized build prints this notice. The MCP `dev_ship` tool refuses one unless the call has
-> `accept_risk: true`, which agents pass only after the user accepts the risk, and returns the notice as `notice`. *This is not
+> store or notarized build, upload and publish prints this notice and goes on only once you accept the risk: a `y`
+> at the prompt, or `X86SIM_SHIP_ACCEPT_RISK=1` for a script or CI run (without a terminal and without it, the
+> command stops with exit 1). The MCP `dev_ship` tool refuses one unless the call has `accept_risk: true`, which
+> agents pass only after the user accepts the risk, and returns the notice as `notice`. *This is not
 > legal advice.*
 
 - **Run on a device**: `x86sim dev device` (core `dev/device/`) builds, signs, installs and launches the app on an

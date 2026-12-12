@@ -88,7 +88,7 @@ open(sys.argv[2], "wb").write(k.public_key().public_bytes(s.Encoding.PEM, s.Publ
         if ident:
             shutil.copytree(f"{self.work}/ident", f"{h}/.config/omarchy-apple-dev/developer-id")
         # actool: the SDK bundle's (ship-mac would build one into this HOME)
-        return devrig.private_env(h, X86SIM_TEST_RCODESIGN=RCODESIGN, NOTARY_LOG=f"{self.work}/{name}/notary.log", X86SIM_ASC_POLL="0",
+        return devrig.private_env(h, X86SIM_TEST_RCODESIGN=RCODESIGN, NOTARY_LOG=f"{self.work}/{name}/notary.log", X86SIM_ASC_POLL="0", X86SIM_SHIP_ACCEPT_RISK="1",
                                   ACTOOL=f"{BUNDLE}/Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool")
 
     def fake(self, name, env, state):
