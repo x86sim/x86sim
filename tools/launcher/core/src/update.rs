@@ -145,7 +145,7 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
     }
     done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
     // checksum (the release's SHA256SUMS); refuse an AppImage that doesn't match or can't be checked
-    let check = (|| -> Result<()> {
+    let check = (|| -> Result<String> {
         let url = rel.sums_url.as_deref().context("the release has no SHA256SUMS")?;
         let out = Command::new("curl").args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output()?;
         anyhow::ensure!(out.status.success(), "couldn't fetch SHA256SUMS");
@@ -153,24 +153,108 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
         let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == rel.asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;
         let got = crate::ocr::sha256_file(&part)?;
         anyhow::ensure!(got == want, "checksum mismatch (got {got}, expected {want})");
-        Ok(())
+        Ok(sums.into_owned())
     })();
-    if let Err(e) = check {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
+    let sums = match check {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
     // the file keeps its name when it is version-less ("x86sim.AppImage"); a versioned name follows the release
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let dest = if version_key(name.trim_start_matches("x86sim-").trim_end_matches("-x86_64.AppImage")).is_some() { dir.join(&rel.asset_name) } else { target.to_path_buf() };
     std::fs::rename(&part, &dest).with_context(|| format!("replacing {}", dest.display()))?;
+    // the stable name (<data>/x86sim.AppImage, which the app menu's entry runs) follows the new file (desktop.rs)
+    crate::desktop::follow(&dest);
     if dest != target {
+        // links to the old name (~/.local/bin/x86sim made by hand) go to the stable name, or the new file: left
+        // pointing at the old name, every CLI call failed (#296). The old file can go: whoever runs it has it open.
+        let stable = crate::desktop::link_path();
+        let to = if std::fs::canonicalize(&stable).ok() == std::fs::canonicalize(&dest).ok() { stable } else { dest.clone() };
+        for l in links_to(target, &link_dirs()) {
+            let _ = relink(&l, &to);
+        }
         let _ = std::fs::remove_file(target);
     }
-    // the app menu's entry runs a link to the AppImage: it follows the new name (desktop.rs)
-    crate::desktop::follow(&dest);
+    // a SHA256SUMS downloaded with the old AppImage, next to it: the new release's
+    let sums_file = dir.join("SHA256SUMS");
+    let old_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if std::fs::read_to_string(&sums_file).is_ok_and(|t| lists(&t, old_name) || lists(&t, &rel.asset_name)) && lists(&sums, &rel.asset_name) {
+        let tmp = dir.join(".SHA256SUMS.new");
+        if std::fs::write(&tmp, &sums).is_ok() {
+            let _ = std::fs::rename(&tmp, &sums_file);
+        }
+    }
     Ok(dest)
+}
+
+/// A SHA256SUMS text names `file`
+fn lists(sums: &str, file: &str) -> bool {
+    !file.is_empty() && sums.lines().any(|l| l.split_once(' ').is_some_and(|(_, n)| n.trim_start_matches([' ', '*']).trim() == file))
+}
+
+/// Where people link the AppImage from: ~/.local/bin, ~/bin and the folders on PATH in the home folder
+fn link_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
+    let mut v: Vec<PathBuf> = home.iter().flat_map(|h| [h.join(".local/bin"), h.join("bin")]).collect();
+    if let (Some(h), Some(p)) = (&home, std::env::var_os("PATH")) {
+        v.extend(std::env::split_paths(&p).filter(|d| d.starts_with(h)));
+    }
+    let mut out: Vec<PathBuf> = vec![];
+    for d in v {
+        if d.is_dir() && !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The symbolic links in `dirs` whose target is the file `old` (it may be gone already)
+fn links_to(old: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    // a path with its folder resolved (the file itself may not exist)
+    let canon = |p: &Path| -> Option<PathBuf> { Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)) };
+    let Some(want) = canon(old) else { return vec![] };
+    let mut v = vec![];
+    for d in dirs {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            let Ok(t) = std::fs::read_link(&p) else { continue };
+            if canon(&d.join(&t)).is_some_and(|c| c == want) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// Points `link` at `target`: a new link renamed over the old one
+fn relink(link: &Path, target: &Path) -> Result<()> {
+    let tmp = link.with_file_name(format!(".{}.x86sim-new", link.file_name().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp)?;
+    std::fs::rename(&tmp, link).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+/// After an update: the devices running now go on with the version that started them (its Darling, translator and
+/// tools) until they are restarted, and a newer x86Sim talking to them can find them unanswering (#296). None when
+/// none runs.
+pub fn restart_note() -> Option<String> {
+    let names: Vec<String> = crate::instance::list().into_iter().filter(|i| crate::devlife::running(&i.dir)).map(|i| i.name).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} still run{} the previous version: restart {} once the new version is running (x86sim restart NAME)",
+            names.join(", "),
+            if names.len() == 1 { "s" } else { "" },
+            if names.len() == 1 { "it" } else { "them" }
+        )
+    })
 }
 
 /// Starts the given AppImage detached (the caller then quits).
@@ -179,9 +263,78 @@ pub fn relaunch(app: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Why a running device should be restarted after an update, from the program its boot (crate::boot, which lives as
+/// long as the phone) runs: from a payload that is gone, or from another version's (AppRun's app/<version>). None: it
+/// runs this version, or it is not known (no boot found, a checkout).
+pub fn stale_phone(boots: &[crate::boot::BootProc], dev: &Path) -> Option<String> {
+    let b = boots.iter().find(|b| crate::boot::proc::same_path(&b.device, dev))?;
+    let exe = std::fs::read_link(format!("/proc/{}/exe", b.pid)).ok()?;
+    stale_exe(&exe.to_string_lossy(), crate::setup::appimage().as_deref())
+}
+
+fn stale_exe(exe: &str, app: Option<&Path>) -> Option<String> {
+    if exe.ends_with(" (deleted)") {
+        return Some("its x86Sim files are gone (an update removed them): restart it".into());
+    }
+    let app = std::fs::canonicalize(app?).ok()?;
+    let mut parts = Path::new(exe).components().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    // .../app/<version>/tools/launcher/target/release/x86sim
+    let ver = parts.by_ref().skip_while(|c| c != "app").nth(1)?;
+    (!Path::new(exe).starts_with(&app)).then(|| format!("started by x86Sim {ver}, not this {}: restart it to run this version", crate::setup::version()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::version_key;
+    use super::*;
+
+    #[test]
+    fn stale_exes() {
+        let d = std::env::temp_dir().join(format!("x86sim-update-stale-{}", std::process::id()));
+        let app = d.join("app/0.13.0");
+        std::fs::create_dir_all(&app).unwrap();
+        let cur = format!("{}/tools/launcher/target/release/x86sim", std::fs::canonicalize(&app).unwrap().display());
+        assert_eq!(stale_exe(&cur, Some(&app)), None);
+        let old = format!("{}/app/0.12.9/tools/launcher/target/release/x86sim", std::fs::canonicalize(&d).unwrap().display());
+        assert!(stale_exe(&old, Some(&app)).unwrap().contains("x86Sim 0.12.9"));
+        assert!(stale_exe(&format!("{old} (deleted)"), None).unwrap().contains("gone"));
+        // a checkout's: not known
+        assert_eq!(stale_exe("/src/x86sim/tools/launcher/target/release/x86sim", None), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sums_name_files() {
+        let s = "abc  x86sim-0.13.0-x86_64.AppImage\ndef *x86sim-0.13.0-x86_64.AppImage.zsync\n";
+        assert!(lists(s, "x86sim-0.13.0-x86_64.AppImage"));
+        assert!(lists(s, "x86sim-0.13.0-x86_64.AppImage.zsync"));
+        assert!(!lists(s, "x86sim-0.12.9-x86_64.AppImage"));
+        assert!(!lists(s, ""));
+    }
+
+    #[test]
+    fn links_to_the_old_name_follow() {
+        let d = std::env::temp_dir().join(format!("x86sim-update-links-{}", std::process::id()));
+        let (apps, bin) = (d.join("apps"), d.join("bin"));
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let old = apps.join("x86sim-0.12.9-x86_64.AppImage");
+        let new = apps.join("x86sim-0.13.0-x86_64.AppImage");
+        std::fs::write(&new, "").unwrap();
+        // absolute, relative, and one to something else; the old file is gone already
+        std::os::unix::fs::symlink(&old, bin.join("x86sim")).unwrap();
+        std::os::unix::fs::symlink("../apps/x86sim-0.12.9-x86_64.AppImage", bin.join("x86sim-rel")).unwrap();
+        std::os::unix::fs::symlink(&new, bin.join("other")).unwrap();
+        let mut got = links_to(&old, std::slice::from_ref(&bin));
+        got.sort();
+        assert_eq!(got, vec![bin.join("x86sim"), bin.join("x86sim-rel")]);
+        for l in &got {
+            relink(l, &new).unwrap();
+        }
+        assert_eq!(std::fs::read_link(bin.join("x86sim")).unwrap(), new);
+        assert!(links_to(&old, std::slice::from_ref(&bin)).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn order() {
         assert!(version_key("v0.1.0-pre4") > version_key("0.1.0-pre2"));

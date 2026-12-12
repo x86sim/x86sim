@@ -1345,6 +1345,9 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
     let t = now() as i64;
     let holds = queue::with(|q| q.holds.clone()).unwrap_or_default();
     let hold = |m: &Member| holds.get(&hold_key(&m.id)).filter(|_| m.lease.as_ref().is_some_and(|l| l.held));
+    let boots = crate::boot::boots();
+    // a running member started by another x86Sim version, or from files an update removed (#296)
+    let stale = |m: &Member| lv.get(&m.id).filter(|s| s.state != "off").and_then(|s| crate::update::stale_phone(&boots, &s.path));
     let members: Vec<MemberStatus> = st
         .members
         .values()
@@ -1363,7 +1366,11 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
                 expires_in_ms: m.lease.as_ref().map(|l| (hold(m).map_or(l.expires as i64, |h| h.expires as i64) - t) * 1000),
                 parked: hold(m).is_some_and(|h| h.yields(crate::limits::now())),
                 reset: m.lease.as_ref().map(|l| l.reset.clone()),
-                note: m.note.clone(),
+                note: match (m.note.as_str(), stale(m)) {
+                    (n, Some(why)) if !n.is_empty() => format!("{n}; {why}"),
+                    (_, Some(why)) => why,
+                    (n, None) => n.to_string(),
+                },
                 watch: m.watch.as_ref().map(|w| {
                     let s = lv.get(w);
                     WatchStatus {

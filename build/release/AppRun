@@ -8,8 +8,9 @@
 #     runtimes/  var/  x86sim.env                        (user data, kept across versions)
 #   $XDG_CACHE_HOME/x86sim (default ~/.cache/x86sim): X86SIM_SCRATCH (AOT images, logs, per-boot Darling prefixes)
 #   $XDG_DATA_HOME/applications/x86sim.desktop: the app menu entry, on request (install-desktop / uninstall-desktop, or
-#     the setup page); it runs $DATA/x86sim.AppImage, a link to this AppImage re-pointed at every start
-# Usage: x86sim.AppImage [open|aot|mcp|dev|serve|x86sim|<command>|shell|install-desktop|uninstall-desktop|version] [args]
+#     the setup page); it runs $DATA/x86sim.AppImage, a link to this AppImage re-pointed at every start (also the
+#     stable name for a link on PATH)
+# Usage: x86sim.AppImage [open|aot|mcp|dev|serve|x86sim|<command>|shell|install-desktop|uninstall-desktop|version|--version] [args]
 # With no command (the app menu entry) it opens the hub (x86sim serve, started when not running) in an app window.
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
@@ -55,8 +56,23 @@ if [ ! -f "$APP/.complete" ] || [ -n "${X86SIM_REFRESH_PAYLOAD:-}" ]; then
 	touch "$T/.complete"
 	rm -rf "$APP"
 	mv "$T" "$APP"
-	# keep this version and the one before (by modification time)
-	ls -1dt "$DATA"/app/*/ 2>/dev/null | tail -n +3 | while read -r d; do rm -rf "$d"; done
+fi
+# keep this version, the newest other one (by modification time) and every one a program of this user still runs from
+# (a phone's boot and its GPU helper, a hub): removing the payload under a phone left it unanswering (#296); it goes
+# at a start after that program ended
+if [ "$(ls -1d "$DATA"/app/*/ 2>/dev/null | wc -l)" -gt 2 ]; then
+	ls -1dt "$DATA"/app/*/ | {
+		n=0
+		while read -r d; do
+			d=${d%/}
+			[ "$d" != "$APP" ] || continue
+			n=$((n + 1))
+			[ $n -gt 1 ] || continue
+			r=$(cd "$d" 2>/dev/null && pwd -P) || continue
+			ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- "-> $r/" && continue
+			rm -rf "$d"
+		done
+	}
 fi
 for d in cli host linux tools tests; do
 	[ -e "$APP/$d" ] || continue
@@ -119,11 +135,13 @@ if [ -n "${fallback:-}" ] && [ -e "$DATA/darling-prefix/bin/darling" ]; then
 	# keep the working prefix, and its mode (darling-userns/-nonroot leave a .x86sim-<mode> marker)
 	for m in userns nonroot; do [ ! -e "$DATA/darling-prefix/.x86sim-$m" ] || mode=$m; done
 elif [ -L "$DATA/darling-prefix" ] || [ ! -e "$DATA/darling-prefix" ]; then relink "$target" "$DATA/darling-prefix"; fi
-# the app menu entry (tools/launcher/core/src/desktop.rs) runs $DATA/x86sim.AppImage: follow this AppImage wherever it
-# is now (moved, renamed, a newer version started from elsewhere), when the entry is x86Sim's
-if [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] && [ -L "$DATA/x86sim.AppImage" ] &&
-	grep -qx 'X-X86Sim-Managed=true' "${XDG_DATA_HOME:-$HOME/.local/share}/applications/x86sim.desktop" 2>/dev/null &&
-	[ "$(readlink "$DATA/x86sim.AppImage")" != "$APPIMAGE" ]; then
+# $DATA/x86sim.AppImage: the stable way to start x86Sim, whatever the AppImage is called. The app menu entry
+# (tools/launcher/core/src/desktop.rs) runs it, and so should a link on PATH (ln -s ~/.local/share/x86sim/x86sim.AppImage
+# ~/.local/bin/x86sim): a self-update renames a versioned AppImage after the new release (update.rs), and a link to the
+# old name broke every CLI call (#296). It follows this AppImage wherever it is now (moved, renamed, a newer version
+# started from elsewhere); a file of that name that is no link is left alone
+if [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] && { [ -L "$DATA/x86sim.AppImage" ] || [ ! -e "$DATA/x86sim.AppImage" ]; } &&
+	[ "$(readlink "$DATA/x86sim.AppImage" 2>/dev/null)" != "$APPIMAGE" ]; then
 	relink "$APPIMAGE" "$DATA/x86sim.AppImage"
 fi
 exec 9>&-
@@ -149,6 +167,6 @@ aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
 install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
-version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; echo "data $DATA"; echo "cache $CACHE" ;;
+version | --version | -V) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; echo "data $DATA"; echo "cache $CACHE" ;;
 *) exec "$B/x86sim" _apprun "$@" ;;
 esac

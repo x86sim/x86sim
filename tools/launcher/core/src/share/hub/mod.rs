@@ -413,10 +413,16 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     };
                     *hub.upd.lock().unwrap() = Upd::Downloading(rel.clone());
                     hub.upd_done.store(0, Ordering::Relaxed);
-                    let (ph, done) = (hub.upd.clone(), hub.upd_done.clone());
+                    let (ph, done, msgs) = (hub.upd.clone(), hub.upd_done.clone(), hub.msgs.clone());
                     std::thread::spawn(move || {
                         let r = match crate::update::install(&rel, &target, done) {
-                            Ok(p) => Upd::Ready(rel, p),
+                            Ok(p) => {
+                                // devices left running across the update need a restart (#296)
+                                if let Some(n) = crate::update::restart_note() {
+                                    say(&msgs, format!("Update {}: {n}", rel.tag));
+                                }
+                                Upd::Ready(rel, p)
+                            }
                             Err(e) => Upd::Failed(format!("Update failed: {e:#}")),
                         };
                         *ph.lock().unwrap() = r;

@@ -4,7 +4,8 @@
 //!
 //! The entry runs a link in the data dir, `<data>/x86sim.AppImage`, not the AppImage itself: a self-update names a
 //! versioned AppImage after the new release and deletes the old file (update.rs), which would leave an entry pointing
-//! at it broken. The link follows: AppRun re-points it at each start ($APPIMAGE) and update::install after a swap.
+//! at it broken. The link follows: AppRun makes it and re-points it at each start ($APPIMAGE), update::install after a
+//! swap. It is also the stable name for a link on PATH (~/.local/bin/x86sim), with or without the menu entry.
 //! An x86sim.desktop that this did not write (a distro package, a hand-made one) is left alone.
 //!
 //! `x86sim.AppImage install-desktop` / `uninstall-desktop` (AppRun), or the setup page.
@@ -115,9 +116,10 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     std::fs::rename(&tmp, link).with_context(|| format!("linking {}", link.display()))
 }
 
-/// After an AppImage moved (a self-update's new name): the menu's link follows, if the menu entry is ours
+/// After an AppImage moved (a self-update's new name): the link follows (AppRun makes it at every start; a file of
+/// that name that is no link is left alone)
 pub fn follow(appimage: &Path) {
-    if state() == State::Installed && link_path().symlink_metadata().is_ok() {
+    if link_path().symlink_metadata().map_or(true, |m| m.file_type().is_symlink()) {
         let _ = relink(&link_path(), appimage);
     }
 }
@@ -158,9 +160,7 @@ pub fn uninstall() -> Result<bool> {
     }
     std::fs::remove_file(entry_path()).with_context(|| format!("removing {}", entry_path().display()))?;
     let _ = std::fs::remove_file(icon_path());
-    if link_path().symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = std::fs::remove_file(link_path());
-    }
+    // the link stays: it is also the stable name links on PATH point at (AppRun)
     refresh_menus();
     Ok(true)
 }

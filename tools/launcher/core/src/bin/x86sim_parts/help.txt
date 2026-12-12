@@ -313,6 +313,7 @@ Tools
   aot [--jc DIR] [--device D] status|update|build|config|features|sim|check|setup ...
                        the pre-translated (AOT) image, feature toggles, sim control
   ctl TOOL [ARGS]      the device-driving tools the boot and scripts run (`x86sim ctl help`)
+  version | --version  this x86Sim's version (and its Darling build)
 
 Build
   build [target]       make [target] in the repo root (mtlvk, darling, ...; see `make help`)
