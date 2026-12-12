@@ -1,8 +1,8 @@
 //! A phone at its home screen that still can't be used: its input never came up, or its backboardd is gone.
 //!
-//! Input: host/indigohid (the job Apple's SimulatorHID starts when it registers at IndigoHIDRegistrationPort) listens
-//! on <device>/data/simhid.sock and answers `ping` with "pong hid=1" once SimulatorHID's port is there
-//! (docs/protocols/SIMHID.md). A socket that refuses connections, never answers, or answers hid=0 long after the home
+//! Input: host/indigohid (the job Apple's SimulatorHID starts when it registers at IndigoHIDRegistrationPort), or
+//! x86Sim's own SimulatorHID in backboardd (host/simhid, when Apple's from Xcode.xip is not set up), listens on
+//! <device>/data/simhid.sock and answers `ping` with "pong hid=1" once SimulatorHID is there (docs/protocols/SIMHID.md). A socket that refuses connections, never answers, or answers hid=0 long after the home
 //! screen means every touch fails: the boot watch restarts such a phone once, and phones_list / the pool say so.
 //!
 //! backboardd: Apple's launchd_sim starts it again at once when it dies, and SpringBoard with it (Apple's iOS 27.2
@@ -23,7 +23,7 @@ pub enum InputState {
     NoHid,
     /// no socket file, nothing listening on it, or no answer: why
     Down(String),
-    /// this phone has no input by design (Apple's SimulatorHID not installed, X86SIM_HID=0): why
+    /// this phone has no input by design (X86SIM_HID=0, or no SimulatorHID at all: neither Apple's nor ours): why
     None(String),
 }
 
@@ -94,7 +94,7 @@ pub fn input(inst: &Instance) -> InputState {
             return InputState::Ready;
         }
         if why.contains("no input socket") {
-            if let Some(p) = crate::applesim::problem(None) {
+            if let crate::applesim::Hid::None(p) = crate::applesim::hid(&inst.platform, &std::env::var("X86SIM_HID").unwrap_or_default()) {
                 return InputState::None(p);
             }
         }

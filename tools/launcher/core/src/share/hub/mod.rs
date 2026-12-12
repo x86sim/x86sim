@@ -77,7 +77,7 @@ pub struct Hub {
     sizes: Arc<Mutex<Sizes>>,
     catalogue: Arc<Mutex<(Option<Vec<host::Catalogue>>, bool)>>,
     darling: Arc<Mutex<Darling>>,
-    /// Setup's Touch input step: Apple's simulator parts taken from a file on this machine (issue #312)
+    /// Setup's Apple's simulator parts step (optional): the parts taken from a file on this machine (issue #312)
     applesim: Arc<Mutex<Darling>>,
     checks: Arc<Mutex<(Option<Vec<crate::setup::Check>>, bool)>>,
     pools_busy: Arc<Mutex<HashSet<String>>>,
@@ -669,8 +669,8 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     });
                     ok(json!({"installing": true}))
                 }
-                // Touch input: Apple's simulator parts from an Xcode.xip, Xcode.app or XcodeSystemResources.pkg on this
-                // machine (it reads the file named: this machine's own browser only)
+                // Apple's simulator parts (Setup, optional) from an Xcode.xip, Xcode.app or XcodeSystemResources.pkg on
+                // this machine (it reads the file named: this machine's own browser only)
                 "applesim" => {
                     if !local_browser(req) {
                         return err(403, "from this machine's own browser only");

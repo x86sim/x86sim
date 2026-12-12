@@ -8,7 +8,10 @@ with Apple's plist (`Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist`
 changes: the program path climbed out of the runtime root (as x86Sim's own jobs), `DYLD_FRAMEWORK_PATH` to the
 platform's `Library/PrivateFrameworks`, because the Bridge links CoreSimulatorUtilities by its Mac path
 (`/Library/Developer/PrivateFrameworks/CoreSimulator.framework/.../CoreSimulatorUtilities`), and its stdout and stderr
-to the device's log. `X86SIM_BRIDGE=0` leaves it out.
+to the device's log. `X86SIM_BRIDGE=0` leaves it out. Without Apple's parts (no Xcode set up) a device has no Bridge:
+`x86sim install`, `uninstall`, `launch`, `terminate`, `listapps`, `app-state` and `get_app_container` fail with "no
+CoreSimulatorBridge (look up: 1102)", and `openurl` exits 0 with that error only in the device's `x86sim-openurl.log`;
+`ui` still works, and input does not need the Bridge (x86Sim's own SimulatorHID, protocols/SIMHID.md).
 
 On a Mac, CoreSimulatorService is the Bridge's client: `-[SimDevice launchApplicationWithID:options:pid:error:]` and
 the other simctl operations call CoreSimulator.framework's `host_support_mig_*` stubs. Here `host/openurl/bridge.m`
