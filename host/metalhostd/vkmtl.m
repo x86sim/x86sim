@@ -863,6 +863,7 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	BOOL _enqueued, _ready;               // in that order / committed, waiting for the ones enqueued before it
 }
 - (void)vkSend;
+- (void)vkCountSurfaces;
 - (void)addCommand:(uint32_t)kind data:(const void*)d size:(uint32_t)n;
 - (void)appendCommands:(const void*)d size:(size_t)n count:(uint32_t)count;
 - (void)keep:(id)o;
@@ -1802,6 +1803,11 @@ static _Atomic uint32_t* vk_pending(void) {
 	if (!g_inflight) g_inflight = [[NSMutableDictionary alloc] init];
 	g_inflight[@(_vkid)] = self;
 	pthread_mutex_unlock(&g_inflight_lock);
+	// GitHub #309: the surfaces count from the commit, before "scheduled" goes back to the client and before the
+	// command buffer waits its turn in the enqueue order (vkFlush). Counted in vkSend, a Lock could come between: the
+	// client had heard "scheduled", or a command buffer enqueued before this one was not committed yet, and the
+	// reader got the surface before the GPU wrote it.
+	[self vkCountSurfaces];
 	// x86Sim: scheduled handlers run before the command buffer goes to mtlvk. Run after it, a fast completion (on the
 	// completion queue) could call the completed handlers first: MTLSimImplementation then sent the client "completed"
 	// (message 101, the client drops the command buffer's ref) before "scheduled" (100), and the client crashed looking
@@ -1825,8 +1831,9 @@ static _Atomic uint32_t* vk_pending(void) {
 	pthread_mutex_unlock(&_queue->_olock);
 	[_queue vkFlush];
 }
-// to mtlvk (the queue's _olock held: in enqueue order)
-- (void)vkSend {
+// implicit IOSurface sync: counts once for each IOSurface under a texture this command buffer uses, until
+// finishWithStatus (at commit: everything is encoded)
+- (void)vkCountSurfaces {
 	_Atomic uint32_t* pend = vk_pending();
 	if (pend) for (id o in _keep) {
 		if (![o isKindOfClass:[VKMTLTexture class]]) continue;
@@ -1839,6 +1846,9 @@ static _Atomic uint32_t* vk_pending(void) {
 		_surfs[_nsurfs++] = sid;
 		atomic_fetch_add(&pend[sid % IOSURF_PENDING_N], 1);
 	}
+}
+// to mtlvk (the queue's _olock held: in enqueue order)
+- (void)vkSend {
 	vk_push_copied();
 	// x86Sim: what its shaders reach without a command naming it, last: mtlvk copies the mirrors of all of it (on a
 	// device that imports no guest memory) around the whole command buffer
