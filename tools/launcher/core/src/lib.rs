@@ -20,6 +20,8 @@ pub mod cancel;
 pub mod axact;
 /// Accessibility Inspector: properties, element at a point, accessibility actions; the audit
 pub mod axaudit;
+/// VoiceOver preferences left on by automation (XCUIDevice's voiceOverService), cleared at boot and on pool release
+pub mod axreset;
 pub mod axinspect;
 pub mod boot;
 pub mod bootwatch;

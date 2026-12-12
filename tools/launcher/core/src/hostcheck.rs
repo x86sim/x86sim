@@ -80,15 +80,20 @@ pub fn run(aot: bool) -> Report {
         let hs: Vec<_> = rts.iter().map(|r| sc.spawn(move || runtime_item(r, aot))).collect();
         checks.extend(hs.into_iter().filter_map(|h| h.join().ok()));
     });
+    let boots = crate::boot::boots();
     let phones = crate::instance::summaries(0)
         .into_iter()
         .map(|s| {
+            // started by another x86Sim version, or from files an update removed (#296)
+            let stale = (s.state != "off").then(|| crate::update::stale_phone(&boots, &s.path)).flatten();
             let (level, detail) = if !s.installed {
                 (Level::Warn, format!("its iOS {} is not installed", s.os))
             } else if let Some(u) = &s.unavailable {
                 (Level::Warn, u.clone())
             } else if s.hung {
                 (Level::Fail, format!("unresponsive: SpringBoard does not answer ({}); restart it (sim_restart)", s.hung_reason))
+            } else if let Some(why) = stale {
+                (Level::Warn, format!("{}: {why}", s.state))
             } else {
                 match (s.state.as_str(), s.home, s.responsive) {
                     ("off", ..) => (Level::Ok, "off".to_string()),

@@ -102,13 +102,20 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Rewrites `dev`'s data from `base`'s paths to its own, reporting each change to `log`; Ok(files that still have the
 /// old path). Refuses a booted `dev` unless `force`.
 pub fn repath(dev: &Path, base: &Path, force: bool, log: &mut dyn Write) -> Result<Vec<String>> {
-    if crate::devlife::realpath(dev) == crate::devlife::realpath(base) {
+    repath_as(dev, dev, base, force, log)
+}
+
+/// [`repath`] of a copy made in `dir` that becomes the device folder `dev` once whole (the pool clones off to one
+/// side and moves the finished copy into place): its data gets `dev`'s paths
+pub fn repath_as(dir: &Path, dev: &Path, base: &Path, force: bool, log: &mut dyn Write) -> Result<Vec<String>> {
+    if crate::devlife::realpath(dev) == crate::devlife::realpath(base) || crate::devlife::realpath(dir) == crate::devlife::realpath(base) {
         bail!("DEVICE is the base device");
     }
-    if !force && crate::devlife::data_procs(dev) > 0 {
-        bail!("{} is booted (stop it first)", dev.display());
+    if !force && crate::devlife::data_procs(dir) > 0 {
+        bail!("{} is booted (stop it first)", dir.display());
     }
     let r = Repath { old: sim_path(base), new: sim_path(dev) };
+    let dev = dir;
     let old = r.old.as_bytes();
     let data = dev.join("data");
     let rel = |p: &Path| p.strip_prefix(&data).unwrap_or(p).display().to_string();

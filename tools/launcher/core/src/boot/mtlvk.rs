@@ -87,11 +87,14 @@ pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
 }
 
 /// Starts a helper on `base`.sock (log appended or new), not as this process's child: a stop that ends an earlier
-/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket.
+/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket. It gets the
+/// boot's environment without the device's own variables: it belongs to no one phone, and with A64_DEVICE the phone
+/// that started it looked booted for as long as any phone rendered through it (devlife::boot_processes, #293).
 pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool) -> Option<u32> {
     let log = std::fs::OpenOptions::new().create(true).write(true).append(append_log).truncate(!append_log).open(with(base, "log")).ok()?;
     let mut cmd = Command::new(bin);
-    cmd.arg(with(base, "sock")).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
+    let shared = env.iter().filter(|(k, _)| !matches!(k.as_str(), "A64_DEVICE" | "X86SIM_DEVICE"));
+    cmd.arg(with(base, "sock")).env_clear().envs(shared.map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
     for _ in 0..50 {

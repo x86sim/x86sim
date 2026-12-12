@@ -62,6 +62,8 @@ fn resolve_apprun(mut raw: Vec<std::ffi::OsString>) -> std::result::Result<Vec<s
 }
 
 fn main() -> ExitCode {
+    // what this starts (a phone, a pool worker, a hub) must not hold this call's AppImage mount (#296)
+    x86sim_core::setup::release_appimage_fds();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let raw = if raw.get(1).is_some_and(|a| a == "_apprun") {
         match resolve_apprun(raw) {
@@ -196,6 +198,12 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             print!("{HELP}");
             Ok(Done::Code(0))
         }
+        // AppRun answers `version` itself; here (a checkout, or `x86sim.AppImage --version`) the same first line
+        "version" | "--version" | "-V" => {
+            let darling = std::env::var("X86SIM_DARLING_ID").ok().map(|d| format!(" (Darling {}, {} mode)", d.trim(), std::env::var("X86SIM_DARLING_MODE").unwrap_or_else(|_| "system".into()))).unwrap_or_default();
+            println!("x86Sim {}{darling}", x86sim_core::setup::version());
+            Ok(Done::Code(0))
+        }
         "wait" => ctl(ctl::framecheck::main, vec!["wait".into(), a.first().cloned().unwrap_or("home".into()), a.get(1).cloned().unwrap_or("300".into())]),
         "device" => ctl(ctl::device::main, a),
         "runtime" => ctl(ctl::runtime::main, a),
@@ -328,13 +336,26 @@ fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
     while let Some(x) = it.next() {
         match x.as_str() {
             "--wait" if c == "start" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
-            // a leading NAME that is a device was taken already (`leading`)
-            x if !x.starts_with('-') && !picked => return Err(exit::fail(2, format!("x86sim {c}: no device {x} (x86sim device list)"))),
+            // a leading NAME that is a device was taken already (`leading`); stop also reaches a phone that runs on from
+            // a folder that is no device (a half-made pool clone: nothing else could stop it, #293)
+            x if !x.starts_with('-') && !picked => {
+                if let Some(d) = instance::orphan(x, true).filter(|_| c == "stop") {
+                    x86sim_core::sim::stop(&d)?;
+                    println!("stopped (the phone of {}, which is no device)", d.display());
+                    return Ok(Done::Code(0));
+                }
+                return Err(exit::fail(2, format!("x86sim {c}: no device {x} (x86sim device list)")));
+            }
             x => bail!("x86sim {c}: unexpected argument {x:?} (x86sim {c} NAME)"),
         }
     }
     match c {
-        "start" => println!("booting (pid {})", x86sim_core::sim::start_wait(&dev, wait)?),
+        // returns once the boot has started the phone (its launchd_sim runs), or failed (exit 1, why), not at home
+        "start" => {
+            let pid = x86sim_core::sim::start_wait(&dev, wait)?;
+            instance::wait_launched(&instance::load(&dev), pid, 150)?;
+            println!("booting (pid {pid})");
+        }
         "stop" => {
             x86sim_core::sim::stop(&dev)?;
             println!("stopped");

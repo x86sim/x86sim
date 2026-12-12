@@ -75,6 +75,7 @@ mod tests {
             "pool-status" => pool::PoolStatus,
             "pool-take" => pool::Taken,
             "pool-up" => pool::Up,
+            "pool-prune" => pool::Pruned,
             "pool-ksm" => pool::Ksm,
             "dev-status" => dev::Status,
             "dev-projects" => dev::Projects,

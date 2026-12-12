@@ -5,24 +5,32 @@ use x86sim_core::pool;
 
 const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
   up N [--model M] [--os 27.2] [--preset lean|minimal|full] [--reserve-mb MB] [--force] [--watch | --watch-model M]
-     [--from SAVED]
+     [--from SAVED] [--no-boot]
                     make the pool N phones (clones of <pool>-template) and boot them one at a time while memory allows;
+                    a member whose boot fails is left off (why: status) and the next one booted (exit 1 at the end);
+                    --no-boot: make them, boot none (a take that waits boots one);
                     --from: the template is made from a saved state (x86sim saved), its model and apps;
                     --watch: each with a paired Apple Watch (<pool>-<n>-watch, clones of <pool>-watch-template)
-  take [--ttl S] [--reset none|apps|restart|erase] [--pid PID | --hold-parent] [--holder TEXT] [--wait S] [--paired-watch] [--priority background|normal|high]
-                    a booted free phone (prints its name; --paired-watch: and its booted paired watch, made if needed,
-                    on the next line). The lease ends at --ttl (default 1800 s) or when the --pid
-                    process (--hold-parent: the calling shell) exits; then the phone is reset and free again
+  take [--ttl S] [--reset none|apps|restart|erase] [--pid PID | --hold-parent] [--holder TEXT] [--wait S] [--paired-watch]
+     [--priority background|normal|high] [--booted-only]
+                    a booted free phone that answers (prints its name; --paired-watch: and its booted paired watch, made
+                    if needed, on the next line; --json: also its folder, `id`, and path). With --wait, when none is
+                    free, a member that is off is booted for it (--booted-only: never; it waits for a booted one). The
+                    lease ends at --ttl (default 1800 s) or when the --pid process (--hold-parent: the calling shell)
+                    exits; then the phone is reset and free again
   release PHONE [--reset MODE]   give it back (reset in the background; default: the mode given at take, else apps)
   renew PHONE [--ttl S]          extend a lease
   status            members, leases, memory per phone, room for more, KSM, reflink cloning
+  prune [--dry-run] [--force]    drop the members that are no device any more (status: missing, broken), with what is
+                    left of them (a half-made folder, a phone still running from it); --force: a taken one too
   down [--delete] [--force]      stop the pool's phones (--delete: remove them and the template)
   ksm [on|off|idle|boot]
                     KSM page sharing: status, or turn it on/off; idle: ksmd scans X86SIM_KSM_IDLE_SCAN (default 100)
                     pages at a time once the pool is up (less CPU, merging goes on); boot: 1000 again (sudo, shown and
                     asked for on a terminal)
 The pool defaults to \"pool\" (X86SIM_POOL). Reset modes: none, apps (uninstall apps installed during the lease),
-restart (fresh boot), erase (re-clone from the template).";
+restart (fresh boot), erase (re-clone from the template); each puts the phone back in portrait and in the template's
+appearance (light unless it was made dark).";
 
 pub fn main(mut a: Vec<String>) -> ExitCode {
     if a.is_empty() || matches!(a[0].as_str(), "-h" | "--help" | "help") {
@@ -57,14 +65,18 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 force: flag(a, "--force"),
                 watch: if flag(a, "--watch") { Some(String::new()) } else { opt(a, "--watch-model") },
                 from: opt(a, "--from"),
+                no_boot: flag(a, "--no-boot"),
             };
             let n: usize = a.first().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow::anyhow!("up N: how many devices"))?;
             let up = pool::up(&name, n, &o, &mut say)?;
             if json {
-                x86sim_core::json::print(&pool::Up { pool: name.clone(), running: up, ..Default::default() })?;
+                x86sim_core::json::print(&up)?;
+            } else if o.no_boot {
+                println!("{n} devices of pool {name} made (--no-boot: none booted here)");
             } else {
-                println!("{} of {n} devices of pool {name} at their home screen", up.len());
+                println!("{} of {n} devices of pool {name} at their home screen", up.running.len());
             }
+            anyhow::ensure!(up.failed.is_empty(), "not booted: {} (why: x86sim pool status --pool {name})", up.failed.join(", "));
         }
         "take" => {
             let pid = if flag(a, "--hold-parent") {
@@ -81,6 +93,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 wait_s: num(opt(a, "--wait"), "--wait")?.unwrap_or(0),
                 paired_watch: flag(a, "--paired-watch"),
                 priority: opt(a, "--priority").unwrap_or_default(),
+                booted_only: flag(a, "--booted-only"),
                 ..Default::default()
             };
             let t = pool::take(&name, &o)?;
@@ -130,6 +143,18 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 if s.ksm.running { format!(", {:.0} MB shared", s.ksm.saved_mb) } else { String::new() },
                 if s.reflink { "reflink" } else { "full copy" }
             );
+        }
+        "prune" => {
+            let (dry, force) = (flag(a, "--dry-run"), flag(a, "--force"));
+            let p = pool::prune(&name, dry, force, &mut say)?;
+            if json {
+                x86sim_core::json::print(&p)?;
+            } else {
+                println!("{} {} member(s) of pool {name} that are no device{}", if dry { "would drop" } else { "dropped" }, p.dropped.len(), if p.dropped.is_empty() { String::new() } else { format!(": {}", p.dropped.join(", ")) });
+                if !p.kept.is_empty() {
+                    println!("kept (taken or resetting; --force drops a taken one): {}", p.kept.join(", "));
+                }
+            }
         }
         "down" => {
             let (del, force) = (flag(a, "--delete"), flag(a, "--force"));

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim pool prune --json`: the members dropped",
+  "properties": {
+    "dropped": {
+      "description": "the members dropped (their folders)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dry_run": {
+      "description": "--dry-run: listed, nothing dropped",
+      "type": "boolean"
+    },
+    "kept": {
+      "description": "members that are no device but taken or resetting: kept (--force drops a taken one)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pool": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "pool",
+    "dry_run",
+    "dropped"
+  ],
+  "title": "Pruned",
+  "type": "object"
+}

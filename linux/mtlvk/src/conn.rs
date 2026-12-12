@@ -65,6 +65,8 @@ fn err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> String + '_ {
 /// release's command buffers, so the delay stands in for their retirement. Constexpr samplers keep the index their
 /// state words took first, for good (few distinct ones), as the conformance suite's consumer does.
 struct IndexPool {
+    /// the class's range
+    start: u32,
     /// next never-used index of the class's range
     fresh: u32,
     end: u32,
@@ -77,7 +79,11 @@ const REUSE_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 impl IndexPool {
     fn new(class: IndexClass) -> IndexPool {
         let r = class.range();
-        IndexPool { fresh: r.start, end: r.end, released: VecDeque::new() }
+        IndexPool { start: r.start, fresh: r.start, end: r.end, released: VecDeque::new() }
+    }
+    /// (indices held, released ones waiting out REUSE_DELAY counted as free; the class's indices)
+    fn usage(&self) -> (u32, u32) {
+        (self.fresh - self.start - self.released.len() as u32, self.end - self.start)
     }
     fn take(&mut self) -> Option<u32> {
         if self.released.front().is_some_and(|(_, t)| t.elapsed() >= REUSE_DELAY) {
@@ -131,6 +137,106 @@ fn take_index(class: IndexClass) -> Res<u32> {
 
 fn release_index(class: IndexClass, index: u32) {
     indices().pool(class).released.push_back((index, std::time::Instant::now()));
+}
+
+/// x86Sim (issue #295): a sampler state's descriptor as metalhostd sends it (vkmtl_samplerdesc's first 13 words:
+/// filters, address modes, border colour, normalized, the LOD clamps' bits, lodAverage, maxAnisotropy, compare).
+/// Everything of a sampler state the GPU sees is in it: its label and supportArgumentBuffers stay in metalhostd.
+type SamplerKey = [u32; 13];
+
+/// x86Sim (issue #295): sampler states are shared by descriptor across every connection. Each state used to take an
+/// index of the sampler arrays of its own (3,999 for the whole process, `IndexClass::Sampler`), and every phone's
+/// SpringBoard, UI services and apps make the same few dozen descriptors over and over: at ~31 phones on one mtlvk the
+/// indices ran out ("no free Sampler index") and apps aborted ("unable to allocate sampler state"). A state of an
+/// equal descriptor is now the same runtime state, at the same index with the same gpuResourceID, which is what the
+/// GPU reads of it either way; its LOD-clamp variants are a cache of the state's. The state and its index go once
+/// the last Metal sampler object of its descriptor is deleted or its connection ends.
+struct SharedSampler {
+    state: SamplerState,
+    index: u32,
+    /// the Metal sampler objects of every connection holding it
+    holders: u32,
+}
+
+static SAMPLERS: std::sync::LazyLock<Mutex<HashMap<SamplerKey, SharedSampler>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn shared_samplers() -> std::sync::MutexGuard<'static, HashMap<SamplerKey, SharedSampler>> {
+    SAMPLERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The shared state of `key` for one more Metal sampler object, made by `make` at a new index where none lives.
+fn take_sampler(key: SamplerKey, make: impl FnOnce(u32) -> Result<SamplerState, String>) -> Res<SamplerState> {
+    let mut all = shared_samplers();
+    if let Some(s) = all.get_mut(&key) {
+        s.holders += 1;
+        return Ok(s.state.clone());
+    }
+    let index = take_index(IndexClass::Sampler)?;
+    match make(index) {
+        Ok(state) => {
+            all.insert(key, SharedSampler { state: state.clone(), index, holders: 1 });
+            Ok(state)
+        }
+        Err(e) => {
+            drop(all);
+            release_index(IndexClass::Sampler, index);
+            Err(e)
+        }
+    }
+}
+
+/// One Metal sampler object of `key` fewer: the last one's going drops the state and gives its index back.
+fn give_sampler(key: &SamplerKey) {
+    let gone = {
+        let mut all = shared_samplers();
+        let Some(s) = all.get_mut(key) else { return };
+        s.holders -= 1;
+        if s.holders > 0 {
+            return;
+        }
+        all.remove(key)
+    };
+    if let Some(s) = gone {
+        let index = s.index;
+        // the runtime's release of the state (and its device samplers) runs outside the table's lock
+        drop(s);
+        release_index(IndexClass::Sampler, index);
+        crate::bufstate::indices(false);
+    }
+}
+
+/// x86Sim (issue #295): the set-1 indices in use, for mtlvk.log's connect/close lines and `<socket>.state`
+/// (`x86sim limits`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct IndexUse {
+    /// sampler indices held (shared sampler states and constexpr samplers) / the class's indices
+    pub sampler_used: u32,
+    pub sampler_max: u32,
+    /// Metal sampler objects alive on every connection, and the distinct states they share
+    pub sampler_objects: u32,
+    pub sampler_states: u32,
+    pub texture_used: u32,
+    pub texture_max: u32,
+}
+
+pub fn index_use() -> IndexUse {
+    let (sampler_objects, sampler_states) = {
+        let all = shared_samplers();
+        (all.values().map(|s| s.holders).sum(), all.len() as u32)
+    };
+    let i = indices();
+    let ((sampler_used, sampler_max), (texture_used, texture_max)) = (i.sampler.usage(), i.texture.usage());
+    IndexUse { sampler_used, sampler_max, sampler_objects, sampler_states, texture_used, texture_max }
+}
+
+impl std::fmt::Display for IndexUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "sampler indices {}/{} ({} sampler objects share {} states), texture indices {}/{}",
+            self.sampler_used, self.sampler_max, self.sampler_objects, self.sampler_states, self.texture_used, self.texture_max
+        )
+    }
 }
 
 /// A pipeline's numbered samplers: a constexpr sampler takes the index its state words took first; a texture read's
@@ -432,8 +538,10 @@ pub struct State {
     /// views of a proxied texture count as it (`proxy_views`).
     vram_targets: bool,
     proxies: HashMap<u64, Proxy>,
-    /// the set-1 index each texture or sampler object holds (given back at OBJ_DEL and when the connection ends)
+    /// the set-1 index each texture object holds (given back at OBJ_DEL and when the connection ends)
     idx: HashMap<u64, (IndexClass, u32)>,
+    /// the shared state each sampler object holds (`SAMPLERS`; given back at OBJ_DEL and when the connection ends)
+    sampler_keys: HashMap<u64, SamplerKey>,
     proxy_views: HashMap<u64, u64>,
     shared_vram: HashMap<VramKey, Texture>,
     /// x86Sim RAM 2: the `shared_vram` key of each proxied texture: the VRAM texture goes with the last proxy of its
@@ -492,6 +600,9 @@ impl Drop for State {
         self.objs.clear();
         for (_, (class, i)) in self.idx.drain() {
             release_index(class, i);
+        }
+        for (_, key) in self.sampler_keys.drain() {
+            give_sampler(&key);
         }
     }
 }
@@ -607,6 +718,7 @@ impl State {
             vram_targets,
             proxies: HashMap::new(),
             idx: HashMap::new(),
+            sampler_keys: HashMap::new(),
             proxy_views: HashMap::new(),
             shared_vram: HashMap::new(),
             proxy_keys: HashMap::new(),
@@ -742,6 +854,9 @@ impl State {
                 }
                 if let Some((class, i)) = held {
                     release_index(class, i);
+                }
+                if let Some(key) = self.sampler_keys.remove(&id) {
+                    give_sampler(&key);
                 }
                 None
             }
@@ -908,7 +1023,7 @@ impl State {
                         w.i32(0).u32(0).u64(rid);
                     }
                     Err(e) => {
-                        eprintln!("mtlvk: SAMPLER_NEW {id:#x}: {e}");
+                        eprintln!("{} mtlvk: conn{}: SAMPLER_NEW {id:#x}: {e}", log_time(), self.conn);
                         w.i32(-1).u32(0).u64(0);
                     }
                 }
@@ -1139,17 +1254,18 @@ impl State {
         d.lod_average = r.u32() != 0;
         d.max_anisotropy = r.u32().max(1);
         d.compare_function = CompareFunction::try_from(r.u32()).map_err(err("compare function"))?;
-        let index = take_index(IndexClass::Sampler)?;
-        let s = match self.device.new_sampler_state(&d, index) {
-            Ok(s) => s,
-            Err(e) => {
-                release_index(IndexClass::Sampler, index);
-                return Err(format!("new_sampler_state: {e}"));
-            }
-        };
+        if r.short {
+            return Err("truncated SAMPLER_NEW".into());
+        }
+        let key: SamplerKey = std::array::from_fn(|i| u32::from_le_bytes(r.b[8 + 4 * i..12 + 4 * i].try_into().unwrap()));
+        let made = take_sampler(key, |index| self.device.new_sampler_state(&d, index).map_err(|e| format!("new_sampler_state: {e}")));
+        crate::bufstate::indices(made.is_err());
+        let s = made.map_err(|e| format!("{e} ({})", index_use()))?;
         let rid = s.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Sampler(s));
-        self.hold_index(id, IndexClass::Sampler, Some(index));
+        if let Some(old) = self.sampler_keys.insert(id, key) {
+            give_sampler(&old);
+        }
         Ok(rid)
     }
 
@@ -2372,6 +2488,142 @@ fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
 }
 
 /// The client of a connection: its host pid and program (SO_PEERCRED), "?" where unknown
+/// x86Sim (issue #295): what goes to one connection's client, in the order sent, without ever blocking the sender.
+/// The runtime runs every command buffer's completed handler on one thread (m2v-complete) for every connection, and
+/// the handler sends EV_CB_DONE: a blocking write to a client that stopped reading its socket (a phone wedged while it
+/// dies) held that thread, and with it every other phone's completions, until the dying phone's processes were gone.
+/// A message goes straight to the socket where nothing is queued ahead of it and the socket takes it whole at once;
+/// otherwise it is queued for the connection's writer thread. A client that leaves more than OUTBOX_MAX queued
+/// unread is cut off (its socket shut down), as it would be by a dead peer.
+struct Outbox {
+    fd: RawFd,
+    q: Mutex<OutboxQ>,
+    more: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct OutboxQ {
+    queued: VecDeque<Vec<u8>>,
+    bytes: usize,
+    /// the writer thread is writing what it took from `queued`
+    busy: bool,
+    /// the connection ended or the socket failed: nothing more is sent
+    closed: bool,
+}
+
+const OUTBOX_MAX: usize = 256 << 20;
+
+impl Outbox {
+    /// One message; the caller's thread never waits on the client.
+    fn send(&self, conn: usize, m: Vec<u8>) {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.closed {
+            return;
+        }
+        let mut at = 0;
+        if !q.busy && q.queued.is_empty() {
+            while at < m.len() {
+                // SAFETY: the connection's socket, open while the outbox lives; m[at..] is valid.
+                let n = unsafe { libc::send(self.fd, m[at..].as_ptr().cast(), m.len() - at, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+                if n > 0 {
+                    at += n as usize;
+                    continue;
+                }
+                let e = std::io::Error::last_os_error();
+                match e.kind() {
+                    std::io::ErrorKind::Interrupted => continue,
+                    std::io::ErrorKind::WouldBlock => break,
+                    _ => {
+                        q.closed = true;
+                        return;
+                    }
+                }
+            }
+            if at == m.len() {
+                return;
+            }
+        }
+        let rest = if at == 0 { m } else { m[at..].to_vec() };
+        q.bytes += rest.len();
+        q.queued.push_back(rest);
+        if q.bytes > OUTBOX_MAX {
+            eprintln!("{} mtlvk: conn{conn}: client read nothing of {} MB sent: cut off", log_time(), q.bytes >> 20);
+            q.closed = true;
+            q.queued.clear();
+            // SAFETY: the connection's socket; its reader sees the end and the connection closes.
+            unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+        }
+        self.more.notify_one();
+    }
+
+    /// The connection ended: nothing more is sent, and a writer blocked on a client that reads nothing is let go.
+    fn close(&self) {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed = true;
+        q.queued.clear();
+        // SAFETY: the connection's socket, still open (serve's stream outlives the outbox's close).
+        unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+        self.more.notify_one();
+    }
+
+    /// The writer thread: writes what `send` queued, blocking, until the connection ends.
+    fn write_queued(&self, mut stream: UnixStream, conn: usize) {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            while q.queued.is_empty() && !q.closed {
+                q = self.more.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if q.closed {
+                return;
+            }
+            let took: Vec<Vec<u8>> = q.queued.drain(..).collect();
+            q.bytes = 0;
+            q.busy = true;
+            drop(q);
+            let t0 = std::time::Instant::now();
+            let ok = took.iter().all(|m| stream.write_all(m).is_ok());
+            let waited = t0.elapsed();
+            if waited.as_secs_f64() >= 1.0 {
+                eprintln!("{} mtlvk: conn{conn}: client took {:.1} s to read its replies ({})", log_time(), waited.as_secs_f64(), if ok { "read" } else { "gone" });
+            }
+            q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.busy = false;
+            if !ok {
+                q.closed = true;
+                q.queued.clear();
+            }
+        }
+    }
+}
+
+/// x86Sim (issue #295): wall-clock local time for mtlvk.log's connect, close and hang lines ("2026-12-11
+/// 00:26:34.950"), to line them up with the journal and the phones' logs.
+pub fn log_time() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let t = now.as_secs() as libc::time_t;
+    // SAFETY: zeroed tm filled by localtime_r from a valid time_t.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+        now.subsec_millis()
+    )
+}
+
+/// x86Sim (issue #295): the phone a client process belongs to: its systemd scope (a boot's "x86sim-<pid>.scope", the
+/// unit the journal names at the phone's end), where it runs in one.
+fn scope_of(pid: i32) -> Option<String> {
+    let cg = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let unit = cg.lines().find_map(|l| l.strip_prefix("0::"))?.rsplit('/').find(|c| c.ends_with(".scope") || c.ends_with(".service"))?;
+    Some(unit.to_string())
+}
+
 fn peer_of(fd: std::os::fd::RawFd) -> String {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -2384,36 +2636,64 @@ fn peer_of(fd: std::os::fd::RawFd) -> String {
         .ok()
         .and_then(|c| c.split(|b| *b == 0).next().map(|a| String::from_utf8_lossy(a).rsplit('/').next().unwrap_or("").to_string()))
         .unwrap_or_default();
-    format!("pid {} {prog}", cred.pid)
+    match scope_of(cred.pid) {
+        Some(scope) => format!("pid {} {prog}, {scope}", cred.pid),
+        None => format!("pid {} {prog}", cred.pid),
+    }
 }
 
 pub fn serve(n: usize, device: Device, stream: UnixStream) {
-    let writer = Arc::new(Mutex::new(stream.try_clone().expect("clone stream")));
+    let fd = stream.as_raw_fd();
+    let peer = peer_of(fd);
+    let outbox = Arc::new(Outbox { fd, q: Mutex::new(OutboxQ::default()), more: std::sync::Condvar::new() });
+    let writer = stream.try_clone().expect("clone stream");
+    let ob = outbox.clone();
+    if let Err(e) = std::thread::Builder::new().name(format!("conn{n}-out")).spawn(move || ob.write_queued(writer, n)) {
+        eprintln!("{} mtlvk: conn{n} ({peer}): no writer thread: {e}", log_time());
+        return;
+    }
+    let ob = outbox.clone();
     let out: Sink = Arc::new(move |op, seq, payload: Vec<u8>| {
         let mut m = Vec::with_capacity(16 + payload.len());
         m.extend_from_slice(&op.to_le_bytes());
         m.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         m.extend_from_slice(&seq.to_le_bytes());
         m.extend_from_slice(&payload);
-        let _ = writer.lock().unwrap().write_all(&m);
+        ob.send(n, m);
     });
+    // the writer thread ends with the connection, whichever way serve returns
+    struct CloseOutbox(Arc<Outbox>);
+    impl Drop for CloseOutbox {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let _close = CloseOutbox(outbox);
     let mut state = match State::new(device, out.clone()) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("mtlvk: conn{n}: {e}");
+            eprintln!("{} mtlvk: conn{n} ({peer}): {e}", log_time());
             return;
         }
     };
     state.conn = n;
-    let fd = stream.as_raw_fd();
-    state.peer = peer_of(fd);
+    state.peer = peer.clone();
+    crate::hang::connected(n, &peer);
+    crate::bufstate::indices(true);
     let mut reader = &stream;
-    eprintln!("mtlvk: conn{n}: connected");
+    eprintln!("{} mtlvk: conn{n}: connected ({peer}); {}", log_time(), index_use());
+    let closed = |why: String, state: State| {
+        let in_flight = crate::hang::in_flight(n);
+        drop(state);
+        crate::hang::closed(n);
+        crate::bufstate::indices(true);
+        eprintln!("{} mtlvk: conn{n}: closed ({why}; {peer}; {in_flight} command buffer(s) in flight); {}", log_time(), index_use());
+    };
     loop {
         let (hdr, passed) = match recv_header(fd) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("mtlvk: conn{n}: closed ({e})");
+                closed(e.to_string(), state);
                 return;
             }
         };
@@ -2422,7 +2702,7 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
         let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
         let mut payload = vec![0u8; size];
         if reader.read_exact(&mut payload).is_err() {
-            eprintln!("mtlvk: conn{n}: truncated message");
+            closed("truncated message".into(), state);
             return;
         }
         if state.log {
@@ -2640,6 +2920,53 @@ pub fn selftest(device: &Device) -> Res<()> {
         }
         println!("IOSurface VRAM copy-back stride 1206/4864 ok");
     }
+    selftest_shared_samplers(device, &mut s)
+}
+
+/// x86Sim (issue #295): sampler objects of one descriptor share one state and index, on one connection and across
+/// two; a descriptor that differs in anything the GPU reads (here the LOD clamp) has its own; the state goes with its
+/// last object, and a connection's end gives back what its objects held.
+fn selftest_shared_samplers(device: &Device, s: &mut State) -> Res<()> {
+    let sampler = |s: &mut State, id: u64, lod_max: f32| -> Res<u64> {
+        let mut w = Wr::default();
+        w.u64(id).u32(1).u32(1).u32(0).u32(0).u32(0).u32(0).u32(0).u32(1).bytes(&0f32.to_le_bytes()).bytes(&lod_max.to_le_bytes()).u32(0).u32(1).u32(0).u32(0);
+        let rep = s.handle(SAMPLER_NEW, &w.0, None).ok_or("no SAMPLER_NEW reply")?;
+        let mut r = Rd::new(&rep);
+        let (st, _) = (r.u32() as i32, r.u32());
+        if st != 0 {
+            return Err(format!("SAMPLER_NEW {id:#x} failed"));
+        }
+        Ok(r.u64())
+    };
+    let del = |s: &mut State, id: u64| {
+        let mut w = Wr::default();
+        w.u64(id);
+        s.handle(OBJ_DEL, &w.0, None);
+    };
+    let base = index_use();
+    let (a, b, c) = (sampler(s, 900, 8.0)?, sampler(s, 901, 8.0)?, sampler(s, 902, 4.0)?);
+    let mut other = State::new(device.clone(), Arc::new(|_, _, _| {}))?;
+    let d = sampler(&mut other, 900, 8.0)?;
+    let now = index_use();
+    println!("shared samplers: ids {a:#x} {b:#x} {c:#x} {d:#x}; {now}");
+    if a != b || a != d || a == c {
+        return Err("equal sampler descriptors do not share one state, or different ones do".into());
+    }
+    if now.sampler_used != base.sampler_used + 2 || now.sampler_objects != base.sampler_objects + 4 || now.sampler_states != base.sampler_states + 2 {
+        return Err(format!("shared samplers: {base} before, {now} after four objects of two descriptors"));
+    }
+    del(s, 900);
+    del(s, 901);
+    if index_use().sampler_states != base.sampler_states + 2 {
+        return Err("a shared sampler state went while another connection's object held it".into());
+    }
+    drop(other);
+    del(s, 902);
+    let end = index_use();
+    if (end.sampler_used, end.sampler_objects, end.sampler_states) != (base.sampler_used, base.sampler_objects, base.sampler_states) {
+        return Err(format!("shared samplers not given back: {base} before, {end} after"));
+    }
+    println!("shared samplers: given back ({end})");
     Ok(())
 }
 
@@ -2933,6 +3260,36 @@ mod tests {
         let mut w = Wr::default();
         w.u32(0).u32(0).u32(0).u32(0).u32(0).u32(0);
         assert!(stage_input_desc(&mut Rd::new(&w.0)).unwrap().is_none());
+    }
+
+    /// x86Sim (issue #295): a client that reads nothing never holds the sender (the runtime's completion thread, which
+    /// every connection's completed handlers share), and what it reads later comes in the order sent.
+    #[test]
+    fn outbox_never_blocks_and_keeps_order() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let ob = Arc::new(Outbox { fd: a.as_raw_fd(), q: Mutex::new(OutboxQ::default()), more: std::sync::Condvar::new() });
+        let (w, o) = (a.try_clone().unwrap(), ob.clone());
+        let writer = std::thread::spawn(move || o.write_queued(w, 0));
+        const N: u32 = 2000;
+        const LEN: usize = 4096;
+        let t0 = std::time::Instant::now();
+        // 8 MB: far past a Unix socket's buffer, unread while sent
+        for i in 0..N {
+            let mut m = vec![(i % 251) as u8; LEN];
+            m[..4].copy_from_slice(&i.to_le_bytes());
+            ob.send(0, m);
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "send blocked on a client that reads nothing");
+        let mut m = vec![0u8; LEN];
+        for i in 0..N {
+            b.read_exact(&mut m).unwrap();
+            assert_eq!(u32::from_le_bytes(m[..4].try_into().unwrap()), i);
+            assert!(m[4..].iter().all(|&x| x == (i % 251) as u8));
+        }
+        ob.close();
+        writer.join().unwrap();
+        // after the close nothing is sent, and nothing blocks
+        ob.send(0, vec![1; 16]);
     }
 
     #[test]

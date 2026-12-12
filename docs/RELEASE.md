@@ -80,11 +80,17 @@ AOT images and JIT caches (derived from Apple's code), XCTest's frameworks, the 
 needs nothing shipped: the boot writes geod's seed manifest and geod downloads Apple's resources.
 
 **On disk after setup** (the AppImage mount is read-only and lives only while the AppImage runs, but phones outlive the
-launcher, so AppRun copies the payload out once per version):
+launcher, so AppRun copies the payload out once per version). Nothing x86sim starts keeps the mount of the call that
+started it: the AppImage runtime leaves its keepalive pipe and an fd on the mount open in AppRun, and x86sim makes both
+close-on-exec first thing (setup.rs `release_appimage_fds`), so a phone a CLI call booted no longer pins that call's
+FUSE server (#296). The setup wizard's copy of Darling out of the mount mounts the AppImage again when its own is gone.
 
 ```
 ~/.local/share/x86sim/        X86SIM_ROOT, shaped like the checkout so every script and the launcher work unchanged
-  app/<version>/               payload copy (+ darling/ in userns / nonroot mode); the newest two versions are kept
+  app/<version>/               payload copy (+ darling/ in userns / nonroot mode); the running version, the newest other
+                               one and any a running program (a phone's boot, its GPU helper) runs from are kept
+  x86sim.AppImage              -> the AppImage last started (AppRun, update.rs): the stable name for the menu entry and
+                               for a link on PATH (ln -s ~/.local/share/x86sim/x86sim.AppImage ~/.local/bin/x86sim)
   cli host linux tools tests   -> app/<version>/...      (relative links: Darling resolves them under /Volumes/SystemRoot)
   darling-prefix               -> /opt/x86sim/darling (system mode) or app/<version>/darling-userns|darling-nonroot
   runtimes/ var/ setup.json    user data, kept across versions
@@ -109,7 +115,7 @@ Darling's `bin/darling` must be setuid root and its prefix is fixed; an AppImage
   starts as usual (overlay mounts are allowed in a user namespace since Linux 5.11). Tested: a phone (iPhone 17,
   iOS 27.2) booted to the home screen, GPU rendering, from a fresh data dir (first boot stalled once as usual, the
   second reached home). Differences seen so far: launchd's domain is `user/0` instead of `user/<uid>`; darlingserver
-  can't raise its FD limit above the hard limit or renice itself to -10 (warnings). Inside the namespace `/opt` shows
+  can't raise its FD limit above the hard limit or renice itself to -10 (warnings). Apps and the XCTest agent drop the file-permission capabilities that uid 0 has there (linux/arm64jit `drop_dac_caps`, #297), so POSIX modes deny them as on Apple's simulator; the runtime's daemons keep them. Inside the namespace `/opt` shows
   only `x86sim/` (the host's other `/opt` entries are hidden from Darling, not from Linux).
   **Not available** where unprivileged user namespaces are blocked: Ubuntu 23.10+ (AppArmor
   `kernel.apparmor_restrict_unprivileged_userns=1`), hardened kernels, some containers. AppRun probes what the mode
@@ -173,6 +179,11 @@ it stays in the sidebar afterwards. The same steps from a terminal: `x86sim.AppI
   version.
 - A new version gets its own `app/<version>` copy; user data (`runtimes/`, `var/`, caches) is untouched. Darling is
   reinstalled (system mode: one prompt) only when `DARLING_ID` changes.
+- The self-update keeps what points at the AppImage working: a versioned file takes the new release's name, and
+  `x86sim.AppImage` in the data dir, links to the old name in `~/.local/bin`, `~/bin` and the PATH folders in the home
+  (re-pointed at that stable link) and a `SHA256SUMS` next to it (the new release's) follow. Devices left running go on
+  with the version that started them: the hub says which to restart, and `x86sim check` / `pool status` flag a phone
+  started by another version (or whose payload is gone).
 - AOT images are already invalidated by the translator's codegen version (key.rs reads it from the installed
   libarm64jit.so; `strip --strip-debug` keeps the symbol). Data-format migrations, when needed, go in AppRun keyed on
   `setup.json`'s `done_version`.

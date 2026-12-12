@@ -188,6 +188,113 @@ pub fn own_prefix(id: &str) -> PathBuf {
     scratch().join(format!("a64prefix{sep}{sfx}"))
 }
 
+/// Has the Darling prefix of the phone in folder `id` set up anew at its next boot: its own prefix (never the default
+/// phone's, nor one a container runs in) is moved aside and removed; Darling makes a missing prefix at the next start
+/// (darling.c setupPrefix) and reuses the overlay's work folder beside it. A prefix whose first setup was cut short
+/// (#293: no var/tmp, no shellspawn.sock) kept every boot of its phone from starting, and a fresh clone of a pool
+/// member in the same folder kept the old phone's prefix. Ok(Some(folder)): moved aside, but not all of it could be
+/// removed.
+pub fn reset_prefix(id: &str) -> Result<Option<PathBuf>> {
+    anyhow::ensure!(id.starts_with("device-a64") && id != "device-a64" && !id.contains('/') && !id.contains(".."), "{id}: not a device folder with a prefix of its own");
+    let p = own_prefix(id);
+    if p.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    anyhow::ensure!(!darlingserver_uses(&p), "{} is in use: its container runs (x86sim stop {id})", p.display());
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let aside = p.with_file_name(format!(".{name}.stale-{}-{nanos}", std::process::id()));
+    std::fs::rename(&p, &aside).with_context(|| format!("moving {} aside", p.display()))?;
+    Ok(std::fs::remove_dir_all(&aside).err().map(|_| aside))
+}
+
+/// Something of the phone in folder `dir` runs: a boot of it, its launchd_sim, or its own prefix's darlingserver
+/// (found by the folder's path and name: the folder need not be a device any more)
+pub fn runs_anything(dir: &Path) -> bool {
+    let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    crate::devlife::running(dir) || crate::boot::booting(dir) || (id.starts_with("device-a64") && darlingserver_uses(&own_prefix(&id)))
+}
+
+/// A folder under var/ named as a device (device-a64-...) that is no device the list shows: no sim.env (a half-made
+/// pool clone, a device removed while its phone ran). `key`: its folder name, the part after device-a64-, or its path.
+/// With `running`, only one whose phone still runs (`runs_anything`); else one whose folder is there or whose phone runs.
+pub fn orphan(key: &str, running: bool) -> Option<PathBuf> {
+    let k = key.trim();
+    if k.is_empty() || k == "device-a64" {
+        return None;
+    }
+    let name = if k.contains('/') { Path::new(k).file_name()?.to_string_lossy().into_owned() } else { k.to_string() };
+    if k.contains('/') && crate::devlife::realpath(Path::new(k).parent()?) != crate::devlife::realpath(&repo_root().join("var")) {
+        return None;
+    }
+    let var = repo_root().join("var");
+    [name.clone(), format!("device-a64-{name}")].into_iter().filter(|n| n.starts_with("device-a64") && n != "device-a64" && !n.contains("..")).map(|n| var.join(n)).find(|d| {
+        !d.join("sim.env").is_file() && if running { runs_anything(d) } else { d.symlink_metadata().is_ok() || runs_anything(d) }
+    })
+}
+
+/// Phones that run with no device to show them (`orphan`): the device folders named by the host's boots, launchd_sims
+/// and darlingservers of a device's own prefix that are no device. `x86sim stop FOLDER`, `device delete` and `device
+/// prune` reach them; the device list and MCP do not see them.
+pub fn orphans() -> Vec<PathBuf> {
+    let var = repo_root().join("var");
+    let real_var = crate::devlife::realpath(&var);
+    let sc = scratch();
+    let mut names: Vec<String> = vec![];
+    let in_var = |d: &Path| -> Option<String> { (crate::devlife::realpath(d.parent()?) == real_var).then(|| d.file_name().map(|n| n.to_string_lossy().into_owned())).flatten() };
+    for p in crate::boot::proc::Proc::all() {
+        match p.comm().as_str() {
+            crate::boot::COMM => names.extend(p.var("A64_DEVICE").and_then(|d| in_var(Path::new(&d)))),
+            "launchd_sim" => {
+                let cl = p.argv().join(" ");
+                if let Some(d) = cl.split("/Volumes/SystemRoot").find_map(|s| s.split_once("/data/var/run/launchd_bootstrap.plist").map(|(d, _)| d.to_string())) {
+                    names.extend(in_var(Path::new(&d)));
+                }
+            }
+            "darlingserver" => {
+                let pre = p.argv().get(1).map(PathBuf::from);
+                if let Some(sfx) = pre.filter(|pre| pre.parent().is_some_and(|d| crate::boot::proc::same_path(d, &sc))).and_then(|pre| pre.file_name()?.to_string_lossy().strip_prefix("a64prefix-").map(String::from)) {
+                    let (a, b) = (format!("device-a64-{sfx}"), format!("device-a64{sfx}"));
+                    names.push(if !var.join(&a).exists() && var.join(&b).exists() { b } else { a });
+                }
+            }
+            _ => {}
+        }
+    }
+    names.sort();
+    names.dedup();
+    names.into_iter().filter(|n| n.starts_with("device-a64") && n != "device-a64").map(|n| var.join(n)).filter(|d| !d.join("sim.env").is_file()).collect()
+}
+
+/// After a start (`start` and its kin): waits until the phone's launchd_sim runs (Ok), or its boot `pid` ended without
+/// one (Err: why, from the boot's record, crate::boot::failure, else its log). Ok also when `secs` pass with the boot
+/// still at work (it may be waiting for its GPU helper or pre-translating; it ends itself when its container fails).
+pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - 1.0;
+    loop {
+        if crate::devlife::running(&inst.dir) {
+            return Ok(());
+        }
+        if crate::pool::proc_start(pid).is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if crate::devlife::running(&inst.dir) {
+                return Ok(());
+            }
+            let why = crate::boot::failure(&inst.state_dir, since).unwrap_or_else(|| {
+                let log = std::fs::read_to_string(boot_log(inst)).unwrap_or_default();
+                let tail: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+                tail[tail.len().saturating_sub(3)..].join(" / ")
+            });
+            return Err(crate::exit::fail(1, format!("{} did not start: {}", inst.name, if why.is_empty() { format!("its boot ended (see {})", boot_log(inst).display()) } else { why })));
+        }
+        if t0.elapsed().as_secs() >= secs {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 pub fn load(dir: &Path) -> Instance {
     let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let sfx = id.strip_prefix("device-a64").unwrap_or("");
@@ -1237,7 +1344,8 @@ pub fn delete(inst: &Instance, st: Option<&Status>) -> Result<()> {
             anyhow::ensure!(dev.trim().is_empty() || inst.is_dir(dev.trim()), "{} belongs to {}", p.display(), dev.trim());
         }
     }
-    for p in &plan {
+    // (a folder that is gone already: a phone that ran on after its folder went, `orphan`)
+    for p in plan.iter().filter(|p| p.symlink_metadata().is_ok()) {
         let r = if p.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
         r.with_context(|| format!("removing {}", p.display()))?;
     }
@@ -1256,6 +1364,42 @@ pub fn needs_restart(inst: &Instance, st: Option<&Status>) -> bool {
     let Some(boot) = st.filter(|s| s.phase != Phase::Off).and_then(|s| s.boot_time) else { return false };
     let mtime = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
     [crate::features::profile_path(&inst.dir), settings_path(&inst.dir)].into_iter().filter_map(mtime).any(|t| t > boot + 1.0)
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+
+    /// #293: a member folder left half made (only data/: no sim.env) is no device the list shows, but stop / device
+    /// delete find it by its folder or name; once it is a device again it is not one
+    #[test]
+    fn half_made_folders() {
+        let id = format!("device-a64-t293o-{}", std::process::id());
+        let dir = repo_root().join("var").join(&id);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        assert_eq!(orphan(&id, false), Some(dir.clone()));
+        assert_eq!(orphan(id.strip_prefix("device-a64-").unwrap(), false), Some(dir.clone()));
+        assert_eq!(orphan(&dir.display().to_string(), false), Some(dir.clone()));
+        // nothing runs it: not one to stop
+        assert_eq!(orphan(&id, true), None);
+        assert!(!orphans().contains(&dir));
+        // never a folder elsewhere, nor the main device's
+        assert_eq!(orphan(&format!("/nonexistent-x86sim/{id}"), false), None);
+        assert_eq!(orphan("device-a64", false), None);
+        assert!(find(&id).is_none());
+        std::fs::write(dir.join("sim.env"), "SIMULATOR_UDID=X\n").unwrap();
+        assert_eq!(orphan(&id, false), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(orphan(&id, false), None);
+    }
+
+    #[test]
+    fn prefix_reset_only_of_own_folders() {
+        assert!(reset_prefix("device-a64").is_err());
+        assert!(reset_prefix("device-a64-../x").is_err());
+        assert!(reset_prefix("other").is_err());
+        assert_eq!(reset_prefix(&format!("device-a64-t293p-none-{}", std::process::id())).unwrap(), None);
+    }
 }
 
 #[cfg(test)]
