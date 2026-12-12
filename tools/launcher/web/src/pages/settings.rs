@@ -9,10 +9,6 @@ use crate::ui::*;
 use dioxus::prelude::*;
 use serde_json::{json, Value};
 
-fn acct_icon(expired: bool) -> &'static str {
-    if expired { "user-round" } else { "user-round-check" }
-}
-
 pub async fn save_hub(b: Value) {
     if let Err(e) = api::post("/api/hub/settings", b).await {
         toast_err(e);
@@ -60,7 +56,7 @@ pub fn Settings() -> Element {
                 }
                 FormRow { label: "Open a device when it starts", for_id: "set-open", Switch { id: "set-open", checked: hs["open_on_start"] == true, onchange: move |b: bool| save(json!({"open_on_start": b})) } }
             }
-            if account { AccountSection {} } else {
+            if account { crate::pages::account::AccountSection {} } else {
                 Section { title: "Apple Account", div { class: "px-4 py-3 text-sm text-zinc-600 dark:text-zinc-400", Tip { text: "Apple ID sign-in stays on the machine x86Sim runs on and your tailnet", "This machine's browser or your tailnet only" } } }
             }
             Section { title: "Updates",
@@ -116,176 +112,6 @@ pub fn Settings() -> Element {
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Settings › Apple Account: sign in (Apple ID, password, the two-factor code), the session's state, sign out
-#[component]
-pub fn AccountSection() -> Element {
-    let data = use_poll::<Value>(|| Some("/api/hub/account".into()), 1500);
-    let mut id = use_signal(|| None::<String>);
-    let mut pw = use_signal(String::new);
-    let mut want_form = use_signal(|| false);
-    // Check pressed: busy at once (the server's own "checking" comes with the next poll), at least a moment
-    let mut clicked = use_signal(|| false);
-    let mut code = use_signal(String::new);
-    let post = move |what: &'static str, body: Value| { spawn(async move {
-        match api::post(&format!("/api/hub/account/{what}"), body).await {
-            Ok(v) => data.set(v),
-            Err(e) => toast_err(e),
-        }
-    }); };
-    // a sign-in that ends well closes itself on the server: say so here
-    let mut was_running = use_signal(|| false);
-    let v = data.get();
-    use_effect(move || {
-        let v = data.data.read();
-        let running = v.as_ref().is_some_and(|v| v["run"].is_object() && v["run"]["done"].is_null());
-        if *was_running.peek() && v.as_ref().is_some_and(|v| v["run"].is_null()) {
-            toast_kind("Signed in to the Apple Account", "success");
-        }
-        if *was_running.peek() != running {
-            was_running.set(running);
-        }
-    });
-    let Some(v) = v else { return rsx! { Section { title: "Apple Account", div { class: "p-4", Busy { text: "Checking the Apple Account…" } } } } };
-    let st = &v["status"];
-    let s = if st.is_object() && st["error"].is_null() { Some(st.clone()) } else { None };
-    let signed_in = s.as_ref().is_some_and(|s| s["signed_in"] == true);
-    let expired = s.as_ref().is_some_and(|s| s["session_ok"] == false);
-    let signing_ok = s.as_ref().is_some_and(|s| s["signing_ok"] == true);
-    let run = v["run"].clone();
-    let busy_run = run.is_object() && run["done"].is_null();
-    let show_form = (!signed_in || expired || (s.is_some() && !signing_ok) || want_form()) && !busy_run;
-    let apple_id = id().unwrap_or_else(|| v["apple_id"].as_str().unwrap_or("").to_string());
-    let a2 = apple_id.clone();
-    let mut login = move |only: bool| {
-        let a = a2.trim().to_string();
-        if a.is_empty() || pw().is_empty() { return; }
-        let p = pw();
-        pw.set(String::new());
-        post("login", json!({"apple_id": a, "password": p, "signing": true, "signing_only": only}));
-        want_form.set(false);
-    };
-    let mut l2 = login.clone();
-    let prompt = run["waiting"]["code"].clone();
-    let choice = run["waiting"]["choice"].clone();
-    let len = prompt["length"].as_u64().filter(|n| *n > 0).unwrap_or(6);
-    let sent = prompt["sent"].as_str().unwrap_or("").to_string();
-    let what = match sent.as_str() { "sms" => format!("Code texted to {}", prompt["sms_to"].as_str().unwrap_or("")), "xtool" => "Code for xtool's sign-in".into(), _ => "Code from your Apple devices".into() };
-    let phones = prompt["phones"].as_array().cloned().unwrap_or_default();
-    let mut verify = move || {
-        let c = code().trim().to_string();
-        if !c.is_empty() {
-            code.set(String::new());
-            post("code", json!({"code": c}));
-        }
-    };
-    let mut v2 = verify;
-    // what the sign-in is doing, for a screen reader (the visible line changes in place)
-    let announce = if prompt.is_object() {
-        if prompt["retry"] == true { "Wrong code. ".to_string() + &what } else { what.clone() }
-    } else if choice.is_object() {
-        choice["title"].as_str().unwrap_or("").to_string()
-    } else if let Some(e) = run["error"].as_str() {
-        e.to_string()
-    } else if run.is_object() {
-        run["last"].as_str().unwrap_or("Contacting Apple…").to_string()
-    } else {
-        String::new()
-    };
-    let retry = prompt["retry"] == true;
-    rsx! {
-        Section { title: "Apple Account",
-            actions: rsx! {
-                if !signed_in && !run.is_object() && st["error"].is_null() && !st.is_null() {
-                    Badge { tone: "secondary", "Not signed in" }
-                }
-                Tip { text: "Ask Apple whether the session still works",
-                    CheckButton { label: "Check", class: "btn outline sm", aria_label: "Check the Apple Account", busy: clicked() || v["checking"] == true,
-                        onclick: move |_| {
-                            clicked.set(true);
-                            post("check", json!({}));
-                            spawn(async move { gloo_timers::future::TimeoutFuture::new(1500).await; clicked.set(false); });
-                        }
-                    }
-                }
-            },
-            SrOnly { text: announce, live: true }
-            if let Some(e) = st["error"].as_str() { div { class: "px-4 py-3", ErrorLine { text: e.to_string() } } }
-            if let Some(s) = s.clone().filter(|_| signed_in) {
-                Row { icon: acct_icon(s["expired"] == true), title: s["apple_id"].as_str().unwrap_or("").to_string(),
-                    detail: format!("Signed in {}{}", s["signed_in_on"].as_str().unwrap_or(""), if expired && s["expired"] != true { " · Not working" } else { "" }),
-                    tip: if s["store"] == "keyring" { "Kept in the Secret Service keyring" } else { "Kept in a 0600 file in ~/.config/x86sim" },
-                    trailing: rsx! {
-                        if s["expired"] == true { Badge { tone: "warning", "Expired" } }
-                        Tip { text: "Forgets the session; xtool's sign-in stays", button { class: "btn outline sm", r#type: "button", onclick: move |_| post("logout", json!({})), "Sign out" } }
-                    }
-                }
-                Row { icon: "download", title: "Developer downloads",
-                    trailing: rsx! { Badge { tone: if s["downloads"] == "ok" { "success" } else { "warning" }, tip: if s["downloads"] == "ok" { String::new() } else { s["downloads"].as_str().unwrap_or("").to_string() }, if s["downloads"] == "ok" { "Ready" } else if s["expired"] == true { "Expired" } else { "Check" } } }
-                }
-                Row { icon: "hammer", title: "Signing (xtool)", detail: s["signing_line"].as_str().unwrap_or("").to_string(), tip: s["signing"].as_str().unwrap_or("").to_string(),
-                    trailing: rsx! { Badge { tone: if signing_ok { "success" } else { "warning" }, if signing_ok { "Ready" } else { "Off" } } }
-                }
-                Row { icon: "clock", title: "Next sign-in", tip: "Apple ends the session after about a day; Download Xcode signs in again",
-                    detail: match s["trusted_until"].as_str().filter(|t| !t.is_empty()) { Some(t) => format!("Password only · No code until {t}"), None => "Password and code".into() } }
-            } else if st.is_null() { div { class: "px-4 py-3", Busy { text: "Checking the Apple Account…" } } }
-            if run.is_object() {
-                Row { icon: "log-in", title: "Signing in", detail: run["last"].as_str().unwrap_or("Contacting Apple…").to_string(),
-                    trailing: (if !run["done"].is_null() { rsx! { button { class: "btn outline xs", r#type: "button", "aria-label": "Close the sign-in", onclick: move |_| post("dismiss", json!({})), "Close" } } } else { rsx! {} }),
-                    below: (if prompt.is_object() {
-                        rsx! {
-                            div { class: "flex flex-col gap-2.5 rounded-lg border bg-zinc-50/80 p-3 dark:bg-zinc-950/50",
-                                if retry { span { id: "acct-code-err", class: "text-xs font-medium text-red-700 dark:text-red-400", "Wrong code" } }
-                                label { id: "acct-code-what", r#for: "acct-code", class: "text-xs font-medium text-zinc-700 dark:text-zinc-300", "{what}" }
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    input { id: "acct-code", class: "input w-44 text-center font-mono text-base tracking-[0.4em]", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "{len}", placeholder: "{\"0\".repeat(len as usize)}", autofocus: true,
-                                        "aria-invalid": "{retry}", "aria-describedby": if retry { Some("acct-code-err") } else { None },
-                                        value: "{code}",
-                                        oninput: move |e| { let c: String = e.value().chars().filter(|c| c.is_ascii_digit()).collect(); let full = c.len() as u64 == len; code.set(c); if full { v2() } },
-                                        onkeydown: move |e| if e.key() == Key::Enter { verify() } }
-                                    button { class: "btn sm", r#type: "button", disabled: code().trim().is_empty(), onclick: move |_| { let c = code().trim().to_string(); code.set(String::new()); post("code", json!({"code": c})); }, "Verify" }
-                                }
-                                if sent != "xtool" && !phones.is_empty() {
-                                    div { class: "flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400", role: "group", "aria-label": "Text the code to", "Text it to"
-                                        for ph in phones { { let pid = ph["id"].as_u64().unwrap_or(0); let num = ph["number"].as_str().unwrap_or("").to_string(); rsx! { button { key: "{pid}", class: "btn outline xs", r#type: "button", "aria-label": "Text the code to {num}", onclick: move |_| post("code", json!({"sms": pid})), "{num}" } } } }
-                                    }
-                                }
-                            }
-                        }
-                    } else if choice.is_object() {
-                        rsx! {
-                            div { class: "flex flex-col gap-2 rounded-lg border bg-zinc-50/80 p-3 dark:bg-zinc-950/50",
-                                span { class: "text-xs font-medium text-zinc-700 dark:text-zinc-300", "{choice[\"title\"].as_str().unwrap_or(\"\")}" }
-                                div { class: "flex flex-wrap gap-2", role: "group", "aria-label": "{choice[\"title\"].as_str().unwrap_or(\"\")}",
-                                    for (i, o) in choice["options"].as_array().cloned().unwrap_or_default().into_iter().enumerate() { button { key: "{i}", class: "btn outline sm", r#type: "button", onclick: move |_| post("choice", json!({"i": i})), "{o.as_str().unwrap_or(\"\")}" } }
-                                }
-                            }
-                        }
-                    } else if run["done"].is_null() { rsx! { Bar { value: None, label: "Signing in" } } }
-                    else if let Some(e) = run["error"].as_str() { rsx! { ErrorLine { text: e.to_string() } } }
-                    else { rsx! {} })
-                }
-            }
-            // the device-signing sign-in (xtool) always comes with it
-            if show_form {
-                form { id: "acct-form", "aria-label": "Apple Account sign-in", class: "divide-y", autocomplete: "on", onsubmit: move |e| { e.prevent_default(); login(false) },
-                    div { class: "grid grid-cols-1 gap-4 p-4 sm:grid-cols-2",
-                        FormField { label: "Apple ID", tip: "Any free Apple ID", for_id: "acct-id",
-                            input { id: "acct-id", class: "input", r#type: "email", name: "username", spellcheck: "false", required: true, autocomplete: "username", placeholder: "you@example.com", value: "{apple_id}", oninput: move |e| id.set(Some(e.value())) }
-                        }
-                        FormField { label: "Password", tip: "Sent only to this machine's x86Sim, which turns it into Apple's SRP proof; never stored or logged", for_id: "acct-pw",
-                            input { id: "acct-pw", class: "input", r#type: "password", required: true, name: "password", autocomplete: "current-password", value: "{pw}", oninput: move |e| pw.set(e.value()) }
-                        }
-                    }
-                    CardFooter {
-                        if signed_in && !expired { button { class: "btn outline sm", r#type: "button", disabled: pw().is_empty() || apple_id.trim().is_empty(), onclick: move |_| l2(true), "Sign in xtool only" } }
-                        button { class: "btn sm", r#type: "submit", disabled: pw().is_empty() || apple_id.trim().is_empty(), Icon { name: "log-in" } if expired { "Sign in again" } else { "Sign in" } }
                     }
                 }
             }

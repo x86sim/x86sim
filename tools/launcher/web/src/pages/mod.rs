@@ -1,3 +1,4 @@
+pub mod account;
 pub mod aot;
 pub mod develop;
 pub mod devices;

@@ -278,6 +278,7 @@ One sign-in serves Xcode downloads and the dev toolchain's signing: `x86sim acco
 (`tools/launcher/core/src/account.rs`) and the launcher's Settings > Apple Account.
 
 ```sh
+x86sim account agree                         # Apple's SDK terms (Apple-branded computers only), agreed to once
 x86sim account login me@example.com          # password (no echo, never stored) and a two-factor code
 x86sim account login                         # also signs xtool in with the same password entry, once
 x86sim account status                        # who is signed in, what it can do, when it signs in again
@@ -287,6 +288,11 @@ x86sim account verify-xip Xcode_27.2.xip     # only the check
 x86sim account logout
 ```
 
+- **Apple's terms.** Apple's Xcode and Apple SDKs Agreement allows Xcode and Apple's SDKs only on Apple-branded
+  computers ([the agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)). The sign-in and the download wait until
+  that has been agreed to once: `x86sim account agree` (`--yes`, or `X86SIM_ACCEPT_APPLE_TERMS=1`, for scripts), a
+  question at the terminal, or I agree in the hub's Settings › Apple Account and Download Xcode dialog. The date goes
+  into `~/.config/x86sim/apple-terms.json` and `account status`.
 - **Sign-in.** Apple's web sign-in for developer.apple.com (idmsa.apple.com): SRP-6a with SHA-256, the password
   stretched with PBKDF2. Apple gets only the SRP proof; the password never leaves the process and is not stored.
   Two-factor is the code Apple pushes to the account's trusted devices, or an SMS (`sms` at the prompt). The session

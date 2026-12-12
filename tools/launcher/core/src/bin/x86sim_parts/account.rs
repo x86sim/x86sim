@@ -18,6 +18,9 @@ const USAGE: &str = "usage: x86sim account <command> [args]
                        too (device builds, installs: x86sim dev device / ship), once; an xtool already signed in
                        with this Apple ID is kept. --signing-only: only xtool's sign-in.
                        Two-factor codes are read from the terminal, or from stdin when it is not one.
+  agree [--yes]        Apple's SDK terms (Xcode and its SDKs only on Apple-branded computers): shown, and agreed to once
+                       (--yes, or X86SIM_ACCEPT_APPLE_TERMS=1, without asking). login and download-xcode need it, and
+                       ask for it at a terminal
   logout [--keep-signing]
                        forget the session; xtool's sign-in too unless --keep-signing
   download-xcode [VERSION] [--list] [--dir DIR] [--no-setup] [--no-devicetypes] [--update-devicetypes] [--delete-xip]
@@ -108,6 +111,37 @@ impl Ask for Term {
     }
 }
 
+/// Apple's SDK terms, shown; agreed to with `yes`, else asked (a terminal: y). Returns whether they are agreed to.
+fn agree(yes: bool) -> anyhow::Result<bool> {
+    if let Some(t) = account::terms_accepted() {
+        println!("Apple's SDK terms: agreed to on {}", account::date(t));
+        return Ok(true);
+    }
+    println!("{}\n{}", account::TERMS, account::TERMS_URL);
+    let ok = yes || std::env::var(account::TERMS_ENV).is_ok_and(|v| v.trim() == "1") || {
+        std::io::stdin().is_terminal() && matches!(read_line("Do you agree? [y/N] ", false)?.trim().to_lowercase().as_str(), "y" | "yes")
+    };
+    if ok {
+        account::accept_terms()?;
+        println!("agreed");
+    } else {
+        eprintln!("not agreed: nothing is signed in or downloaded (x86sim account agree --yes, or {}=1)", account::TERMS_ENV);
+    }
+    Ok(ok)
+}
+
+/// Before a sign-in or a download: the terms agreed to already, or (a terminal or the variable) asked for now
+fn terms_first() -> anyhow::Result<bool> {
+    if account::terms_accepted().is_some() {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() && !std::env::var(account::TERMS_ENV).is_ok_and(|v| v.trim() == "1") {
+        eprintln!("{}", account::TermsNotAccepted);
+        return Ok(false);
+    }
+    agree(false)
+}
+
 /// The Apple ID (given, else asked; `default` offered) and the password (a file's first line, else asked)
 fn credentials(id: Option<String>, pwfile: Option<String>) -> anyhow::Result<(String, String)> {
     let id = match id.filter(|a| !a.trim().is_empty()) {
@@ -142,6 +176,7 @@ fn print_status(s: &account::Status) {
             println!("  two-factor:   not asked again until {}", s.trusted_until);
         }
     }
+    println!("  Apple's terms: {}", if s.terms_accepted.is_empty() { "not agreed to (x86sim account agree)".to_string() } else { format!("agreed to on {}", s.terms_accepted) });
     println!("  downloads:    {}", s.downloads);
     println!("  signing:      {}", s.signing);
     println!("  sign in again: {}", s.renew);
@@ -175,6 +210,10 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::from(if s.signed_in && s.session_ok != Some(false) { 0 } else { 1 }))
         }
+        "agree" => {
+            let yes = take_flag(&mut args, "--yes");
+            Ok(if agree(yes)? { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
         "login" => {
             // signing (xtool) always comes with the sign-in; --signing is still taken (older scripts pass it)
             let _ = take_flag(&mut args, "--signing");
@@ -184,6 +223,9 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
             }
             let pwfile = take_opt(&mut args, "--password-file");
             let id = args.first().filter(|a| !a.starts_with('-')).cloned();
+            if !terms_first()? {
+                return Ok(ExitCode::from(1));
+            }
             if signing_only {
                 let (id, mut pw) = credentials(id, pwfile)?;
                 account::login_signing(&id, &mut pw, &mut Term)?;
@@ -220,6 +262,9 @@ fn run(cmd: &str, mut args: Vec<String>) -> anyhow::Result<ExitCode> {
                 delete_xip: take_flag(&mut args, "--delete-xip"),
                 version: args.first().filter(|a| !a.starts_with('-')).cloned(),
             };
+            if !terms_first()? {
+                return Ok(ExitCode::from(1));
+            }
             let mut say = |l: &str| println!("{l}");
             let x = match account::get_xcode(&o, &mut say) {
                 // not signed in, or Apple ended the sign-in: sign in here (a terminal or a password file), then again

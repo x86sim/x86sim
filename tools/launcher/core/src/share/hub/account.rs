@@ -133,6 +133,7 @@ impl Account {
             "checking": *self.checking.lock().unwrap(),
             "run": run,
             "apple_id": account::load_meta().map(|m| m.apple_id).unwrap_or_default(),
+            "terms": {"accepted": account::terms_accepted().map(account::date).unwrap_or_default(), "text": account::TERMS, "url": account::TERMS_URL},
         })
     }
 
@@ -194,6 +195,13 @@ impl Account {
             self.code_tx = None;
             self.choice_tx = None;
         }
+    }
+
+    /// Apple's SDK terms agreed to (I agree)
+    pub fn agree(&mut self) -> Result<(), String> {
+        account::accept_terms().map_err(|e| format!("{e:#}"))?;
+        self.refresh(false);
+        Ok(())
     }
 
     pub fn logout(&mut self) -> Result<(), String> {

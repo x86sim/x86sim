@@ -307,12 +307,27 @@ await sleep(200);
 await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save' && b.closest('section') && b.closest('section').innerText.includes('Devices at once')).click()");
 ok(await waitFor("document.body.innerText.includes('Limits saved')"), "…saved");
 ok(/^X86SIM_MAX_DEVICES=4$/m.test(readFileSync(join(T, "cfg/x86sim/limits.env"), "utf8")), "…into limits.env");
-ok(await ev("!!document.querySelector('input[type=password][autocomplete=current-password]')"), "Apple Account: a password field (this machine's browser)");
+// Apple Account: Apple's SDK terms first (I agree, once: the flag in ~/.config/x86sim), then the sign-in
+ok(await waitFor("document.body.innerText.includes(\"Apple's SDK terms\")"), "Apple Account: Apple's SDK terms come first");
+ok(await ev("!document.querySelector('input[type=password]')"), "…no sign-in before I agree");
+ok(await ev("!!document.querySelector('a[href^=\"https://www.apple.com/legal/\"][target=_blank][rel~=noopener]')"), "…Apple's agreement, to read");
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'I agree').click()");
+ok(await waitFor("!!document.querySelector('input[type=password][autocomplete=current-password]')"), "Apple Account: I agree, then a password field (this machine's browser)");
+ok(existsSync(join(T, "cfg/x86sim/apple-terms.json")), "…the terms agreed to, kept in apple-terms.json");
 await ev("[...document.querySelectorAll('button')].find(b => b.textContent === 'Light').click()");
 ok(await waitFor("!document.documentElement.classList.contains('dark')"), "…and back to Light");
 await cdp("Page.navigate", { url: base + "/#/settings" });
 await sleep(1500);
 await shot("settings-light");
+// Develop › Download Xcode: the same sign-in in a dialog; Download waits for it
+await cdp("Page.navigate", { url: base + "/#/develop" });
+ok(await waitFor("[...document.querySelectorAll('button')].some(b => b.textContent.includes('Download Xcode') && !b.disabled)"), "Develop: Download Xcode is there before a sign-in");
+await ev("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Download Xcode')).click()");
+ok(await waitFor("!!document.querySelector('dialog[open] input[type=password]')", 15000), "Download Xcode: the dialog asks for the sign-in");
+ok(await ev("[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Download')?.disabled === true"), "…and Download waits for it");
+await shot("develop-download-xcode");
+await key("Escape");
+ok(await waitFor("!document.querySelector('dialog[open]')"), "…Esc closes it");
 ok(consoleErrors.length === 0, "no errors in the console" + (consoleErrors.length ? ": " + consoleErrors.slice(0, 3).join(" | ") : ""));
 clearTimeout(deadline);
 console.log(`hub-web: ${passed} passed, ${failed} failed`);

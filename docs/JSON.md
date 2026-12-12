@@ -1677,6 +1677,7 @@ One that waits, as `x86sim limits` shows it
 | `signed_in_on` | string | always |  |
 | `signing` | string | always | signing (xtool): "ok: Apple ID, team T, until D", or why not |
 | `store` | string | always | "keyring" / "file" |
+| `terms_accepted` | string | always | when Apple's SDK terms were agreed to (YYYY-MM-DD; `x86sim account agree`), "" when not yet |
 | `trusted_until` | string | always | two-factor is skipped until (YYYY-MM-DD), "" when unknown |
 <!-- /fields -->
 

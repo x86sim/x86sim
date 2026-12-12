@@ -46,6 +46,10 @@
       "description": "\"keyring\" / \"file\"",
       "type": "string"
     },
+    "terms_accepted": {
+      "description": "when Apple's SDK terms were agreed to (YYYY-MM-DD; `x86sim account agree`), \"\" when not yet",
+      "type": "string"
+    },
     "trusted_until": {
       "description": "two-factor is skipped until (YYYY-MM-DD), \"\" when unknown",
       "type": "string"
@@ -63,6 +67,7 @@
     "downloads",
     "signing",
     "trusted_until",
+    "terms_accepted",
     "renew"
   ],
   "title": "Status",

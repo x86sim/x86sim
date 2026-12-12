@@ -827,6 +827,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     Ok(())
                 }
                 "logout" => acc.logout(),
+                "agree" => acc.agree(),
                 _ => Err("unknown".into()),
             };
             match r {
