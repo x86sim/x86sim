@@ -315,8 +315,9 @@ struct StubLib { std::string install_name; int fd = -1; size_t size = 0; std::st
 // Builds the arm64 stub dylib for one host library (exports from the cache placeholder's export trie).
 StubLib build_stub_dylib(const std::string &install_name, const std::vector<std::string> &exports);
 // addrs (optional): each export's unslid address (the cache is mapped at its fixed address), ~0 for re-exports.
+// An image not in the cache is fatal unless `optional` (then: no exports, text_lo / text_hi left as they were).
 std::vector<std::string> cache_exports(const std::string &cache_path, const std::string &image, std::vector<u64> *addrs = nullptr,
-                                       u64 *text_lo = nullptr, u64 *text_hi = nullptr);
+                                       u64 *text_lo = nullptr, u64 *text_hi = nullptr, bool optional = false);
 // Native malloc (malloc.cpp): replaces libsystem_malloc's exports in the mapped cache with thunks to Darling's malloc.
 void native_malloc_prepare(const std::string &cache_path);  // before dyld_sim maps the cache: reads the exports
 void native_malloc_install();  // from ___libkernel_init: patches the mapped cache text
