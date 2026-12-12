@@ -81,6 +81,29 @@ struct Flight {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static FLIGHT: Mutex<BTreeMap<u64, Flight>> = Mutex::new(BTreeMap::new());
 static ON: AtomicBool = AtomicBool::new(false);
+/// x86Sim (issue #295): each open connection's client (pid, program, the phone's systemd scope), for the hang lines.
+static PEERS: Mutex<BTreeMap<usize, String>> = Mutex::new(BTreeMap::new());
+
+pub fn connected(conn: usize, peer: &str) {
+    PEERS.lock().unwrap_or_else(|e| e.into_inner()).insert(conn, peer.to_owned());
+}
+
+pub fn closed(conn: usize) {
+    PEERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+}
+
+/// Command buffers of `conn` committed and not yet complete (counted only while the watchdog runs).
+pub fn in_flight(conn: usize) -> usize {
+    FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|f| f.conn == conn).count()
+}
+
+/// "conn5 (pid 1234 metalhostd, x86sim-999.scope)", or "conn5 (closed)" for a connection gone since its commit.
+fn who(conn: usize) -> String {
+    match PEERS.lock().unwrap_or_else(|e| e.into_inner()).get(&conn) {
+        Some(p) => format!("conn{conn} ({p})"),
+        None => format!("conn{conn} (closed)"),
+    }
+}
 
 fn secs() -> f64 {
     std::env::var("MTLVK_HANG_SECS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0)
@@ -100,7 +123,7 @@ pub fn committed(conn: usize, cb: u64, summary: Summary) -> u64 {
 pub fn done(token: u64, ok: bool) {
     let Some(f) = FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&token) else { return };
     if f.reported || !ok {
-        eprintln!("mtlvk hang: conn{} cb {:#x} {} after {:.1} s", f.conn, f.cb, if ok { "completed" } else { "FAILED" }, f.at.elapsed().as_secs_f64());
+        eprintln!("{} mtlvk hang: {} cb {:#x} {} after {:.1} s", crate::conn::log_time(), who(f.conn), f.cb, if ok { "completed" } else { "FAILED" }, f.at.elapsed().as_secs_f64());
     }
 }
 
@@ -125,7 +148,7 @@ pub fn start(device: Device) {
                     // The runtime ends every command buffer the loss reaches DeviceLost. Recreating the device is not
                     // done: every guest Metal object of every phone on this mtlvk lives on it, and metalhostd does
                     // not reconnect, so those phones keep their last frame until they are restarted.
-                    eprintln!("mtlvk hang: DEVICE LOST at {} ({:?}): every phone on this mtlvk keeps its last frame until it is restarted", loss.call, loss.result);
+                    eprintln!("{} mtlvk hang: DEVICE LOST at {} ({:?}): every phone on this mtlvk keeps its last frame until it is restarted", crate::conn::log_time(), loss.call, loss.result);
                     match &loss.fault {
                         Some(f) => {
                             eprintln!("mtlvk hang: driver fault report: {:?}", f.description);
@@ -155,12 +178,19 @@ pub fn start(device: Device) {
             if late.is_empty() {
                 continue;
             }
-            eprintln!("mtlvk hang: {} command buffer(s) not complete after {:.1} s ({total} in flight):", late.len(), limit.as_secs_f64());
+            let conns: std::collections::BTreeSet<usize> = late.iter().map(|t| flight[t].conn).collect();
+            eprintln!(
+                "{} mtlvk hang: {} command buffer(s) of {} connection(s) not complete after {:.1} s ({total} in flight):",
+                crate::conn::log_time(),
+                late.len(),
+                conns.len(),
+                limit.as_secs_f64()
+            );
             for (i, t) in late.iter().enumerate() {
                 let f = flight.get_mut(t).unwrap();
                 f.reported = true;
                 if i < 6 {
-                    eprintln!("mtlvk hang:   conn{} cb {:#x}, committed {:.1} s ago: {}", f.conn, f.cb, f.at.elapsed().as_secs_f64(), f.summary.line());
+                    eprintln!("mtlvk hang:   {} cb {:#x}, committed {:.1} s ago: {}", who(f.conn), f.cb, f.at.elapsed().as_secs_f64(), f.summary.line());
                 }
             }
             if late.len() > 6 {

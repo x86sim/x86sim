@@ -282,6 +282,14 @@ fn reasons_for(lim: &Limits, need: u64, others: &[String]) -> (Vec<String>, bool
     if lim.min_free_mb > 0.0 && avail < lim.min_free_mb {
         why.push(format!("{:.1} GB of memory available, a boot needs {:.1} GB free (X86SIM_MIN_FREE_MEM)", avail / 1024.0, lim.min_free_mb / 1024.0));
     }
+    // issue #295: a phone on a helper out of indices launches apps that abort at their first texture or sampler
+    if need > 0 {
+        for h in gpu_helpers() {
+            if let Some(w) = h.indices.short() {
+                why.push(format!("GPU helper mtlvk (pid {}): {w}", h.pid));
+            }
+        }
+    }
     let room = !why.is_empty();
     let l1 = load1();
     if lim.max_load > 0.0 && l1 >= lim.max_load {
@@ -522,6 +530,48 @@ pub struct Usage {
     pub nproc: usize,
     /// x86sim.slice's MemoryCurrent / MemoryMax (bytes), from systemd
     pub slice: Slice,
+    /// every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices
+    pub gpu_helpers: Vec<GpuHelperUse>,
+}
+
+/// A running mtlvk on this host and the indices its phones' textures and sampler states hold
+#[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
+pub struct GpuHelperUse {
+    /// the mtlvk's pid
+    pub pid: u32,
+    /// its socket, which the phones on it name (X86SIM_MTLVK_SOCKET)
+    pub socket: String,
+    /// its indices in use; a boot is refused while either class has less than 5% free
+    pub indices: crate::gpu::GpuIndices,
+}
+
+/// Every mtlvk on this host (any checkout) that writes its indices (`<socket>.state`): its socket is its first
+/// argument (default var/run/mtlvk.sock, from its working directory)
+pub fn gpu_helpers() -> Vec<GpuHelperUse> {
+    if std::env::var("X86SIM_LIMITS_SCAN").as_deref() == Ok("0") {
+        return vec![];
+    }
+    let proc = PathBuf::from(env_set("X86SIM_LIMITS_PROC").unwrap_or_else(|| "/proc".into()));
+    let mut v: Vec<GpuHelperUse> = std::fs::read_dir(&proc)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse::<u32>().ok()?;
+            (std::fs::read_to_string(e.path().join("comm")).ok()?.trim() == "mtlvk").then_some(())?;
+            let cl = std::fs::read(e.path().join("cmdline")).ok()?;
+            let arg = cl.split(|b| *b == 0).nth(1).map(|a| String::from_utf8_lossy(a).into_owned()).filter(|a| !a.is_empty());
+            if arg.as_deref().is_some_and(|a| a.starts_with('-') || a.starts_with("selftest") || a == "list-gpus") {
+                return None;
+            }
+            let sock = PathBuf::from(arg.unwrap_or_else(|| "var/run/mtlvk.sock".into()));
+            let sock = if sock.is_absolute() { sock } else { std::fs::read_link(e.path().join("cwd")).ok()?.join(sock) };
+            let indices = crate::gpu::buffers_of_socket(&sock)?.indices?;
+            Some(GpuHelperUse { pid, socket: sock.display().to_string(), indices })
+        })
+        .collect();
+    v.sort_by_key(|h| h.pid);
+    v
 }
 
 #[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
@@ -588,6 +638,7 @@ pub fn status_now() -> Result<Status> {
             load1: round(load1(), 2),
             nproc: lim.nproc,
             slice: slice_status(),
+            gpu_helpers: gpu_helpers(),
         },
         can_boot: reasons.is_empty(),
         reasons,
@@ -612,6 +663,14 @@ impl std::fmt::Display for Status {
         let cur = u.slice.memory_current.filter(|c| *c > 0).map_or("-".into(), |c| format!("{:.1} GB", c as f64 / (1u64 << 30) as f64));
         writeln!(f, "all devs   {cur} used / {} (x86sim.slice)", or(l.total_mem_max.clone(), "no cap"))?;
         writeln!(f, "swap       devices {} (X86SIM_DEVICE_SWAP {})", if l.device_swap { "may swap" } else { "do not swap" }, l.device_swap_why)?;
+        for h in &u.gpu_helpers {
+            let x = &h.indices;
+            writeln!(
+                f,
+                "gpu        mtlvk pid {}: sampler indices {} / {} ({} objects share {} states), texture indices {} / {}",
+                h.pid, x.sampler_used, x.sampler_max, x.sampler_objects, x.sampler_states, x.texture_used, x.texture_max
+            )?;
+        }
         writeln!(f, "boot now   {}", if self.can_boot { "yes".into() } else { format!("no: {}", self.reasons.join("; ")) })?;
         for h in &self.held {
             let lease = h.expires_in_ms.filter(|_| h.state == "held").map(|ms| format!(", lease {} min", (ms / 60000).max(0))).unwrap_or_default();

@@ -780,6 +780,29 @@ One request (URLSession) or connection (other stacks)
 | `phones` | [Summary] | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
 
+`GpuHelperUse`
+
+A running mtlvk on this host and the indices its phones' textures and sampler states hold
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `indices` | GpuIndices | always | its indices in use; a boot is refused while either class has less than 5% free |
+| `pid` | integer | always | the mtlvk's pid |
+| `socket` | string | always | its socket, which the phones on it name (X86SIM_MTLVK_SOCKET) |
+
+`GpuIndices`
+
+A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable texture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper (issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `sampler_max` | integer | always | sampler indices the helper has |
+| `sampler_objects` | integer | always | Metal sampler objects of every phone |
+| `sampler_states` | integer | always | the distinct sampler states those objects share, one index each |
+| `sampler_used` | integer | always | sampler indices held: the distinct sampler states and constexpr samplers |
+| `texture_max` | integer | always | texture indices the helper has |
+| `texture_used` | integer | always | texture indices held: one per texture shaders reach |
+
 `Held`
 
 A device someone holds, as `x86sim limits` shows it
@@ -870,6 +893,7 @@ One device for tools: what the hub shows on a card.
 | field | type | present | meaning |
 |---|---|---|---|
 | `devices` | integer | always |  |
+| `gpu_helpers` | [GpuHelperUse] | always | every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices |
 | `load1` | number | always |  |
 | `mem_available_mb` | integer | always |  |
 | `nproc` | integer | always |  |
@@ -1036,6 +1060,29 @@ A runtime in Apple's catalogue
 | `usage` | Usage | always |  |
 | `waiting` | [Waiting] | always | boots and pool takes waiting for room, in the order they get it |
 
+`GpuHelperUse`
+
+A running mtlvk on this host and the indices its phones' textures and sampler states hold
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `indices` | GpuIndices | always | its indices in use; a boot is refused while either class has less than 5% free |
+| `pid` | integer | always | the mtlvk's pid |
+| `socket` | string | always | its socket, which the phones on it name (X86SIM_MTLVK_SOCKET) |
+
+`GpuIndices`
+
+A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable texture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper (issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `sampler_max` | integer | always | sampler indices the helper has |
+| `sampler_objects` | integer | always | Metal sampler objects of every phone |
+| `sampler_states` | integer | always | the distinct sampler states those objects share, one index each |
+| `sampler_used` | integer | always | sampler indices held: the distinct sampler states and constexpr samplers |
+| `texture_max` | integer | always | texture indices the helper has |
+| `texture_used` | integer | always | texture indices held: one per texture shaders reach |
+
 `Held`
 
 A device someone holds, as `x86sim limits` shows it
@@ -1078,6 +1125,7 @@ A device someone holds, as `x86sim limits` shows it
 | field | type | present | meaning |
 |---|---|---|---|
 | `devices` | integer | always |  |
+| `gpu_helpers` | [GpuHelperUse] | always | every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices |
 | `load1` | number | always |  |
 | `mem_available_mb` | integer | always |  |
 | `nproc` | integer | always |  |
@@ -1275,6 +1323,29 @@ A step of the plan (--dry-run) or of its run
 | `ready` | boolean | always | nothing failed: a phone can boot here |
 | `schema` | 1 | always | the layout version of this JSON |
 
+`GpuHelperUse`
+
+A running mtlvk on this host and the indices its phones' textures and sampler states hold
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `indices` | GpuIndices | always | its indices in use; a boot is refused while either class has less than 5% free |
+| `pid` | integer | always | the mtlvk's pid |
+| `socket` | string | always | its socket, which the phones on it name (X86SIM_MTLVK_SOCKET) |
+
+`GpuIndices`
+
+A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable texture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper (issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `sampler_max` | integer | always | sampler indices the helper has |
+| `sampler_objects` | integer | always | Metal sampler objects of every phone |
+| `sampler_states` | integer | always | the distinct sampler states those objects share, one index each |
+| `sampler_used` | integer | always | sampler indices held: the distinct sampler states and constexpr samplers |
+| `texture_max` | integer | always | texture indices the helper has |
+| `texture_used` | integer | always | texture indices held: one per texture shaders reach |
+
 `Held`
 
 A device someone holds, as `x86sim limits` shows it
@@ -1355,6 +1426,7 @@ A device someone holds, as `x86sim limits` shows it
 | field | type | present | meaning |
 |---|---|---|---|
 | `devices` | integer | always |  |
+| `gpu_helpers` | [GpuHelperUse] | always | every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices |
 | `load1` | number | always |  |
 | `mem_available_mb` | integer | always |  |
 | `nproc` | integer | always |  |
@@ -1403,6 +1475,29 @@ One that waits, as `x86sim limits` shows it
 | `schema` | 1 | always | the layout version of this JSON |
 | `template` | string or null | always |  |
 | `watch_model` | string | always | the members' paired watch model ("" = no watches) |
+
+`GpuHelperUse`
+
+A running mtlvk on this host and the indices its phones' textures and sampler states hold
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `indices` | GpuIndices | always | its indices in use; a boot is refused while either class has less than 5% free |
+| `pid` | integer | always | the mtlvk's pid |
+| `socket` | string | always | its socket, which the phones on it name (X86SIM_MTLVK_SOCKET) |
+
+`GpuIndices`
+
+A running mtlvk's set-1 indices (`indices` of its `<socket>.state`, mtlvk bufstate.rs): every shader-reachable texture and every distinct sampler state of all the phones it serves takes one, from a fixed number per helper (issue #295: ~31 phones once ran out of sampler indices, before equal sampler states were shared)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `sampler_max` | integer | always | sampler indices the helper has |
+| `sampler_objects` | integer | always | Metal sampler objects of every phone |
+| `sampler_states` | integer | always | the distinct sampler states those objects share, one index each |
+| `sampler_used` | integer | always | sampler indices held: the distinct sampler states and constexpr samplers |
+| `texture_max` | integer | always | texture indices the helper has |
+| `texture_used` | integer | always | texture indices held: one per texture shaders reach |
 
 `Held`
 
@@ -1495,6 +1590,7 @@ A device someone holds, as `x86sim limits` shows it
 | field | type | present | meaning |
 |---|---|---|---|
 | `devices` | integer | always |  |
+| `gpu_helpers` | [GpuHelperUse] | always | every running GPU helper (mtlvk, shared by the phones on one GPU) and its set-1 indices |
 | `load1` | number | always |  |
 | `mem_available_mb` | integer | always |  |
 | `nproc` | integer | always |  |
