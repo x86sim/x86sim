@@ -532,6 +532,16 @@ pub struct State {
     touched: RefCell<std::collections::HashSet<u64>>,
     /// A texture over a buffer (`tex_new_buf`, not a VRAM proxy) and its views: the buffer's id.
     over: HashMap<u64, u64>,
+    /// Each mirror's GPU address range (start -> (end, buffer id)): an address in a command's bytes (`setBytes`)
+    /// counts as a reach of its mirror (`reach_in_bytes`).
+    mirror_spans: std::collections::BTreeMap<u64, (u64, u64)>,
+    /// The client reports what its command buffers reach without naming it (HELLO version >= 2: `C_TOUCH` for the
+    /// buffers and textures of argument buffers and of `useHeap`'d heaps). Until it says so (an older metalhostd,
+    /// or before HELLO) every mirror is copied around every command buffer, as before `touched` existed.
+    reach_reported: bool,
+    /// MTLVK_NO_IMPORT=1: no guest buffer is imported, every one is mirrored (what a device that imports nothing,
+    /// Dozen, does; for tests of the mirror path on any GPU).
+    pub no_import: bool,
     helper: CommandQueue,
     out: Sink,
     pub log: bool,
@@ -687,6 +697,10 @@ static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// (CPU-written surfaces it later draws into) came out gray when proxied, as the proxy missed the CPU's writes.
 static VRAM_MIN_PIXELS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("MTLVK_VRAM_MIN_PIXELS").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000));
 
+/// x86Sim: MTLVK_MIRROR_ALL=1: every mirror is copied to the GPU before each command buffer and back after it, not
+/// only those it reaches (the behaviour before `touched`; for an app that reaches buffers in ways mtlvk cannot see).
+static MIRROR_ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("MTLVK_MIRROR_ALL").is_ok_and(|v| v != "0"));
+
 /// x86Sim: MTLVK_TIMING=1: per command buffer, the time to encode it (CB_COMMIT received -> committed), from commit
 /// to the completed handler, and the GPU's own time; a summary (avg/p50/p95/max in ms) every 300 command buffers.
 static TIMING: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MTLVK_TIMING").is_some());
@@ -721,6 +735,9 @@ impl State {
             mirrors: HashMap::new(),
             touched: Default::default(),
             over: HashMap::new(),
+            mirror_spans: Default::default(),
+            reach_reported: false,
+            no_import: std::env::var("MTLVK_NO_IMPORT").is_ok_and(|v| v != "0"),
             helper,
             out,
             log: std::env::var_os("MTLVK_LOG").is_some(),
@@ -772,6 +789,47 @@ impl State {
             }
             _ => Err(format!("no texture {id:#x}")),
         }
+    }
+    /// `C_TOUCH`: a buffer or texture the command buffer's shaders may reach without a command naming it (through
+    /// an argument buffer or a heap). Only its mirror matters here; an id already deleted is no error (the
+    /// argument buffer may still hold a released resource's address).
+    fn touch(&self, id: u64) {
+        let mut t = self.touched.borrow_mut();
+        match self.objs.get(&id) {
+            Some(Obj::Buf(_)) => {
+                t.insert(id);
+            }
+            Some(Obj::Tex(_)) => {
+                if let Some(&buf) = self.over.get(&id) {
+                    t.insert(buf);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// A command's bytes (`setBytes`) that hold a mirror's GPU address: the shader can reach that buffer through
+    /// it. Metal wants such a buffer declared (`useResource:`, which marks it already); this also covers an app
+    /// that leaves it out. Every 8-byte-aligned word is looked up (a handful per call, nothing without mirrors).
+    fn reach_in_bytes(&self, bytes: &[u8]) {
+        if self.mirror_spans.is_empty() || !self.reach_reported {
+            return;
+        }
+        for w in bytes.chunks_exact(8) {
+            let a = u64::from_le_bytes(w.try_into().unwrap());
+            if a == 0 {
+                continue;
+            }
+            if let Some((_, &(end, id))) = self.mirror_spans.range(..=a).next_back() {
+                if a < end {
+                    self.touched.borrow_mut().insert(id);
+                }
+            }
+        }
+    }
+    /// Whether every mirror is copied around each command buffer: an older client that does not report what is
+    /// reached without being named, or MTLVK_MIRROR_ALL=1.
+    fn mirror_all(&self) -> bool {
+        *MIRROR_ALL || !self.reach_reported
     }
     fn lib(&self, id: u64) -> Res<&Library> {
         match self.objs.get(&id) {
@@ -828,9 +886,17 @@ impl State {
         let mut w = Wr::default();
         match op {
             HELLO => {
+                // x86Sim: the client's version (2: it reports what its command buffers reach without naming it,
+                // C_TOUCH); the reply ends with what this mtlvk takes (FEATURE_*), which an older client ignores
+                let version = r.u32();
+                self.reach_reported = version >= 2;
+                if self.log {
+                    eprintln!("mtlvk: client version {version}: {}", if self.reach_reported { "copies only the mirrors a command buffer reaches" } else { "copies every mirror around each command buffer" });
+                }
                 let (dev_name, registry) = device_identity(&self.device);
                 let name = format!("{dev_name} (Vulkan, x86Sim)");
                 w.u64(registry).u64(4 << 30).u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH).u32(self.device.has_unified_memory() as u32).u32(name.len() as u32).bytes(name.as_bytes());
+                w.u32(FEATURE_TOUCH);
                 Some(w.0)
             }
             BUF_NEW => {
@@ -849,7 +915,9 @@ impl State {
             OBJ_DEL => {
                 let id = r.u64();
                 self.objs.remove(&id);
-                self.mirrors.remove(&id);
+                if let Some(m) = self.mirrors.remove(&id) {
+                    self.mirror_spans.remove(&m.buffer.gpu_address());
+                }
                 self.proxies.remove(&id);
                 self.over.remove(&id);
                 self.proxy_views.remove(&id);
@@ -1136,7 +1204,11 @@ impl State {
         let map = Arc::new(Mapping { base: base.cast(), len: map_len });
         // SAFETY: inside the mapping.
         let ptr = unsafe { map.base.add(delta as usize) };
-        if shared {
+        if shared && self.no_import {
+            if crate::bufstate::mirrored("import off (MTLVK_NO_IMPORT)") {
+                eprintln!("mtlvk: buffer {id:#x}: import off (MTLVK_NO_IMPORT); mirroring it and every buffer after it");
+            }
+        } else if shared {
             // The whole mapping (page-aligned, whole pages: NVIDIA's and RADV's minImportedHostPointerAlignment is the
             // page) is imported as one block, the buffer placed at the plane's offset in it. By its address first
             // (VK_EXT_external_memory_host); where that is refused (amdgpu: libdrm asks USERPTR_ANONONLY, and these
@@ -1198,6 +1270,8 @@ impl State {
         self.objs.insert(id, Obj::Buf(b));
         self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
         if shared {
+            let a = m.buffer.gpu_address();
+            self.mirror_spans.insert(a, (a + length.max(1), id));
             self.mirrors.insert(id, m);
             Ok(false)
         } else {
@@ -1814,6 +1888,18 @@ impl State {
                         cb.encode_wait_for_event(ev.as_event(), v).map_err(err("wait"))?;
                     }
                 }
+                // x86Sim: what the command buffer reaches without naming it (anywhere in it: the mirrors are copied
+                // once, around the whole command buffer). Sent only to an mtlvk whose HELLO offered FEATURE_TOUCH.
+                C_TOUCH => {
+                    let n = c.u32();
+                    c.u32();
+                    for _ in 0..n {
+                        self.touch(c.u64());
+                    }
+                    if c.short {
+                        return Err("truncated touch list".into());
+                    }
+                }
                 k => return Err(format!("unknown command {k}")),
             }
         }
@@ -1835,7 +1921,11 @@ impl State {
             r?;
         }
         let touched = std::mem::take(&mut *self.touched.borrow_mut());
-        let mirrors: Vec<Mirror> = touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect();
+        let mirrors: Vec<Mirror> = if self.mirror_all() {
+            self.mirrors.values().cloned().collect()
+        } else {
+            touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect()
+        };
         for m in &mirrors {
             m.to_gpu();
         }
@@ -2097,7 +2187,9 @@ impl State {
             }
             C_CS_BYTES => {
                 let (index, len) = (c.u32(), c.u32());
-                enc.set_bytes(c.bytes(len as usize), index).map_err(e)?;
+                let bytes = c.bytes(len as usize);
+                self.reach_in_bytes(bytes);
+                enc.set_bytes(bytes, index).map_err(e)?;
             }
             C_CS_TEXTURE => {
                 let (t, index) = (c.u64(), c.u32());
@@ -2249,6 +2341,7 @@ impl State {
             C_RE_BYTES => {
                 let (stage, index, len, _) = (c.u32(), c.u32(), c.u32(), c.u32());
                 let bytes = c.bytes(len as usize);
+                self.reach_in_bytes(bytes);
                 if SAMPLED_MATCH.with(|c| c.get()) {
                     eprintln!("mtlvk:   stage {stage} bytes {index}: {:02x?}", &bytes[..bytes.len().min(64)]);
                 }
@@ -3251,7 +3344,172 @@ pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
     if bad != 0 {
         return Err("a texture sharing a render-target-only VRAM texture reads nothing".into());
     }
-    Ok(())
+    selftest_reach(device, metallib)
+}
+
+/// x86Sim (PR #330): with every buffer mirrored (`no_import`, MTLVK_NO_IMPORT), a buffer the GPU reaches only
+/// through an address must still be copied around the command buffer: via_ptr reads `src` and writes `dst` through
+/// the addresses in its buffer(0). The CPU rewrites `src` after BUF_NEW (the GPU must see the new values) and the
+/// GPU's writes to `dst` must reach the CPU. One command buffer per way of reaching them; a control case where
+/// nothing reports them must see the stale copy (else the mirror path is not what is being tested).
+fn selftest_reach(device: &Device, metallib: &[u8]) -> Res<()> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum How {
+        /// the argument buffer bound, `src`/`dst` in a C_TOUCH: what metalhostd sends for an argument buffer's slots
+        /// and for a used heap's resources
+        Touch,
+        /// as Touch, `dst` reported as a texture over it (an argument buffer's texture slot)
+        TouchTex,
+        /// the argument buffer bound, `src`/`dst` declared with useResource (CS_USE)
+        Use,
+        /// the addresses in setBytes, nothing declared
+        Bytes,
+        /// the argument buffer bound, nothing reported
+        Nothing,
+    }
+    const N: usize = 256;
+    let cases: [(&str, u32, How, bool); 6] = [
+        ("argument buffer, slots reported (C_TOUCH)", 2, How::Touch, true),
+        ("a texture over dst reported (C_TOUCH), its buffer copied", 2, How::TouchTex, true),
+        ("useResource (CS_USE)", 2, How::Use, true),
+        ("addresses in setBytes, no useResource", 2, How::Bytes, true),
+        ("older client (HELLO version 1), nothing reported", 1, How::Nothing, true),
+        ("control: version 2, nothing reported (stale expected)", 2, How::Nothing, false),
+    ];
+    let mut failed = Vec::new();
+    for (ci, &(name, version, how, fresh)) in cases.iter().enumerate() {
+        // MTLVK_MIRROR_ALL=1 copies every mirror: the control sees fresh data too
+        let fresh = fresh || *MIRROR_ALL;
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
+        let tx = Mutex::new(tx);
+        let mut s = State::new(
+            device.clone(),
+            Arc::new(move |op, _, p| {
+                let _ = tx.lock().unwrap().send((op, p));
+            }),
+        )?;
+        s.no_import = true;
+        let mut w = Wr::default();
+        w.u32(version).u32(std::process::id());
+        let hello = s.handle(HELLO, &w.0, None).unwrap();
+        let mut r = Rd::new(&hello);
+        r.bytes(28);
+        let nl = r.u32();
+        r.bytes(nl as usize);
+        if r.u32() & FEATURE_TOUCH == 0 {
+            return Err("HELLO does not offer FEATURE_TOUCH".into());
+        }
+        let mut w = Wr::default();
+        w.u64(100).u64(metallib.len() as u64).bytes(metallib);
+        if s.handle(LIB_NEW, &w.0, None).unwrap()[0..4] != [0; 4] {
+            return Err("LIB_NEW failed".into());
+        }
+        let mut w = Wr::default();
+        w.u64(230).u64(100).u32(7).u32(0).bytes(b"via_ptr");
+        if s.handle(FUNC_NEW, &w.0, None).unwrap()[0..4] != [0; 4] {
+            return Err("FUNC_NEW via_ptr".into());
+        }
+        let mut w = Wr::default();
+        w.u64(231).u64(230).u32(0).u32(0);
+        if s.handle(CPS_NEW, &w.0, None).unwrap()[0..4] != [0; 4] {
+            return Err("CPS_NEW via_ptr".into());
+        }
+        let mk = |s: &mut State, id: u64, len: usize| -> Res<&'static mut [u8]> {
+            // SAFETY: plain syscalls; the mapping is leaked for the test.
+            let fd = unsafe { libc::memfd_create(c"selftest".as_ptr(), 0) };
+            unsafe { libc::ftruncate(fd, len as i64) };
+            let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) } as *mut u8;
+            let mut w = Wr::default();
+            w.u64(id).u64(len as u64).u64(0).u64(0).u32(1).u32(1);
+            if s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(fd) })).unwrap()[0..4] != [0; 4] {
+                return Err("BUF_NEW".into());
+            }
+            Ok(unsafe { std::slice::from_raw_parts_mut(p, len) })
+        };
+        let f32s = |b: &'static mut [u8]| unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr() as *mut f32, b.len() / 4) };
+        let (src, dst, args) = (301u64, 302u64, 303u64);
+        let sv = f32s(mk(&mut s, src, N * 4)?);
+        let dv = f32s(mk(&mut s, dst, N * 4)?);
+        let av = mk(&mut s, args, 24)?;
+        if how == How::TouchTex {
+            // R32Float, 256x1, shader-read, over dst
+            let mut w = Wr::default();
+            w.u64(304).u64(dst).u32(2).u32(55).u64(N as u64).u64(1).u64(1).u32(1).u32(1).u64(1).u64(0).u64(1).u32(0x05040302).u32(1);
+            w.u64(0).u64((N * 4) as u64).u32(0).u32(0);
+            if s.handle(TEX_NEW_BUF, &w.0, None).unwrap()[0..4] != [0; 4] {
+                return Err("TEX_NEW_BUF over dst".into());
+            }
+        }
+        if ![src, dst, args].iter().all(|id| s.mirrors.contains_key(id)) {
+            return Err("MTLVK_NO_IMPORT: a buffer was not mirrored".into());
+        }
+        let gpu_of = |s: &State, id: u64| s.buf(id).unwrap().gpu_address();
+        let mut ptrs = Wr::default();
+        ptrs.u64(gpu_of(&s, src)).u64(gpu_of(&s, dst)).u32(N as u32).u32(0);
+        // CPU writes after BUF_NEW (which copied the then-zero pages to the GPU): only a copy at the commit shows them
+        for (i, x) in sv.iter_mut().enumerate() {
+            *x = 3.0 * i as f32 + 7.0;
+        }
+        dv.fill(-1.0);
+        av.copy_from_slice(&ptrs.0);
+        let mut w = Wr::default();
+        w.u64(400);
+        s.handle(QUEUE_NEW, &w.0, None);
+        let mut cmds = Wr::default();
+        let mut n = 0u32;
+        let mut cmd = |k: u32, body: &Wr| {
+            cmds.u32(k).u32(body.0.len() as u32).bytes(&body.0);
+            n += 1;
+        };
+        let mut x = Wr::default();
+        x.u32(0).u32(0);
+        cmd(C_CS_BEGIN, &x);
+        let mut x = Wr::default();
+        x.u64(231);
+        cmd(C_CS_PIPELINE, &x);
+        let mut x = Wr::default();
+        if how == How::Bytes {
+            x.u32(0).u32(ptrs.0.len() as u32).bytes(&ptrs.0);
+            cmd(C_CS_BYTES, &x);
+        } else {
+            x.u64(args).u64(0).u32(0).u32(0);
+            cmd(C_CS_BUFFER, &x);
+        }
+        if how == How::Use {
+            for (id, usage) in [(src, 1u32), (dst, 2)] {
+                let mut x = Wr::default();
+                x.u64(id).u32(usage).u32(0);
+                cmd(C_CS_USE, &x);
+            }
+        }
+        let mut x = Wr::default();
+        x.u32(0).u32(0).u64(N as u64).u64(1).u64(1).u64(64).u64(1).u64(1);
+        cmd(C_CS_DISPATCH, &x);
+        cmd(C_CS_END, &Wr::default());
+        if how == How::Touch || how == How::TouchTex {
+            // as metalhostd appends it: after the encoders, with an id already deleted (ignored)
+            let mut x = Wr::default();
+            x.u32(3).u32(0).u64(src).u64(if how == How::Touch { dst } else { 304 }).u64(0xdead);
+            cmd(C_TOUCH, &x);
+        }
+        let mut w = Wr::default();
+        w.u64(400).u64(500 + ci as u64).u32(n).u32(0).bytes(&cmds.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let (_, p) = rx.recv_timeout(std::time::Duration::from_secs(20)).map_err(err("completion"))?;
+        let mut r = Rd::new(&p);
+        let (_, status) = (r.u64(), r.u32());
+        let wrong = (0..N).filter(|&i| dv[i] != sv[i] * 2.0 + 1.0).count();
+        let ok = status == 4 && (wrong == 0) == fresh;
+        println!("reach: {name}: status {status}, {wrong}/{N} wrong (dst[1] = {}, {} expected): {}", dv[1], if fresh { "0" } else { "all" }, if ok { "ok" } else { "FAIL" });
+        if !ok {
+            failed.push(name);
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("buffers reached through an address, mirrored: {}", failed.join("; ")))
+    }
 }
 
 #[cfg(test)]
