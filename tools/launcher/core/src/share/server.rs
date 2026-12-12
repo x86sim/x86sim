@@ -935,7 +935,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             None => respond(&mut s, 404, "text/plain", &[], b"no device model: x86sim account download-xcode"),
         },
         ("GET", ["api", "me"]) => {
-            let server = json!({"started": srv.started, "version": env!("CARGO_PKG_VERSION")});
+            let server = json!({"started": srv.started, "version": crate::setup::version()});
             let me = x86sim_hubapi::Me {
                 role: if control { "control".into() } else { "view".into() },
                 phone: g.phone.clone(),
