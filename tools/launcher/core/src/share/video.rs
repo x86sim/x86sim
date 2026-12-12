@@ -464,15 +464,28 @@ fn new_encoder(w: u32, h: u32, quality: u8, fps: u32) -> Option<openh264::encode
     Encoder::with_api_config(openh264::OpenH264API::from_source(), cfg).ok()
 }
 
-/// A still JPEG of a phone's newest frame, upright, at most `max_w` wide (dashboard thumbnails)
-pub fn snapshot_jpeg(inst: &Instance, max_w: u32, quality: u8) -> Option<Vec<u8>> {
+/// Frame ring sequence number + upright rotation angle without reading or scaling pixels
+pub fn frame_seq_and_rot(inst: &Instance) -> Option<(u64, u32)> {
+    let mut o = 0;
+    let t = target(inst, &mut o);
+    let seq = Ring::new(&t.ring).seq();
+    (seq > 0).then_some((seq, t.rot))
+}
+
+/// A still JPEG of a phone's newest frame, upright, at most `max_w` wide, paired with its (seq, rot)
+pub fn snapshot_jpeg_with_seq(inst: &Instance, max_w: u32, quality: u8) -> Option<(u64, u32, Vec<u8>)> {
     let mut o = 0;
     let t = target(inst, &mut o);
     let mut ring = Ring::new(&t.ring);
     ring.latest_with(|f, px| {
         let (ow, oh) = out_size(f.w, f.h, t.rot, max_w);
-        scale(f, px, t.rot, ow, oh).jpeg(quality)
+        (f.seq, t.rot, scale(f, px, t.rot, ow, oh).jpeg(quality))
     })
+}
+
+/// A still JPEG of a phone's newest frame, upright, at most `max_w` wide (dashboard thumbnails)
+pub fn snapshot_jpeg(inst: &Instance, max_w: u32, quality: u8) -> Option<Vec<u8>> {
+    snapshot_jpeg_with_seq(inst, max_w, quality).map(|(_, _, b)| b)
 }
 
 /// The newest frame as a full-size PNG, upright
