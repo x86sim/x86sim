@@ -89,6 +89,12 @@ pub const C_RE_VIEWPORTS: u32 = 52;
 pub const C_RE_SCISSORS: u32 = 53;
 /// The last render encoder command: a new one takes the next number and moves this.
 pub const C_RE_LAST: u32 = C_RE_SCISSORS;
+/// {u32 count, u32 pad, u64 ids[count]}: buffers and textures the command buffer's shaders may reach without a
+/// command naming them (an argument buffer's, a used heap's). Only sent where HELLO offered FEATURE_TOUCH.
+pub const C_TOUCH: u32 = 60;
+
+/// HELLO's reply ends with a u32 of these: what this mtlvk takes beyond version 1 of the protocol.
+pub const FEATURE_TOUCH: u32 = 1;
 
 pub const MAX_COLOR: usize = 8;
 
@@ -324,6 +330,18 @@ pub fn collect_cb_refs(cb_payload: &[u8]) -> Option<(Vec<u64>, Vec<u64>)> {
                 push(&mut bufs, xb);
                 push(&mut bufs, ib);
             }
+            C_TOUCH => {
+                let n = c.u32();
+                c.u32();
+                for _ in 0..n {
+                    let id = c.u64();
+                    push(&mut bufs, id);
+                    push(&mut texes, id);
+                }
+                if c.short {
+                    return None;
+                }
+            }
             C_CS_BEGIN | C_CS_PIPELINE | C_CS_BYTES | C_CS_SAMPLER | C_CS_TGMEM | C_CS_DISPATCH | C_CS_BARRIER | C_CS_END | C_CS_BUFFER_OFFSET | C_CS_STAGE_IN_REGION | C_RE_PIPELINE
             | C_RE_BYTES | C_RE_SAMPLER | C_RE_BUFFER_OFFSET | C_RE_VIEWPORT | C_RE_SCISSOR | C_RE_CULL | C_RE_WINDING | C_RE_FILL | C_RE_DEPTH_BIAS | C_RE_STENCIL_REF | C_RE_BLEND_COLOR
             | C_RE_DSS | C_RE_DEPTH_CLIP | C_RE_DRAW | C_RE_END | C_RE_VIEWPORTS | C_RE_SCISSORS => {}
@@ -389,12 +407,16 @@ mod tests {
         let mut di = Wr::default();
         di.u32(3).u32(6).u32(0).u32(1).u64(50).u64(0).i32(0).u32(0);
         cmds.u32(C_RE_DRAW_INDEXED).u32(di.0.len() as u32).bytes(&di.0);
+        // C_TOUCH: touched ids 60, 70
+        let mut touch = Wr::default();
+        touch.u32(2).u32(0).u64(60).u64(70);
+        cmds.u32(C_TOUCH).u32(touch.0.len() as u32).bytes(&touch.0);
 
         let mut cb = Wr::default();
-        cb.u64(1).u64(2).u32(4).u32(0).bytes(&cmds.0);
+        cb.u64(1).u64(2).u32(5).u32(0).bytes(&cmds.0);
         let (bufs, texes) = collect_cb_refs(&cb.0).unwrap();
-        assert_eq!(bufs, vec![10, 20, 40, 50]);
-        assert_eq!(texes, vec![30]);
+        assert_eq!(bufs, vec![10, 20, 40, 50, 60, 70]);
+        assert_eq!(texes, vec![30, 60, 70]);
 
         // Unknown command kind returns None so callers fall back safely.
         let mut bad = Wr::default();
