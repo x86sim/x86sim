@@ -28,9 +28,7 @@ fn strings(b: &[u8]) -> Vec<String> {
 
 /// A tool wrapper's stand-in string ("#!/bin/sh\nexec \".../x86sim\" tool NAME \"$@\"")
 fn wrapper_string(b: &[u8]) -> Option<String> {
-    let s = std::str::from_utf8(b).ok()?;
-    let line = s.strip_prefix("#!/bin/sh\n")?.lines().next()?;
-    let name = line.split("\" tool ").nth(1)?.split(' ').next()?;
+    let name = super::tools::wrapper_tool(b)?;
     TOOLS.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
 }
 

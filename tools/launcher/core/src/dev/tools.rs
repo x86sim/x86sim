@@ -103,6 +103,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "appintentsnltrainingprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::nltraining_main },
     // Swift Build's ASSETCATALOG_EXEC (swbuild-events sets it): asset symbols as Xcode writes them, the rest sweetpad's
     Tool { name: "actool", places: &[Place::Shims("apple-tool-lines")], run: super::actool::run },
+    // the SVG renderer AssetKit's actool runs from PATH, put on it where the host has none (rsvg::on_path)
+    Tool { name: "rsvg-convert", places: &[Place::Shims("actool")], run: super::rsvg::run },
     // embedAndSignAppleFrameworkForXcode of KMP's Xcode script phase (build/kmp.rs; run from Gradle)
     Tool { name: "kmp-xcode", places: &[Place::Shims("kmp")], run: super::build::kmp::xcode_main },
     // the Xcode-project kinds' tools (build/): Carthage and Tuist as the build runs them, NativeScript's CLI for iOS,
@@ -264,6 +266,12 @@ pub fn wrapper(name: &str) -> String {
     format!("#!/bin/sh\nexec \"{}\" tool {name} \"$@\"\n", exe().display())
 }
 
+/// The tool a wrapper runs, from the file's start (any x86sim's wrapper); None for another file
+pub fn wrapper_tool(text: &[u8]) -> Option<&str> {
+    let line = std::str::from_utf8(text).ok()?.strip_prefix("#!/bin/sh\nexec \"")?.lines().next()?;
+    line.split("\" tool ").nth(1)?.split(' ').next()
+}
+
 /// Writes one wrapper (only when its text changed); returns whether it did
 pub fn write_wrapper(dir: &Path, name: &str) -> Result<bool> {
     write_file(dir, file_name(name), &wrapper(name))
@@ -346,6 +354,14 @@ mod tests {
         assert!(w.starts_with("#!/bin/sh\nexec \"/"));
         assert!(w.ends_with("\" tool xcrun \"$@\"\n"));
         assert_eq!(w.lines().count(), 2);
+    }
+
+    #[test]
+    fn wrapper_names_its_tool() {
+        assert_eq!(wrapper_tool(wrapper("rsvg-convert").as_bytes()), Some("rsvg-convert"));
+        assert_eq!(wrapper_tool(b"#!/bin/sh\nexec \"/opt/x86sim\" tool momc \"$@\"\n"), Some("momc"));
+        assert_eq!(wrapper_tool(b"#!/bin/sh\nexec /usr/bin/rsvg-convert \"$@\"\n"), None);
+        assert_eq!(wrapper_tool(b"\x7fELF\x02\x01"), None);
     }
 
     #[test]

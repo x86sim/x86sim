@@ -49,6 +49,7 @@ pub mod plistbuddy;
 pub mod project;
 pub mod py;
 pub mod pyplist;
+pub mod rsvg;
 pub mod what;
 pub mod setup;
 pub mod shims;

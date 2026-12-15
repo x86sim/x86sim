@@ -161,6 +161,15 @@ fn platform_of(sdk: &str) -> Option<(&'static str, &'static str)> {
     PLATFORMS.iter().find(|p| sdk.starts_with(p.0)).map(|p| (p.1, p.2))
 }
 
+/// The command that runs tool P (actool: with an rsvg-convert on its PATH)
+fn command(p: &Path) -> Command {
+    let mut c = Command::new(p);
+    if p.file_name().is_some_and(|n| n == "actool") {
+        super::rsvg::on_path(&mut c);
+    }
+    c
+}
+
 fn exec_do(d: Do) -> Result<i32> {
     match d {
         Do::Out(s, c) => {
@@ -173,13 +182,13 @@ fn exec_do(d: Do) -> Result<i32> {
         }
         Do::Status(c) => Ok(c),
         Do::Exec(p, a) => {
-            let e = Command::new(&p).args(&a).exec();
+            let e = command(&p).args(&a).exec();
             eprintln!("xcrun: {}: {e}", p.display());
             // (the shell's exec: 2 for a word it takes as an option, 127 for a program it can't run)
             Ok(if p.to_string_lossy().starts_with('-') { 2 } else { 127 })
         }
         Do::Xml1(p, a) => {
-            let out = Command::new(&p).args(&a).stderr(std::process::Stdio::inherit()).output().with_context(|| p.display().to_string())?;
+            let out = command(&p).args(&a).stderr(std::process::Stdio::inherit()).output().with_context(|| p.display().to_string())?;
             use std::io::Write;
             std::io::stdout().write_all(&super::build::dotnet::xml1(&String::from_utf8_lossy(&out.stdout))?)?;
             Ok(out.status.code().unwrap_or(1))

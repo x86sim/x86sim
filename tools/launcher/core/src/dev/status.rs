@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Piece {
-    /// swift, xtool, packages, sdk, actool, tools, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage,
+    /// swift, xtool, packages, sdk, actool, tools, rsvg, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage,
     /// xcodegen, tuist, lldb, xcresulttool
     pub id: &'static str,
     pub title: &'static str,
@@ -215,6 +215,10 @@ pub fn status() -> Status {
             "x86sim dev setup repair",
         ));
     }
+
+    // the SVG renderer asset catalogs' actool runs: librsvg's rsvg-convert, else x86Sim's
+    let (state, detail, fix) = super::rsvg::status();
+    v.push(Piece::new("rsvg", "rsvg-convert", state, detail, fix));
 
     // device installs and publishing (optional for x86Sim)
     let venv = home().join("pymobile3-venv/bin/python").exists();

@@ -383,7 +383,7 @@ fn ship_mac(d: &Path, notarize: bool) -> Result<i32> {
     if catalogs.is_empty() {
         println!("no asset catalogs under {target_path}");
     } else {
-        let ok = Command::new(&actool)
+        let ok = super::rsvg::on_path(&mut Command::new(&actool))
             .current_dir(d)
             .args(catalogs.iter().map(|c| rel(d, c)))
             .arg("--compile")

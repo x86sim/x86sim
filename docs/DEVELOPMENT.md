@@ -297,7 +297,8 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
   `X86SIM_SWBUILD_REAL`, `X86SIM_SWBUILD_EVENTS`, `X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS` (xcodebuild's
   `-continueBuildingAfterErrors`), `X86SIM_PROVISIONING_REAL`, `X86SIM_SWEETPAD_LLVM` (from the user's
   `SWEETPAD_LLVM`), `X86SIM_SWIFT_EXEC_MANIFEST` (from the user's `SWIFT_EXEC_MANIFEST` / `SWIFT_EXEC`),
-  `X86SIM_KMP_INIT`, `X86SIM_KMP_XCODE` (Gradle inside an Xcode build phase).
+  `X86SIM_KMP_INIT`, `X86SIM_KMP_XCODE` (Gradle inside an Xcode build phase), `X86SIM_RSVG_CONVERT_HANDOVER`
+  (`x86sim tool rsvg-convert` handed its call to the host's: a run that sees it draws the image itself).
 - **Overrides for x86Sim's developers** (a rebuilt or moved piece): `X86SIM_IDEAGENT` (the ideagent binary `x86sim
   test` uses for the IDE session), `X86SIM_DARLING_ROOT` (the Darling tree a prefix is healed from, default
   `darling-prefix/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`

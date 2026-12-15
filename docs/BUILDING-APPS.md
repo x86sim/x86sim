@@ -175,6 +175,15 @@ Notes per toolchain:
   each archived object's index and document id), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
+  actool draws SVG images with the `rsvg-convert` on its `PATH`: librsvg's (librsvg2-tools, librsvg2-bin) where the
+  host has it, else x86Sim's. x86Sim runs actool (Swift Build's asset catalogs through `x86sim tool actool`, xtool's
+  app icon, xcbuild, `dev ship-mac`, Flutter without Xcode, `xcrun actool`) with its own `rsvg-convert` wrapper (shim
+  dir `actool`) at the end of that `PATH` when there is none on it. `x86sim tool rsvg-convert` (core `dev/rsvg.rs`)
+  hands the call to the first `rsvg-convert` on `PATH` that is not x86Sim's, unchanged; without one it draws the
+  image with resvg: rsvg-convert's size options (`-w`, `-h`, `-z`, `-x`, `-y`, `-a`), PNG only, pixels that differ
+  from librsvg's only along anti-aliased edges. `X86SIM_RSVG_CONVERT=builtin` (resvg), `system` (librsvg's; an error
+  when there is none) or a program's path decides instead, also for actool (the wrapper then goes first on its
+  `PATH`). `x86sim dev status` says which one runs (`rsvg-convert`).
 - **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor` and
   `appintentsnltrainingprocessor` (core `dev/ship/appintents.rs`, the ones `x86sim dev ship` uses) in place of
   sweetpad's: Metadata.appintents, ExtractedAppShortcutsMetadata.stringsdata and the App Shortcuts training of every

@@ -293,6 +293,7 @@ pub fn compile_icon(d: &Path, app: &Path, env: &HashMap<String, String>, say: Sa
         say(&format!("no {icon}.appiconset, {icon}.brandassets (tvOS) or {icon}.icon in the project; App Store upload needs an app icon (APP_ICON in xtool.env names the set)"));
     } else {
         let mut c = Command::new(&tool);
+        crate::dev::rsvg::on_path(&mut c);
         c.args(&catalogs).arg("--compile").arg(app);
         base(&mut c);
         c.args(["--app-icon", &icon]).args(&alt).args(["--minimum-deployment-target", &min]);
@@ -310,6 +311,7 @@ pub fn compile_icon(d: &Path, app: &Path, env: &HashMap<String, String>, say: Sa
             continue;
         }
         let mut c = Command::new(&tool);
+        crate::dev::rsvg::on_path(&mut c);
         c.arg(set.parent().unwrap()).arg("--compile").arg(&appex);
         base(&mut c);
         c.args(["--app-icon", exicon, "--minimum-deployment-target", &min]);

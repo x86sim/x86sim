@@ -1,6 +1,7 @@
 //! actool for Swift Build (its ASSETCATALOG_EXEC, set by swbuild-events): the GenerateAssetSymbols step's files as
 //! Xcode 27.2's actool writes them, every other call (compiling catalogs, --print-asset-tag-combinations, --version)
-//! passed on to x86Sim's actool (tools/dev/actool, built by `x86sim dev setup sdk`). A call with
+//! passed on to x86Sim's actool (tools/dev/actool, built by `x86sim dev setup sdk`; with an rsvg-convert on its PATH for
+//! SVG images, rsvg.rs). A call with
 //! --generate-swift-asset-symbols / --generate-objc-asset-symbols / --generate-asset-symbol-index and a
 //! --bundle-identifier only writes those files (Apple's actool compiles nothing then):
 //! - GeneratedAssetSymbols.swift: ColorResource / ImageResource members, in DeveloperToolsSupport's types from
@@ -833,7 +834,7 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     use std::os::unix::process::CommandExt;
     let actool = super::setup::sdk::actool_bin();
     anyhow::ensure!(actool.is_file(), "actool: {} is not built (x86sim dev setup sdk)", actool.display());
-    let e = std::process::Command::new(&actool).args(argv).exec();
+    let e = super::rsvg::on_path(&mut std::process::Command::new(&actool)).args(argv).exec();
     anyhow::bail!("{}: {e}", actool.display())
 }
 

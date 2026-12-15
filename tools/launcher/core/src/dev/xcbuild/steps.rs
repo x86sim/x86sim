@@ -500,13 +500,13 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
         cmd.extend(["--target-device".into(), dev.into()]);
     }
     let actool = bindir.join("actool");
-    let (mut ok, mut why) = quiet(Command::new(&actool).args(&cmd).args(&catalogs), 200);
+    let (mut ok, mut why) = quiet(crate::dev::rsvg::on_path(&mut Command::new(&actool)).args(&cmd).args(&catalogs), 200);
     if !ok && !appicon.is_empty() {
         // Xcode warns about an app icon set with empty slots (React Native's template) and goes on
         eprintln!("xcbuild: warning: actool refused the app icon {appicon} ({why}); building the catalogs without it");
         let i = cmd.iter().position(|a| a == "--app-icon").unwrap_or(0);
         cmd.drain(i..i + 2);
-        (ok, why) = quiet(Command::new(&actool).args(&cmd).args(&catalogs), usize::MAX);
+        (ok, why) = quiet(crate::dev::rsvg::on_path(&mut Command::new(&actool)).args(&cmd).args(&catalogs), usize::MAX);
     }
     if !ok {
         eprintln!("{why}");

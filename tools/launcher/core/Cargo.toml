@@ -25,6 +25,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 libc = "0.2"
 png = "0.18"
+# x86sim tool rsvg-convert (dev/rsvg.rs): the SVG renderer actool runs, where the host has no librsvg (pure Rust, so
+# the AppImage needs no system library for it)
+resvg = "0.51"
 # Share: the browser stream (x86sim serve): H.264 built from source (no ffmpeg in the AppImage), JPEG fallback,
 # QR codes for the share URL, SHA-1 for the WebSocket handshake
 openh264 = "0.9"

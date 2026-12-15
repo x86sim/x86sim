@@ -254,6 +254,7 @@ pub fn build(app: &Path, debug: bool) -> Result<i32> {
     let icons = out.join("icons");
     let mut a = Command::new(&actool);
     a.env("PATH", std::env::join_paths(std::iter::once(clang_dir.clone()).chain(std::env::split_paths(&path)))?);
+    crate::dev::rsvg::on_path(&mut a);
     a.arg(runner.join("Assets.xcassets")).arg("--compile").arg(&icons).args(["--platform", "iphoneos", "--app-icon", "AppIcon", "--minimum-deployment-target", MIN]);
     a.args(["--target-device", "iphone", "--target-device", "ipad", "--output-partial-info-plist"]).arg(icons.join("icon.plist")).args(["--output-format", "human-readable-text"]);
     quiet(&mut a)?;
