@@ -166,6 +166,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Screenshot in points | MCP `screenshot` (default) | better: coordinates match the snapshot |
 | Text in pixels | OCR of views with no elements (Metal, games, canvas): `[ocr]` text elements with refs, found by `tap` / `wait_for` too; `screenshot --marks` outlines every element with its ref | better |
 | Forms and controls | `fill` (a whole form), `set_value` (sliders, switches, steppers, pickers, dates), `drag`, `expect` (checks with conditions), `batch` (several tools in one call) | better |
+| Passive snapshots | `X86SIM_AX_PASSIVE_BUNDLE` keeps snapshots from enabling the selected engine’s simulated screen reader | differs. An x86Sim agent option for testing ordinary taps with fewer accessibility labels. |
 | Game engines and other UI kits | Flutter's semantics tree, SpriteKit / SceneKit named nodes, Unity objects (IL2CPP) in the snapshot | better |
 | An app's network traffic | `x86sim net`, MCP `net_capture` / `net_log` / `net_request` / `net_mock`: URLSession requests with headers, bodies and timings, mock answers and failures, no proxy ([protocols/NET.md](protocols/NET.md)) | better: simctl has none (Instruments' network template not compared) |
 | MCP server | `x86sim mcp`, over 120 tools | unverified against what Xcode 27 ships for agents |

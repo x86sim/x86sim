@@ -543,7 +543,20 @@ pub(crate) fn ask(sock: &Path, req: &Value, timeout: Duration) -> Result<Option<
     Ok(Some(serde_json::from_str(&line)?))
 }
 
-/// The same request to every process on screen, in parallel.
+// A tree normally enables automation and emulates VoiceOver in game engines. Some
+// games then treat a tap as focus only. Use simax's existing noax mode just for
+// the selected app, leaving SpringBoard's permission dialogs fully accessible.
+fn foreground_request(req: &Value, passive: Option<&str>, sock: &Path) -> Value {
+    let mut request = req.clone();
+    if let Some(bundle) = passive.filter(|b| !b.is_empty() && *b != "?" && *b != SPRINGBOARD) {
+        if req["op"] == "tree" && fg_bundle(sock) == bundle {
+            request["noax"] = json!(true);
+        }
+    }
+    request
+}
+
+/// Request every process on screen, in parallel.
 ///
 /// A process FrontBoard suspended can keep its `.fg` marker: an extension whose scene stays in the foreground while
 /// RunningBoard suspends it (MercuryPoster, the wallpaper poster renderer, from every boot on; a view service after
@@ -555,8 +568,9 @@ fn ask_fg(inst: &Instance, req: &Value, timeout: Duration, stuck: &HashSet<u32>)
     let eps: Vec<Endpoint> = endpoints(inst).into_iter().filter(|e| e.fg).collect();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut pending: HashSet<PathBuf> = HashSet::new();
+    let passive = crate::config::get("X86SIM_AX_PASSIVE_BUNDLE");
     for ep in eps {
-        let (tx, req) = (tx.clone(), req.clone());
+        let (tx, req) = (tx.clone(), foreground_request(req, passive.as_deref(), &ep.sock));
         let t = if stuck.contains(&pid_of_sock(&ep.sock)) { Duration::from_millis(80) } else { timeout };
         pending.insert(ep.sock.clone());
         std::thread::spawn(move || {
@@ -3002,6 +3016,26 @@ pub fn keyboard(inst: &Instance, what: &str, how: &str, after: After) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passive_snapshot_is_limited_to_the_selected_app() {
+        let dir = crate::dev::tempdir(&crate::aot::scratch(), "simax-passive").unwrap();
+        let sock = dir.0.join("probe.sock");
+        let marker = sock.with_extension("fg");
+        let tree = json!({"op": "tree", "fg": true, "all": true});
+        let target = Some("org.example.game");
+        std::fs::write(&marker, "org.example.game").unwrap();
+        assert_eq!(foreground_request(&tree, target, &sock), json!({"op": "tree", "fg": true, "all": true, "noax": true}));
+        assert_eq!(foreground_request(&tree, None, &sock), tree);
+        assert_eq!(foreground_request(&tree, Some("org.example"), &sock), tree);
+        let info = json!({"op": "info"});
+        assert_eq!(foreground_request(&info, target, &sock), info);
+        std::fs::write(&marker, SPRINGBOARD).unwrap();
+        assert_eq!(foreground_request(&tree, target, &sock), tree);
+        assert_eq!(foreground_request(&tree, Some(SPRINGBOARD), &sock), tree);
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(foreground_request(&tree, target, &sock), tree);
+    }
 
     fn el(r: &str, pid: u32, oid: &str, role: &str, label: &str, y: f64) -> El {
         El { r: r.into(), pid, oid: oid.into(), role: role.into(), label: Some(label.into()), app: "a".into(), layer: "app".into(), frame: [0.0, y, 100.0, 40.0], enabled: true, ..Default::default() }

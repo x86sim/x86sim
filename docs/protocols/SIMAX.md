@@ -234,6 +234,17 @@ no. A process without those engines is not touched. Flutter's `Semantics(identif
 (`tap id:...`). `X86SIM_AX_LOG=1` logs `engines: screen reader on for flutter:<pointers rebound>`.
 
 
+### Reading an app without enabling a screen reader
+
+Some games change a single tap into a focus gesture when they detect VoiceOver. To keep their ordinary touch
+behavior, set `export X86SIM_AX_PASSIVE_BUNDLE=org.example.game` in the host shell before launching the app
+or starting the MCP server. Keep it set for all commands that may take a snapshot, including label-based taps.
+Restart an already running app first. The engine switch lasts for the lifetime of the process.
+
+For a matching foreground bundle, the host sends `noax: true` on tree requests. This skips enabling accessibility
+and the engine screen-reader switch. Some labels may be missing. Screenshots and coordinate taps still work,
+and SpringBoard still provides the labels on system alerts. Unset the variable to restore normal snapshots.
+
 ### Unity (IL2CPP)
 
 `host/simax/simax_unity.m`. A `UnityView` that lists no accessibility elements of its own (a game without an

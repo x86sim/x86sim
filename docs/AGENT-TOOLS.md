@@ -6,6 +6,8 @@ app's network traffic, and the MCP server's tools.
 
 ## Agents: reading the screen and acting on it
 
+If a game starts treating taps as focus after a snapshot, set `X86SIM_AX_PASSIVE_BUNDLE` to its bundle ID before launching the app and starting the agent. See [passive snapshots](protocols/SIMAX.md#reading-an-app-without-enabling-a-screen-reader) for limitations.
+
 An agent drives a running phone through the screen as text. `snapshot` lists the accessibility elements on screen:
 the app in front (UIKit and SwiftUI), web pages it shows (links, buttons, fields, headings and text from the DOM),
 and SpringBoard (alerts and other system UI on top, the home screen, the status bar). Each element gets a ref, its
