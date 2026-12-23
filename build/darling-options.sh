@@ -5,12 +5,12 @@
 # Used by make darling-configure and build/release/build.sh. Left out, as nothing in x86Sim, its boot or `x86sim dev`
 # uses them (docs/REPOS.md, "What x86Sim builds of Darling"):
 #   - the python, ruby and perl components (stock without them; x86sim dev brings its own Ruby and Python)
-#   - DARLING_OMIT_UNITS: three old libressl versions, vim, bind9, openssh, groff, man, screen, nano, mail, cups, dbuskit
+#   - DARLING_OMIT_UNITS: three old libressl versions, vim, bind9, openssh, groff, man, screen, nano, mail, cups, dbuskit, TWAIN
 #   - the desktop applications (DARLING_APPS) and the host tests of Darling's build tools (DARLING_HOST_TESTS)
 #   - the Swift overlays (SWIFT_TOOLCHAIN=OFF: their submodules are not checked out, build/submodules.sh) and AssetKit
 set -e
 opts="COMPONENTS=cli,gui_frameworks,gui_stubs
-DARLING_OMIT_UNITS=libressl-2.2.9;libressl-2.5.5;libressl-2.6.5;vim;bind9;openssh;groff;man;screen;nano;mail_cmds;cups;dbuskit
+DARLING_OMIT_UNITS=libressl-2.2.9;libressl-2.5.5;libressl-2.6.5;vim;bind9;openssh;groff;man;screen;nano;mail_cmds;cups;dbuskit;fw-TWAIN
 DARLING_APPS=OFF
 DARLING_HOST_TESTS=OFF
 SWIFT_TOOLCHAIN=OFF
