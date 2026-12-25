@@ -34,7 +34,10 @@ let package = Package(
         // Icon Composer as actool 27.3: fill-specializations and preset fills in dark, "appearance" entries, automatic
         // gradients, a layer's image and glass per appearance, a color's lightness as written, a group's defaults per
         // appearance, SVG layers that are light, and the flat icon's color, shading and geometry (x86sim/AssetKit#9-#19).
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "89c669a98f4326f85ae054f721f72e7b29754ba0"),
+        // The flat icon pixel for pixel as actool 27.3: SVG coverage, strokes and text (Times New Roman from the iOS
+        // runtime), glass, shadows, blur, blend modes, rim, dithering, the 16-bit gray tinted rendition; SVG features
+        // it does not cover still go to librsvg (x86sim/AssetKit#21).
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "4ff0fea7a416b29ed59bf7d9ac023dafc8e1c222"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [

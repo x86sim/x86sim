@@ -193,6 +193,9 @@ Notes per toolchain:
   actool draws a catalog's SVG images with `rsvg-convert` (librsvg: apt `librsvg2-bin`, dnf `librsvg2-tools`, pacman
   `librsvg`), PDF images with `pdftocairo` (poppler: `poppler-utils`, `poppler-utils`, `poppler`) and decodes HEIC
   images with `heif-dec` or `heif-convert` (libheif: `libheif-examples`, `libheif-tools`, `libheif`), the host's own.
+  An Icon Composer icon's flat images are drawn as actool 27.3 draws them; SVG features that renderer does not
+  cover go to `rsvg-convert`, and SVG text needs Times New Roman from an installed iOS runtime
+  (`~/.local/share/x86sim/runtimes`) or the host's fonts, else librsvg draws it.
   A catalog with such an image and the program missing fails at once, naming the program and its package. Setup's
   check (hub: Setup → This computer) and `x86sim dev status` ("Asset catalog programs") list what is missing, and
   Setup's Install, or `x86sim aot setup install-missing`, installs it.
