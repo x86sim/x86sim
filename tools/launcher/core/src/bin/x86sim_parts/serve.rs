@@ -306,6 +306,7 @@ pub fn main(args: Vec<String>) {
 
 /// The server in this process (foreground; `--bg` and the other tools start it with `run` under setsid)
 fn run(opts: Options, phone: Option<String>, open: bool) {
+    x86sim_core::boot::proc::free_to_system();
     // a busy port moves on to the next one (up to 20 further)
     let (host, port) = opts.listen.rsplit_once(':').map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(share::DEFAULT_PORT))).unwrap_or(("127.0.0.1".into(), share::DEFAULT_PORT));
     let host = host.trim_matches(|c| c == '[' || c == ']').to_string();

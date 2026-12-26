@@ -1097,6 +1097,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
 
 pub fn main() -> std::process::ExitCode {
     x86sim_core::log::init("mcp");
+    x86sim_core::boot::proc::free_to_system();
     // as `serve`: a closed pipe (an ffmpeg that gave up, a client gone) fails the write instead of ending the server
     // SAFETY: signal() with SIG_IGN, for the server's whole life
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
