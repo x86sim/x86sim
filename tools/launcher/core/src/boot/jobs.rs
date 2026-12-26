@@ -184,6 +184,13 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // the proxy's invalidation handler freed it while another queue still sent through it: Safari's first launch on iOS
 // 26.5 crashed 1 to 3 times in 9 (objc_msgSend in -[NSXPCConnection remoteObjectProxy]), never in 20 on Apple's
 // simulator, which runs the agent. Mach services only, pressured exit: it starts at Safari's first lookup.
+// Eight jobs Apple's simulator runs that an ordinary boot and five apps looked up in vain here (libxpc's "failed to do a
+// bootstrap look-up: xpc_error=[3: No such process]", iOS 27.2): communicationtrustd (Calendar and calaccessd, 30
+// times), apsd (push: ten daemons), followupd (Settings' follow-ups), familycircled (Settings, FamilyIntents),
+// spotlightknowledged.updater (Settings' search), findmylocated (remindd), dataaccessd and exchangesyncd (Calendar,
+// calaccessd). On demand: they start at their first lookup (apsd and exchangesyncd lose their KeepAlive as above).
+// visionOS has all but findmylocated. A connection to a missing service is invalidated at once, and Safari's first
+// launch crashed on such a race (SafariBookmarksSyncAgent). dasd stays out (bgtask.rs does its background launches).
 // intelligencecontextd (iOS, on demand): holds com.apple.uiintelligencesupport.agent, a non-launching service UIKit
 // looks up in every app. Without the job the lookup failed ("unable to create XPCSession for service
 // com.apple.uiintelligencesupport.agent ... No such process" in every app's and hosted test's stderr), where Apple's
@@ -259,6 +266,9 @@ const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.appl
     com.apple.shazamd com.apple.backgroundassets.user com.apple.merchantd com.apple.itunescloudd
     com.apple.sensorkitd com.apple.biomed com.apple.WebBookmarks.webbookmarksd com.apple.SafariBookmarksSyncAgent
     com.apple.intelligencecontextd
+    com.apple.communicationtrustd com.apple.apsd com.apple.followupd com.apple.familycircled
+    com.apple.spotlightknowledged.updater com.apple.findmy.findmylocated com.apple.dataaccess.dataaccessd
+    com.apple.exchangesyncd
     com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI com.apple.ClockAngel
     com.apple.audio.systemsoundserver-simd com.apple.generativeexperiencesd com.apple.splashboardd";
 // eligibilityd (iOS since xctest-parity, as visionOS below): runs at boot until it has written
@@ -472,6 +482,8 @@ const XR_UI: &str = "com.apple.togetherd com.apple.installcoordinationd com.appl
     com.apple.mediaanalysisd com.apple.mediaanalysisd.service com.apple.siriactionsd com.apple.managedassetsd
     com.apple.eligibilityd com.apple.telephonyutilities.callservicesd com.apple.videosubscriptionsd
     com.apple.shazamd com.apple.WebBookmarks.webbookmarksd com.apple.SafariBookmarksSyncAgent com.apple.medialibraryd
+    com.apple.communicationtrustd com.apple.apsd com.apple.followupd com.apple.familycircled
+    com.apple.spotlightknowledged.updater com.apple.dataaccess.dataaccessd com.apple.exchangesyncd
     com.apple.backgroundassets.user
     com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd com.apple.ShortcutsUI
     com.apple.audio.systemsoundserver-simd com.apple.generativeexperiencesd com.apple.corespeechd

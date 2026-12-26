@@ -1050,7 +1050,8 @@ impl Boot {
             // gizmoappd: in the watch's own list (jobs.rs), paired or not
             &["com.apple.ids_simd", "com.apple.identityservicesd", "com.apple.apsd", "com.apple.appconduitd", "com.apple.nanoprefsyncd"]
         } else {
-            &["com.apple.ids_simd", "com.apple.identityservicesd", "com.apple.apsd", "com.apple.appconduitd", "com.apple.companionappd", "com.apple.nanoprefsyncd", "com.apple.pairedsyncd"]
+            // apsd: in the iPhone's own list (jobs.rs), paired or not
+            &["com.apple.ids_simd", "com.apple.identityservicesd", "com.apple.appconduitd", "com.apple.companionappd", "com.apple.nanoprefsyncd", "com.apple.pairedsyncd"]
         };
         jobs.extend(pj_jobs.iter().map(|j| j.to_string()));
         jobs.push(pj);
