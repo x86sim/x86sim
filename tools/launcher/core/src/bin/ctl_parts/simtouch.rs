@@ -65,15 +65,18 @@ fn run(a: &[String]) -> Result<i32> {
             return Ok(0);
         }
         "memwarn" => {
-            // as Apple's SimDevice simulateMemoryWarning: the simulator's libdispatch watches this file's attributes
+            // as Apple's SimDevice simulateMemoryWarning: the simulator's libdispatch watches this file's attributes;
+            // a retail device has no such file and handles "memwarn" on simhid.sock (retail/panel.rs -> ikernel IDMW)
             let f = data.join("var/run/memory_warning_simulation");
-            let now = std::time::SystemTime::now();
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&f)
-                .and_then(|fh| fh.set_times(std::fs::FileTimes::new().set_accessed(now).set_modified(now)))
-                .with_context(|| format!("memwarn: {}", f.display()))?;
-            return Ok(0);
+            if f.exists() {
+                let now = std::time::SystemTime::now();
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&f)
+                    .and_then(|fh| fh.set_times(std::fs::FileTimes::new().set_accessed(now).set_modified(now)))
+                    .with_context(|| format!("memwarn: {}", f.display()))?;
+                return Ok(0);
+            }
         }
         "text" => {
             if let Some(c) = a[1..].join(" ").chars().find(|c| *c != '\u{8}' && x86sim_core::keymap::us_stroke(*c).is_none()) {

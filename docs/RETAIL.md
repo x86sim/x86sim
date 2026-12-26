@@ -506,7 +506,7 @@ meaningless or impossible on real iOS, and why. Commands that act on no device (
 | `crown` | not yet | a retail Watch: not looked at |
 | `rotate`, `orientation`, `appswitcher` | works | as on a simulator, the same answers: `orientation` prints the device orientation, `rotate left|right` turns it from the current one by the simulator's tables, through the panel link's orientation sensor (the phone held that way; a simulator's goes through BackBoardServices); `appswitcher` is the home button pressed twice. The hub's Rotate button and its Simulate panel are there too |
 | `shake` | not yet | a real iOS finds a shake in the accelerometer's samples; it did not ask the panel link for them here (accelerometer samples sent anyway went unseen), and the simulator's UIKit takes a notification of its own, which a real iOS has not |
-| `memwarn` | not yet | iOS's memory warnings come from the kernel's memory status events (EVFILT_MEMORYSTATUS), which ikernel takes but never sends |
+| `memwarn` | works | as on a simulator (`x86sim memwarn`, MCP `sim_memory_warning`, hub Simulate panel): the panel link sends `IDMW` to ikernel, which broadcasts `EVFILT_MEMORYSTATUS` (`NOTE_MEMORYSTATUS_PRESSURE_WARN`) to every watching process |
 | `biometric` | not yet | Face ID and Touch ID go through the Secure Enclave; a simulator's are SimulatorHID's, which a retail device has not |
 | `gamepad`, `standby`, `gesture`, `trackpad` | not yet | the panel link's game controller (IDGD/IDGP) is not wired up yet; the rest are not on the link |
 | `pointer` | works | a retail Mac's mouse ("A Mac's mouse"); an iPad's not tried |
