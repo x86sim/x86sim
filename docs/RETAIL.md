@@ -524,7 +524,8 @@ meaningless or impossible on real iOS, and why. Commands that act on no device (
 | `log stream --app` | works | the app relaunched with its os_log formatted into a file, as on a simulator |
 | `log stream`, `log show` | not yet | group log: the firmware has no `log` tool. A client of LoggingSupport (what Apple's `log` is) in the device composes a program's own messages since ikernel answers `p_uuid` (iDroid#9), but not those from the shared cache's images, two thirds of them (`<compose failure [shared UUID]>`): its format strings, `/private/var/db/uuidtext/dsc/<UUID>`, are never made; diagnosticd starts for a live stream but passes on nothing ("A program's logs") |
 | `pidof` | works | |
-| `debug`, `profile` | not yet | group debug: LLDB and the sampler work through libarm64jit; ikernel's dynarmic has its own |
+| `debug` | works | LLDB and `lldb-dap` (`x86sim debug`, MCP `debug_*`) connect to ikernel's Darwin `gdb-remote` stub (`kernel/gdbstub.cpp`), launched with `X86SIM_A64_DEBUG=wait` or attached at run time via hostlink `'IDDB'` |
+| `profile` | not yet | the sampler works through libarm64jit, not ikernel |
 | `audio` | works | |
 | `gpu` | works | ("GPU"); in this survey's lab it failed for want of a linux/mtlvk build |
 | `translator` | cannot | its settings are libarm64jit's; a retail device runs dynarmic under ikernel (`X86SIM_RETAIL_ARGS`) |

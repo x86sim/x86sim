@@ -31,6 +31,9 @@ pub fn debug_dir(dev: &Dev) -> PathBuf {
 }
 
 pub fn udid(dev: &Dev) -> Result<String> {
+    if crate::retail::is_retail(&dev.dir) {
+        return dev.dir.file_name().and_then(|n| n.to_str()).map(String::from).ok_or_else(|| anyhow!("no device name ({})", dev.dir.display()));
+    }
     dev.sim_env("SIMULATOR_UDID").map(|u| u.trim().to_string()).ok_or_else(|| anyhow!("no device ({})", dev.dir.join("sim.env").display()))
 }
 
@@ -44,6 +47,29 @@ struct Gone;
 
 /// The process's stub socket: a running process is asked to start it (request file + SIGUSR1, again every 2 s). With
 /// `exe`, first waits until the process runs it: a process found by bundle id can still be the launch helper.
+fn ensure_stub_retail(dev: &Dev, dir: &Path, udid: &str, gpid: i32) -> Result<Result<PathBuf, Gone>> {
+    let sock = dir.join(format!("x86sim-dbg-{udid}-{gpid}.sock"));
+    let end = Instant::now() + Duration::from_secs(15);
+    let mut asked: Option<Instant> = None;
+    while Instant::now() < end {
+        if sock.exists() {
+            return Ok(Ok(sock));
+        }
+        if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            asked = Some(Instant::now());
+            let _ = std::fs::File::create(dir.join(format!("x86sim-dbg-req-{udid}-{gpid}")));
+            let hs = dev.dir.join("data/simhid.sock");
+            let hs = std::fs::canonicalize(&hs).unwrap_or(hs);
+            if let Ok(mut s) = UnixStream::connect(&hs) {
+                let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+                let _ = write!(s, "debug {gpid}\n");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(anyhow!("process {gpid} did not start its debug stub on retail device (use --launch)"))
+}
+
 fn ensure_stub(dir: &Path, udid: &str, gpid: i32, exe: Option<&Path>) -> Result<Result<PathBuf, Gone>> {
     let pre = format!("x86sim-dbg-{udid}-");
     // sockets of processes that were killed (an exit removes its own)
@@ -234,8 +260,10 @@ pub fn prepare(dev: &Dev, r: &Request, ll: &Lldb) -> Result<Attach> {
     let (mut gpid, mut exe) = resolve(dev, &u, r.target, r.launch, r.wait)?;
     // --wait: the first process found can be one that never becomes the app (a replaced launch): look again
     let mut sock = None;
+    let retail = crate::retail::is_retail(&dev.dir);
     for _ in 0..20 {
-        match ensure_stub(&dir, &u, gpid, exe.as_deref().filter(|_| r.wait))? {
+        let res = if retail { ensure_stub_retail(dev, &dir, &u, gpid)? } else { ensure_stub(&dir, &u, gpid, exe.as_deref().filter(|_| r.wait))? };
+        match res {
             Ok(s) => {
                 sock = Some(s);
                 break;
@@ -257,7 +285,8 @@ pub fn prepare(dev: &Dev, r: &Request, ll: &Lldb) -> Result<Attach> {
         }
     }
     if let Some(e) = &exe {
-        setup.push(format!("target create --arch arm64-apple-{plat}-simulator \"{}\"", e.display()));
+        let triple = if retail { format!("arm64-apple-{plat}") } else { format!("arm64-apple-{plat}-simulator") };
+        setup.push(format!("target create --arch {triple} \"{}\"", e.display()));
         if let Some(s) = &syms {
             setup.push(format!("target symbols add \"{}\"", s.display()));
         }

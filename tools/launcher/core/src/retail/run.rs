@@ -532,6 +532,11 @@ pub fn run(dir: &Path) -> Result<i32> {
     // not know, at every call (a Mac in use: 200 MB an hour)
     args.extend(std::env::var("X86SIM_RETAIL_ARGS").unwrap_or_default().split_whitespace().map(String::from));
     args.push("/sbin/launchd".into());
+    // ikernel's gdbstub puts its socket at <X86SIM_A64_DEBUG_DIR>/x86sim-dbg-<SIMULATOR_UDID>-<gpid>.sock
+    if let Some(id) = dir.file_name().and_then(|n| n.to_str()) {
+        std::env::set_var("SIMULATOR_UDID", id);
+    }
+    std::env::set_var("X86SIM_A64_DEBUG_DIR", crate::rundir::run_dir());
     let argv: Vec<CString> = args.iter().map(cstr).collect();
     let _ = std::fs::write(&p.log, b"");
     let mut code = 0;
