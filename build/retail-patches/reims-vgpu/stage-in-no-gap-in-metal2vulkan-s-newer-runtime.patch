@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sat, 26 Dec 2026 05:22:25 -0800
+Subject: [PATCH] rt diag: no stage-in gap to name in metal2vulkan's newer
+ runtime
+
+steelbrain/metal2vulkan 7649c1ede reads a kernel's stage-in region from
+a buffer the GPU wrote (setStageInRegionWithIndirectBuffer:), so its
+runtime has no Gap::StageIn and no StageInKind any more. The boot
+diagnostics' refusal names lose the StageIn arm, and their test loses the
+lines that named a stage-in gap.
+
+compute.rs's tests that expect StageIn-IndirectRegion among the gaps
+expect a refusal the runtime no longer makes; they build and are left to
+iDroid's rebase onto that metal2vulkan.
+
+Upstream-Status: Inappropriate [until iDroid's next reims-vgpu rebase]
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/diag.rs | 9 ---------
+ 1 file changed, 9 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs b/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
+index 60d02df..a73fe36 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
+@@ -1175,7 +1175,6 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
+         rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { kind }) => {
+             format!("IndirectCommandBuffers-{}", variant(&format!("{kind:?}")))
+         }
+-        rt::Error::Unsupported(rt::Gap::StageIn { kind }) => format!("StageIn-{kind:?}"),
+         rt::Error::Unsupported(rt::Gap::RenderPipeline {
+             kind: rt::RenderPipelineKind::DrawInput { cause },
+         }) => format!(
+@@ -3523,14 +3522,6 @@ mod tests {
+         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
+             kind: rt::IndirectCommandsKind::Tokens,
+         }));
+-        let stage_in = |kind| rt::Error::Unsupported(rt::Gap::StageIn { kind });
+-        let named = refusal_name(&stage_in(rt::StageInKind::IndirectRegion));
+-        let named = named.expect("a gap's name");
+-        assert_eq!(named, "StageIn-IndirectRegion");
+-        let before = gaps_named(&named);
+-        refusal(&stage_in(rt::StageInKind::IndirectRegion));
+-        refusal(&stage_in(rt::StageInKind::IndirectRegion));
+-        assert_eq!(gaps_named(&named), before + 2);
+         refusal(&rt::Error::Refused(rt::Refusal::BufferTooLong {
+             length: 8,
+             max: 4,
