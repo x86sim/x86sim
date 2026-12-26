@@ -87,7 +87,6 @@ impl Cap {
 /// Why a retail device cannot do this command or MCP tool of a group it has: None when it can
 fn retail_lacks_command(c: &str) -> Option<&'static str> {
     match c {
-        "memwarn" | "sim_memory_warning" => Some("iOS's memory warnings come from the kernel's memory status events, which ikernel does not send yet (EVFILT_MEMORYSTATUS)"),
         "shake" | "sim_shake" => Some("a real iOS finds a shake in the accelerometer's samples, which it does not ask the panel link for here (the simulator's UIKit takes a notification of its own)"),
         "biometric" | "sim_biometric" => Some("Face ID and Touch ID are the Secure Enclave's; the simulator's are SimulatorHID's, which a retail device has not"),
         "gamepad" | "sim_gamepad" => Some("the panel link's game controller (IDGD/IDGP) is not wired up yet"),
@@ -203,10 +202,10 @@ mod tests {
     /// A retail device has the simulate group, but refuses its commands the panel link cannot do yet, CLI and MCP alike
     #[test]
     fn a_retail_device_refuses_some_of_the_simulate_group() {
-        for c in ["rotate", "orientation", "appswitcher", "keyboard", "sim_orientation", "sim_keyboard"] {
+        for c in ["rotate", "orientation", "appswitcher", "keyboard", "memwarn", "sim_orientation", "sim_keyboard", "sim_memory_warning"] {
             assert_eq!(retail_lacks_command(c), None, "{c}");
         }
-        for c in ["shake", "memwarn", "biometric", "sim_shake", "sim_memory_warning", "sim_biometric"] {
+        for c in ["shake", "biometric", "sim_shake", "sim_biometric"] {
             assert!(retail_lacks_command(c).is_some(), "{c}");
         }
     }

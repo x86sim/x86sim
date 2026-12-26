@@ -38,6 +38,7 @@ const KEY: u32 = magic(b"IDKK");
 const WHEEL: u32 = magic(b"IDCR");
 const POINTER: u32 = magic(b"IDPT");
 const SENSOR: u32 = magic(b"IDSN");
+const MEMWARN: u32 = magic(b"IDMW");
 /// (hostlink.h `Sensor`)
 const ORIENTATION: u32 = 5;
 
@@ -561,6 +562,8 @@ pub fn command(link: &Link, line: &str) -> Result<(), String> {
             }
         }
         "hwkb" => link.hw_keyboard(w.next() != Some("disconnect")),
+        // simulated memory warning: ikernel broadcasts EVFILT_MEMORYSTATUS (NOTE_MEMORYSTATUS_PRESSURE_WARN = 0x2)
+        "memwarn" => link.words(&[MEMWARN, 0x2, 0, 0, 0]),
         // the Digital Crown: positive towards the bottom, on the link up
         "crown" => link.words(&[WHEEL, (-f(w.next()).ok_or("crown: DELTA")?).to_bits(), 0, 0, 0]),
         c @ ("pointer" | "wheel") => match link.mouse {
@@ -735,6 +738,11 @@ mod tests {
         // from face up, as from portrait
         assert_eq!(sent("rotate right"), (4.0, "landscapeRight\n".into()));
         assert!(command(&link, "orientation sideways").is_err());
+        command(&link, "memwarn").unwrap();
+        let mut mw = [0u8; 20];
+        b.read_exact(&mut mw).unwrap();
+        assert_eq!(u32::from_le_bytes(mw[0..4].try_into().unwrap()), MEMWARN);
+        assert_eq!(u32::from_le_bytes(mw[4..8].try_into().unwrap()), 0x2);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

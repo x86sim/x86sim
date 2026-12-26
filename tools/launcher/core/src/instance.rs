@@ -154,8 +154,17 @@ impl Instance {
     }
 
     /// Inputs 2: Simulate Memory Warning, as Apple's SimDevice: the simulator's libdispatch watches
-    /// $SIMULATOR_MEMORY_WARNINGS (NOTE_ATTRIB) and reports memory pressure to every process
+    /// $SIMULATOR_MEMORY_WARNINGS (NOTE_ATTRIB) and reports memory pressure to every process; a retail device's
+    /// panel bridge forwards `memwarn` to ikernel (`IDMW`), which broadcasts EVFILT_MEMORYSTATUS
     pub fn memory_warning(&self) -> std::io::Result<()> {
+        if self.retail.is_some() {
+            use std::io::Write;
+            let sock = self.dir.join("data/simhid.sock");
+            let sock = std::fs::canonicalize(&sock).unwrap_or(sock);
+            let mut s = std::os::unix::net::UnixStream::connect(&sock)?;
+            let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            return s.write_all(b"memwarn\n");
+        }
         let f = std::fs::OpenOptions::new().write(true).open(self.dir.join("data/var/run/memory_warning_simulation"))?;
         f.set_modified(std::time::SystemTime::now())
     }
