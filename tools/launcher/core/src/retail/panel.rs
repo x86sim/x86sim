@@ -38,6 +38,7 @@ const KEY: u32 = magic(b"IDKK");
 const WHEEL: u32 = magic(b"IDCR");
 const POINTER: u32 = magic(b"IDPT");
 const SENSOR: u32 = magic(b"IDSN");
+const DEBUG_ATTACH: u32 = magic(b"IDDB");
 /// (hostlink.h `Sensor`)
 const ORIENTATION: u32 = 5;
 
@@ -561,6 +562,11 @@ pub fn command(link: &Link, line: &str) -> Result<(), String> {
             }
         }
         "hwkb" => link.hw_keyboard(w.next() != Some("disconnect")),
+        // runtime debugger attach: ikernel sigqueues SIGUSR1 (TOOL_SIGVAL) to guest pid's host process
+        "debug" => {
+            let pid: u32 = w.next().and_then(|s| s.parse().ok()).ok_or("debug: PID")?;
+            link.words(&[DEBUG_ATTACH, pid, 0, 0, 0]);
+        }
         // the Digital Crown: positive towards the bottom, on the link up
         "crown" => link.words(&[WHEEL, (-f(w.next()).ok_or("crown: DELTA")?).to_bits(), 0, 0, 0]),
         c @ ("pointer" | "wheel") => match link.mouse {
@@ -735,6 +741,11 @@ mod tests {
         // from face up, as from portrait
         assert_eq!(sent("rotate right"), (4.0, "landscapeRight\n".into()));
         assert!(command(&link, "orientation sideways").is_err());
+        command(&link, "debug 42").unwrap();
+        let mut db = [0u8; 20];
+        b.read_exact(&mut db).unwrap();
+        assert_eq!(u32::from_le_bytes(db[0..4].try_into().unwrap()), DEBUG_ATTACH);
+        assert_eq!(u32::from_le_bytes(db[4..8].try_into().unwrap()), 42);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

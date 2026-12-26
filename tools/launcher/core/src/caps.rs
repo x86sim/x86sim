@@ -77,7 +77,7 @@ impl Cap {
             Cap::Clock => Some("the clock is slowed by the simulator's translator; ikernel's own clock would have to be"),
             Cap::Simulate => None,
             Cap::Log => Some("the firmware has no log tool, and logd's records there have no process images to compose messages with (an app's own os_log: log stream --app, logs --relaunch)"),
-            Cap::Debug => Some("LLDB and the profiler work through the simulator's translator, not ikernel's"),
+            Cap::Debug => None,
             Cap::Tests => Some("XCTest runs in the simulator runtime; a retail device has none"),
             Cap::Pairing => Some("a retail device has no CoreSimulator pairing"),
         }
@@ -92,6 +92,7 @@ fn retail_lacks_command(c: &str) -> Option<&'static str> {
         "biometric" | "sim_biometric" => Some("Face ID and Touch ID are the Secure Enclave's; the simulator's are SimulatorHID's, which a retail device has not"),
         "gamepad" | "sim_gamepad" => Some("the panel link's game controller (IDGD/IDGP) is not wired up yet"),
         "standby" | "gesture" | "trackpad" => Some("not on iDroid's panel link yet"),
+        "profile" => Some("the sampler works through libarm64jit, not ikernel"),
         _ => None,
     }
 }
@@ -102,7 +103,7 @@ pub fn lacks(inst: &Instance, cap: Cap) -> Option<&'static str> {
     match cap {
         // x86Sim's guest parts go into an iPhone's or iPad's root only (retail::guest): a Mac, Apple TV, Watch or
         // HomeView has none of them, built or not
-        Cap::Apps | Cap::Spawn | Cap::Settings | Cap::Ax | Cap::Network | Cap::WebInspector if !crate::retail::guest::serves(&inst.dir) => Some("x86Sim's guest parts are built for an iPhone's and an iPad's firmware only"),
+        Cap::Apps | Cap::Spawn | Cap::Settings | Cap::Ax | Cap::Network | Cap::WebInspector | Cap::Debug if !crate::retail::guest::serves(&inst.dir) => Some("x86Sim's guest parts are built for an iPhone's and an iPad's firmware only"),
         // the panel's settings need those parts, and what is left (turning, the App Switcher) only an iPhone or iPad has
         Cap::Simulate if !crate::retail::guest::serves(&inst.dir) => Some("turning the device, its App Switcher and on-screen keyboard are an iPhone's and an iPad's"),
         _ => cap.retail_lacks(),
