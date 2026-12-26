@@ -394,8 +394,9 @@ widget renderer runs as an app and is not taken for the app in front; the Live A
 
 Other memory measures: the frame ring's idle trim and skipped repeated frames (below), the translator's file trim and
 shared AOT image pages (above), pool devices
-opting in to kernel same-page merging (`PR_SET_MEMORY_MERGE`; [USAGE.md](USAGE.md#device-pool)), and the per-device
-memory cap `X86SIM_MEM_MAX` of the boot's systemd scope.
+opting in to kernel same-page merging (`PR_SET_MEMORY_MERGE`; [USAGE.md](USAGE.md#device-pool)), the freed heap of a
+boot, the hub and an MCP server going back to the system at once (`boot::proc::free_to_system`; mtlvk's own is in
+[METAL.md](METAL.md)), and the per-device memory cap `X86SIM_MEM_MAX` of the boot's systemd scope.
 
 ## Display: simfb and the frame ring
 

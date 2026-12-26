@@ -205,6 +205,17 @@ pub fn nofile_limits() -> Option<(u64, u64)> {
     (unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) } == 0).then_some((r.rlim_cur as u64, r.rlim_max as u64))
 }
 
+/// For a process that lives as long as a phone, the hub or an agent's session: the large blocks it frees go back to the
+/// system at once. glibc raises its mmap threshold to the largest block freed (up to 32 MB), so after the first
+/// framebuffer (12.6 MB) or pagemap read the next ones came from the arenas (one a thread), each of which then kept up
+/// to twice that free for good; malloc_trim does not give back an arena's free end, but for the main one. A fixed
+/// threshold keeps large blocks in mappings of their own (as linux/mtlvk's tune_malloc). Its cost is their page faults
+/// at each use: a buffer used for every frame is better kept (share/video.rs `I420Scaler`).
+pub fn free_to_system() {
+    // SAFETY: a plain libc call
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10) };
+}
+
 pub fn kill(pid: u32, sig: i32) {
     // SAFETY: plain libc call
     unsafe { libc::kill(pid as i32, sig) };

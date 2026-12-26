@@ -121,10 +121,16 @@ impl Samples {
 
 /// The frame upright, scaled to `ow` x `oh` with an area filter (up to 4 x 4 samples a pixel: small text stays legible)
 pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
+    scale_into(f, px, rot, ow, oh, Vec::new())
+}
+
+/// [`scale`] into `out` (an earlier picture's memory: a stream's next frame takes no new pages)
+fn scale_into(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32, mut out: Vec<u8>) -> Rgb {
     let (ow_, oh_) = (ow as usize, oh as usize);
     let Samples { kx, ky, col, row } = Samples::of(f, rot, ow, oh);
     let n = (kx * ky) as u32;
-    let mut out = vec![0u8; ow_ * oh_ * 3];
+    // every pixel is written below
+    out.resize(ow_ * oh_ * 3, 0);
     let sample = |rows: &[usize], cols: &[usize], dst: &mut [u8]| {
         let (mut b, mut g, mut r) = (0u32, 0u32, 0u32);
         for &ro in rows {
@@ -436,7 +442,16 @@ pub fn join(inst: &Instance, key: StreamKey, tx: SyncSender<Out>) -> (Arc<Stream
         .or_insert_with(|| {
             let s = Arc::new(Streamer { key: key.clone(), subs: Mutex::new(vec![]), want_key: AtomicBool::new(true), stats: Default::default() });
             let (s2, inst2) = (s.clone(), inst.clone());
-            std::thread::Builder::new().name(format!("stream-{}", key.phone)).spawn(move || s2.run(inst2)).ok();
+            std::thread::Builder::new()
+                .name(format!("stream-{}", key.phone))
+                .spawn(move || {
+                    s2.run(inst2);
+                    // the encoder's smaller blocks, freed with it, lie all over the arenas: the hub grew ~15 MB a
+                    // round of viewers without this
+                    // SAFETY: a plain libc call
+                    unsafe { libc::malloc_trim(0) };
+                })
+                .ok();
             s
         })
         .clone();
@@ -489,7 +504,7 @@ impl Streamer {
         let mut tgt = target_of(&inst, which, &mut orient);
         let mut ring = Ring::new(&tgt.ring);
         let mut scaler = I420Scaler::default();
-        // a picture that is encoded as it is in the ring
+        // a picture that is encoded as it is in the ring; a JPEG stream's last picture
         let (mut own, mut as_is) = (Vec::new(), false);
         let mut enc: Option<(H264, (u32, u32))> = None;
         let mut bs_buf: Vec<u8> = Vec::new();
@@ -577,7 +592,7 @@ impl Streamer {
                 Codec::Jpeg => {
                     let Some((rgb, fseq, t_ns)) = ring.latest_with(|f, px| {
                         let (ow, oh) = out_size(f.w, f.h, rot, max_w);
-                        (scale(f, px, rot, ow, oh), f.seq, f.t_ns)
+                        (scale_into(f, px, rot, ow, oh, std::mem::take(&mut own)), f.seq, f.t_ns)
                     }) else {
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
@@ -593,7 +608,9 @@ impl Streamer {
                 Codec::Jpeg => {
                     let rgb = jpeg_rgb.unwrap();
                     let q = [55, 72, 88][self.key.quality.min(2) as usize];
-                    (packet(2 + kind_add, true, rgb.w, rgb.h, t_us, &rgb.jpeg(q)), true)
+                    let pkt = packet(2 + kind_add, true, rgb.w, rgb.h, t_us, &rgb.jpeg(q));
+                    own = rgb.px;
+                    (pkt, true)
                 }
                 Codec::H264 => {
                     if enc.as_ref().is_none_or(|(e, size)| *size != (ow, oh) || matches!(e, H264::Gpu(_, own) if *own != as_is)) {
