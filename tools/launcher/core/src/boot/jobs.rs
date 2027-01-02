@@ -673,8 +673,8 @@ mod tests {
     }
 
     /// #308: what the lean feature set leaves out of a boot, and what it keeps on purpose
-    /// On a new iPhone the services only some apps need wait for one that asks (crate::later); switched on, and on the
-    /// other kinds of simulator, they are there from the boot, and lean has neither
+    /// On a new simulator of any kind the services only some apps need wait for one that asks (crate::later); switched on
+    /// they are there from the boot, and lean has neither
     #[test]
     fn services_on_demand() {
         let dev = crate::dev::testutil::tmp("jobs-demand");
@@ -682,7 +682,10 @@ mod tests {
         assert_eq!(f.demand["homekit"], ["com.apple.homed", "com.apple.rapportd"]);
         assert!(f.demand["wallet"].contains(&"com.apple.passd".into()) && !f.demand.contains_key("widgets") && !f.demand.contains_key("siri"));
         assert!(f.changed.is_empty() && !f.drop.iter().any(|j| f.demand.values().flatten().any(|d| d == j)), "{:?}", f.drop);
-        assert!(features_on(&dev, "tvos").demand.is_empty());
+        for p in ["tvos", "watchos", "xros"] {
+            let f = features_on(&dev, p);
+            assert!(f.demand["telemetry"].contains(&"com.apple.biomed".into()) && !f.demand.contains_key("wallet"), "{p}: {:?}", f.demand);
+        }
         crate::features::set(&dev, "homekit", true).unwrap();
         let f = features_on(&dev, "ios");
         assert!(!f.demand.contains_key("homekit") && f.demand["sharing"] == ["com.apple.wcd"], "rapportd is there for homekit: {:?}", f.demand);

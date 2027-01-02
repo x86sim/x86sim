@@ -6,7 +6,7 @@
 // A simulator's launchctl loads them. A retail iPhone's or iPad's firmware has none, and its apps may not ask launchd:
 // there host/later does, as root, which launchd starts for the request (core retail/services.rs writes its list).
 #include <TargetConditionals.h>
-#if TARGET_OS_IOS   // the only kind of device with features on auto
+#if TARGET_OS_SIMULATOR || TARGET_OS_IOS   // the kinds of device with features on auto
 #include "simshim_real.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -14,7 +14,6 @@
 #include <limits.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +26,7 @@
 #include <unistd.h>
 
 extern char** environ;
+extern int posix_spawn(pid_t*, const char*, const void*, const void*, char* const*, char* const*);   // (spawn.h forbids it on a Watch and a TV)
 typedef struct _xpc_connection_s* xpc_connection_t;
 typedef struct xpc_session_s* xpc_session_t;
 typedef struct _xpc_rich_error_s* xpc_rich_error_t;
@@ -47,7 +47,8 @@ static char* g_list;           // its "services" file: "S <service> <feature>" a
 // are always up and its extensions (at every boot Wallet's and Screen Time's widgets ask, shown or not)
 static bool asks_for_a_user(void)
 {
-	static const char* const shell[] = {"InputUI", "PosterBoard", "WidgetRenderer_Default", "WidgetRenderer_Activities", "Spotlight"};
+	static const char* const shell[] = {"InputUI", "PosterBoard", "WidgetRenderer_Default", "WidgetRenderer_Activities", "Spotlight",
+		"ClockFace", "PineBoard", "HeadBoard", "TVSystemUIService"};   // (a Watch's, a TV's; a Vision Pro's: below)
 	char exe[PATH_MAX]; uint32_t n = sizeof exe;
 	if (_NSGetExecutablePath(exe, &n))
 		return false;
@@ -66,7 +67,7 @@ static bool asks_for_a_user(void)
 	return label && *label && snprintf(loaded, sizeof loaded, RETAIL_DIR "/loaded-%s", label) < (int) sizeof loaded && !access(loaded, F_OK);
 #else
 	const char* root = getenv("SIMULATOR_ROOT");
-	return root && (strncmp(exe, root, strlen(root)) || (strstr(exe + strlen(root), "/Applications/") && !strstr(exe, ".appex/")));
+	return root && (strncmp(exe, root, strlen(root)) || (strstr(exe + strlen(root), "/Applications/") && !strstr(exe, ".appex/") && !strstr(exe, "/Applications/Reality")));
 #endif
 }
 

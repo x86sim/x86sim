@@ -300,7 +300,8 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
   (from `X86SIM_AUDIO`, for the simaudio service), `X86SIM_FMRELAY_SOCK` (mmhost's relay socket), `X86SIM_HOST_STORE`
   (netconfig's job), `X86SIM_RWI_SOCKET` (webinspectord's listener path, bound by libsimshim), `X86SIM_HAPTICS_LOG`
   (mksimdevice, with the device feature `haptics`: the log libsimshim's virtual haptics device writes; `x86sim haptics`),
-  `X86SIM_ARKIT` (mksimdevice, with the device feature `arkit`: libsimshim's ARKit tracking in third-party apps).
+  `X86SIM_ARKIT` (mksimdevice, with the device feature `arkit`: libsimshim's ARKit tracking in third-party apps),
+  `X86SIM_WALLPAPER_STILL` (mksimdevice, without the device feature `wallpaper`: libsimshim's still on the Home Screen).
 - **Set by x86sim-dsc-builder for itself**: `X86SIM_DSC_HOST_LIBS_DIR` (its `-host_libs_dir`: the Darling libsystem
   dylibs whose exports `linux/dsc-builder/hostdylib.cpp` adds).
 - **Set by the CLI for itself**: `X86SIM_PHONE_GIVEN` (`x86sim --phone` was given), `X86SIM_OSLOG_DIR`

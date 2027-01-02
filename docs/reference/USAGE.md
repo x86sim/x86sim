@@ -563,7 +563,7 @@ does the same).
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
   | Mail, Calendar and Contacts (contactsd, calaccessd, remindd) | on | on | off | CNContactStore and EventKit fail |
 
-  **Auto** (iPhones and iPads; the other kinds of simulator have these on; a retail one:
+  **Auto** (every kind of simulator; widgets: iPhones and iPads; a retail device:
   [RETAIL.md](RETAIL.md#switching-parts-of-ios-off)): the services are not started with the
   device but when an app first asks for one of them, which takes it about 0.1 s longer (0.3 s on a busy machine), once. From then on they are
   there until the device stops. Apple's own daemons ask for them too, at every boot and without any use: those don't count.
@@ -595,12 +595,12 @@ does the same).
     app icons) come from iconservicesagent; without diagnosticd (and cloudd) securityd busy-retries their lookups
     (~1.9 cores idle), and `log stream`, OSLogStore and XCTest's launch metrics read the live log from it (its CPU
     under XCUITest follows what streams from it, as on a Mac).
-  - **MercuryPosterExtension** runs although the wallpaper is off on a boot that has no wallpaper snapshot for its
-    screen (a phone made from another model's data): that boot renders and saves one, later boots don't run it
-    (its boot log, `$X86SIM_SCRATCH/launcher-boot-<device>.log`, says "PosterBoard runs this boot to make one"). A
-    pool's clones copy their template's snapshot. A lean phone that runs it at every boot is a bug to report with
-    that log (issue #308 saw it on 5 of 22 phones); it is not stopped, as SpringBoard needs it at every wake and unlock
-    while it hosts it.
+  - **MercuryPosterExtension** runs for a moment although the wallpaper is off: SpringBoard draws the lock screen with it
+    at every boot, wake, rotation and light / dark change. Once the Home Screen has its still of the new picture and has
+    shown it for 8 seconds, its process is ended (`host/simshim/compat/simshim_wallpaper.c`). A phone without a still for
+    its screen (made from another model's data) also runs PosterBoard for one boot (its boot log,
+    `$X86SIM_SCRATCH/launcher-boot-<device>.log`, says "PosterBoard runs this boot to make one"). A pool's clones copy
+    their template's.
   - **managedappdistributiond** with the feature on restarts every ~10 s after an app install, as in Apple's simulator
     (~0.15 s of CPU each time): lean turns it off for pools that install all day.
 - `--pool NAME` keeps several pools (one model each). The hub's Devices page shows each pool and can release a
