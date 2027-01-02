@@ -457,6 +457,10 @@ What each does:
 - **gpu-host's jemalloc** (`core/src/retail/run.rs`): reims-vgpu's Rust allocations are jemalloc's, which purges
   freed pages only as it allocates again, so an idle gpu-host kept them. The boot sets `_RJEM_MALLOC_CONF`
   (background threads, dirty pages back after 1 s) unless it is set already. gpu-host held 10-30 MB less.
+- **gpu-host's staging pieces** (`build/retail-patches/reims-vgpu/surface-caches-staging-pieces-no-copy-takes-go.patch`): copies
+  of surfaces go through pieces of 16 MB, and four were kept for good once a first copy ran: 64 MB on an iPhone, a Watch
+  and a Vision Pro alike. Those no copy took for 10 s go now, all but one. Not measured on a device yet: the log's count
+  `rt-staging-spares-unused` says how many went.
 
 - **Sleeping processes** (ikernel, 2027-01-01): an iPhone's processes hold 1.42 GB of their own instead of 1.64 (mean from
   80 to 240 s after the start, one boot each). A thread that translated code and now sleeps for a second gives back the

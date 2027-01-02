@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sat, 2 Jan 2027 01:28:24 -0800
+Subject: [PATCH] surface caches: staging pieces no copy takes are let go of
+
+The staged copies of surfaces kept four pieces of 16 MiB for good, all made
+after the first copy: what a desktop's copies hold at once. A phone's screen
+is 12 MB, so its copies take one piece, and an iPhone, a Watch and a Vision
+Pro each held 64 MiB (rt-staging-spares-held-most-kib 65536 in the logs of
+all three).
+
+A timer now looks every 10 s while more than one is kept, and lets go of as
+many as were idle the whole time, all but one. With one left the timer
+sleeps. A later copy that finds none idle makes one again, as the first
+does, and the rest follow on the pieces' own thread.
+
+Upstream-Status: Pending [for every guest with small surfaces]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu/src/graphics/decode/mod.rs  |   2 +-
+ .../src/graphics/decode/surface_cache.rs      | 181 ++++++++++++++++--
+ 2 files changed, 167 insertions(+), 16 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index f24dec0..b05788f 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -2770,7 +2770,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+     /// a thread of their own (`surface_cache`, "Staged copies"): set once, at the device's make,
+     /// before any surface is named.
+     pub(crate) fn make_staging_pieces_ahead(&self) {
+-        self.surface_caches.make_pieces_ahead();
++        (self.surface_caches).make_pieces_ahead(Arc::clone(&self.platform));
+     }
+ 
+     /// Has the images of large IOSurfaces made ahead of the messages that name them, on a thread
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index 9897c64..2c015e3 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -232,7 +232,8 @@
+ //!   ([`PIECES_THREADS`]), so no frame waits for the driver's allocation of 16 MiB, and a copy
+ //!   that finds none idle while one is being made takes that one ([`Spares::take_ahead`]). A copy
+ //!   that finds none idle nor being made while fewer than four are kept makes the next itself.
+-//!   Nothing makes one after, and none is let go of. A copy that finds none idle once all four are
++//!   Those no copy took for [`UNUSED_LOOK`] are let go of but for one ([`Spares::aged`]), and made
++//!   again the same way. A copy that finds none idle once all four are
+ //!   kept makes a scratch piece of the length it needs on its own thread, let go of once its copy
+ //!   is done. A copy out whose bytes take more than two pieces
+ //!   circulates two ([`Rounds`]): it moves its bytes a piece's length at a time, each round
+@@ -10659,9 +10660,14 @@ impl<P: Platform> Caches<P> {
+     }
+ 
+     /// Has the staged copies' kept pieces past the first made ahead of the copies from now on
+-    /// ([`Spares::made_ahead`]): set once, at the device's make, before any cache.
+-    pub(crate) fn make_pieces_ahead(&self) {
+-        let spares = Arc::new(Spares::new(SPARE_BYTES, PIECE).made_ahead());
++    /// ([`Spares::made_ahead`]), and those no copy takes let go of ([`Spares::aged`]): set once, at
++    /// the device's make, after [`Self::set_shapes`] and before any cache.
++    pub(crate) fn make_pieces_ahead(&self, platform: Arc<P>) {
++        let mut spares = Spares::new(SPARE_BYTES, PIECE).made_ahead();
++        if let Some(now) = self.lock().shape_now.clone() {
++            spares = spares.aged(platform, now);
++        }
++        let spares = Arc::new(spares);
+         let was = std::mem::replace(&mut self.lock().spares, spares);
+         drop(was);
+     }
+@@ -14558,6 +14564,16 @@ impl<P: Platform> Circulation<P> {
+ /// hold more at once make scratch pieces for the rest, as a copy longer than they hold does.
+ const SPARE_BYTES: u64 = 4 * PIECE;
+ 
++/// From one look for kept pieces no copy took to the next, in nanoseconds ([`Spares::aged`]). A
++/// phone's copies take one piece at a time, and it rests most of its day.
++const UNUSED_LOOK: u64 = 10_000_000_000;
++
++/// The thread that looks for them.
++const PIECES_AGE_THREAD: &str = "reims-vgpu.graphics-staging-pieces-age";
++
++/// The kept pieces let go of as no copy took them. No degradation.
++const SPARES_UNUSED: &str = "rt-staging-spares-unused";
++
+ /// How many whole pieces the caches keep in a test that sets their length
+ /// ([`Caches::set_staging_piece`]): two, fewer than the four of [`SPARE_BYTES`], so a test's
+ /// copies find none idle once they hold a third piece at once. The tests' counts of kept, made
+@@ -14571,8 +14587,8 @@ const TEST_SPARE_PIECES: u64 = 2;
+ /// and its CPU copy is done ([`Piece::give_back`]), so a copy in flight never shares one. The
+ /// first copies that find none idle while fewer than the cap's are kept make them, whole, each on
+ /// its own thread, or, where they are made ahead ([`Self::made_ahead`]), the first copy alone, the
+-/// rest following on a thread of the spares' own; nothing makes one after, and none is let go of
+-/// while the spares last. A copy
++/// rest following on a thread of the spares' own; those no copy takes are let go of but for one
++/// where the spares are aged ([`Self::aged`]). A copy
+ /// that finds none idle once all are kept makes a scratch piece of the length it needs on its own
+ /// thread, let go of once its copy is done, counted ([`spare_let_go`]).
+ struct Spares<P: Platform> {
+@@ -14583,17 +14599,56 @@ struct Spares<P: Platform> {
+     piece: u64,
+     /// What makes the kept pieces ahead of the copies, where they are ([`Self::made_ahead`]).
+     ahead: Option<Ahead>,
++    /// Stops the timer that lets go of the unused ones as the spares go ([`Self::aged`]).
++    age: Option<AgeStop>,
+ }
+ 
+ /// The kept pieces no copy holds, and how many are kept in all: idle, held by a copy, or being
+ /// made.
+ struct Kept<P: Platform> {
+     idle: Vec<P::Buffer>,
++    /// The fewest that were idle at once since the last look ([`Self::let_go_unused`]).
++    unused: usize,
+     all: usize,
+     /// One of them is being made ahead ([`Ahead`]).
+     ahead: bool,
+     /// The spares go: no other is made ahead.
+     closed: bool,
++    /// Looks for those no copy took, where they are let go of ([`Spares::aged`]).
++    timer: Option<Arc<AgeTimer>>,
++}
++
++impl<P: Platform> Kept<P> {
++    /// An idle piece, for a copy.
++    fn take(&mut self) -> Option<P::Buffer> {
++        let buffer = self.idle.pop();
++        self.unused = self.unused.min(self.idle.len());
++        buffer
++    }
++
++    /// `buffer` is idle; the KiB of those that are.
++    fn give(&mut self, buffer: P::Buffer) -> u64 {
++        self.idle.push(buffer);
++        if self.all > 1
++            && let Some(timer) = &self.timer
++        {
++            timer.wanted();
++        }
++        self.idle.iter().map(|b| b.length()).sum()
++    }
++
++    /// The idle pieces no copy took since the last look, no longer kept, for the caller to let go
++    /// of with no lock held: all but one of those kept at most, so the next copy finds one.
++    fn let_go_unused(&mut self) -> Vec<P::Buffer> {
++        if self.ahead {
++            return Vec::new();
++        }
++        let unused = self.unused.min(self.all.saturating_sub(1));
++        let gone = self.idle.split_off(self.idle.len() - unused);
++        self.all -= gone.len();
++        self.unused = self.idle.len();
++        gone
++    }
+ }
+ 
+ /// The thread that makes the kept pieces ahead, one at a time ([`Spares::ask_ahead`]), and what
+@@ -14642,8 +14697,7 @@ impl<P: Platform> Piece<P> {
+         };
+         let held = {
+             let mut kept = kept.lock();
+-            kept.idle.push(buffer);
+-            kept.idle.iter().map(|b| b.length()).sum::<u64>()
++            kept.give(buffer)
+         };
+         spares_held(held);
+         None
+@@ -14676,13 +14730,16 @@ impl<P: Platform> Spares<P> {
+         Spares {
+             kept: Arc::new(Mutex::new(Kept {
+                 idle: Vec::new(),
++                unused: 0,
+                 all: 0,
+                 ahead: false,
+                 closed: false,
++                timer: None,
+             })),
+             most: (cap / piece).to_usize(),
+             piece,
+             ahead: None,
++            age: None,
+         }
+     }
+ 
+@@ -14696,6 +14753,34 @@ impl<P: Platform> Spares<P> {
+         self
+     }
+ 
++    /// The spares, the kept pieces that no copy took between two looks, [`UNUSED_LOOK`] apart, let
++    /// go of but for one, on a timer of their own. Where its thread cannot be made they stay, logged.
++    fn aged(mut self, platform: Arc<P>, now: Now) -> Self {
++        let timer = Arc::new(AgeTimer::new(now, UNUSED_LOOK));
++        let kept = Arc::downgrade(&self.kept);
++        let started = timer.start(PIECES_AGE_THREAD, platform, move |now| {
++            let Some(kept) = kept.upgrade() else {
++                return ControlFlow::Break(());
++            };
++            let (gone, more) = {
++                let mut kept = kept.lock();
++                (kept.let_go_unused(), kept.all > 1)
++            };
++            for piece in gone {
++                reims_vgpu_vulkan::answer::count_measure(SPARES_UNUSED);
++                drop(refusing(|| Ok(drop(piece))));
++            }
++            ControlFlow::Continue(more.then(|| now.saturating_add(UNUSED_LOOK)))
++        });
++        if let Err(error) = started {
++            log::warn!("the staged copies' unused pieces are kept: no thread ({error})");
++            return self;
++        }
++        self.kept.lock().timer = Some(Arc::clone(&timer));
++        self.age = Some(AgeStop(timer));
++        self
++    }
++
+     /// Has the kept pieces not yet made made ahead ([`make_ahead`]), where they are made so and
+     /// none is being made.
+     fn ask_ahead(&self, device: &P::Device, timed: &Now) {
+@@ -14731,7 +14816,7 @@ impl<P: Platform> Spares<P> {
+                 break;
+             }
+         }
+-        let buffer = kept.idle.pop()?;
++        let buffer = kept.take()?;
+         Some(Piece {
+             buffer: Some(buffer),
+             home: Some(Arc::downgrade(&self.kept)),
+@@ -14743,7 +14828,7 @@ impl<P: Platform> Spares<P> {
+         if length > self.piece {
+             return None;
+         }
+-        let buffer = self.kept.lock().idle.pop()?;
++        let buffer = self.kept.lock().take()?;
+         Some(Piece {
+             buffer: Some(buffer),
+             home: Some(Arc::downgrade(&self.kept)),
+@@ -14894,13 +14979,16 @@ fn make_ahead<P: Platform>(
+         let held = {
+             let mut kept = kept.lock();
+             more = buffer.is_some() && !kept.closed && kept.all < most;
+-            match buffer {
+-                Some(buffer) => kept.idle.push(buffer),
+-                None => kept.all = kept.all.saturating_sub(1),
+-            }
++            let held = match buffer {
++                Some(buffer) => kept.give(buffer),
++                None => {
++                    kept.all = kept.all.saturating_sub(1);
++                    kept.idle.iter().map(|b| b.length()).sum()
++                }
++            };
+             kept.ahead = more;
+             kept.all += usize::from(more);
+-            kept.idle.iter().map(|b| b.length()).sum::<u64>()
++            held
+         };
+         spares_held(held);
+         made.notify_all();
+@@ -22914,6 +23002,69 @@ pub(super) mod tests {
+         assert_eq!(spares.held(), (vec![piece; 3], 3));
+     }
+ 
++    /// The kept pieces no copy took between two looks go, but one: the fewest idle at once in between,
++    /// so those copies took stay, and the next copy finds one.
++    #[test]
++    fn the_kept_pieces_no_copy_took_go_but_one() {
++        let r = rig(8);
++        let page = r.page;
++        let piece = 2 * page;
++        let spares = Spares::<FakePlatform>::new(4 * piece, piece);
++        let copies = |n: usize| {
++            (spares.pieces(&r.device, &vec![page; n], false, &clock(&r))).expect("pieces")
++        };
++        let look = || spares.kept.lock().let_go_unused().len();
++        give_back(copies(4));
++        assert_eq!(look(), 0, "all taken since the start");
++        give_back(copies(2));
++        assert_eq!((look(), spares.held()), (2, (vec![piece; 2], 2)));
++        let held = copies(1);
++        assert_eq!((look(), spares.held()), (1, (vec![], 1)), "one is a copy's");
++        assert_eq!(look(), 0);
++        give_back(held);
++        assert_eq!((look(), look()), (0, 0), "the last stays");
++        let mark = r.p.call_log().mark();
++        give_back(copies(1));
++        assert!(scratch_made(&r.p.call_log().since(mark)).is_empty());
++        give_back(copies(3));
++        assert_eq!(spares.held(), (vec![piece; 3], 3), "made again");
++    }
++
++    /// The timer of the kept pieces looks [`UNUSED_LOOK`] after more than one is idle, and again while
++    /// more than one is kept; with one left no look is due.
++    #[test]
++    fn the_kept_pieces_timer_sleeps_with_one_left() {
++        use reims_vgpu_vulkan::core::platform::os::Clock as _;
++        let r = rig(8);
++        let piece = 2 * r.page;
++        let platform = Arc::clone(&r.p);
++        let now: Now = Arc::new(move || platform.clock().now_mono());
++        let spares = Spares::<FakePlatform>::new(4 * piece, piece).aged(Arc::clone(&r.p), now);
++        let timer = || spares.age.as_ref().unwrap().0.due_and_passes();
++        let copies = |n: usize| {
++            (spares.pieces(&r.device, &vec![piece; n], false, &clock(&r))).expect("pieces")
++        };
++        let look = |passes: u64| {
++            let period = std::time::Duration::from_nanos(UNUSED_LOOK);
++            r.p.virtual_clock().advance(period);
++            // The next look, if any, is set once the pass has ended.
++            let ended = (0..20_000).any(|_| {
++                std::thread::sleep(std::time::Duration::from_millis(1));
++                timer().1 == passes
++            });
++            assert!(ended, "look {passes} within 20 s");
++        };
++        give_back(copies(1));
++        assert_eq!(timer(), (None, 0), "one kept");
++        give_back(copies(4));
++        assert!(timer().0.is_some());
++        look(1);
++        assert_eq!(spares.held().1, 4, "all were taken");
++        look(2);
++        assert_eq!(spares.held(), (vec![piece], 1));
++        assert_eq!(timer(), (None, 2), "asleep");
++    }
++
+     /// Where the caches' copies are staged, a use whose fill lacks pieces the spares do not hold
+     /// has them made as its command buffer begins with the caches' lock let go of, and reserved
+     /// for its block: the fill takes them, its CPU's bytes in them, and makes none under the lock
+-- 
+2.53.0
+
