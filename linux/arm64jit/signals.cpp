@@ -773,6 +773,17 @@ bool try_each_guest_thread(void (*fn)(GuestThread *, void *), void *arg) {
     for_each_guest_thread(fn, arg);
     return true;
 }
+void forget_guest_key(u64 key) {
+    set_guest_key_destructor(key, 0);
+    const unsigned long susp = 1ul << (kSuspSig - 1);  // (not parked with the lock, as in susp_thread_fini)
+    unsigned long old = 0;
+    syscall(SYS_rt_sigprocmask, SIG_BLOCK, &susp, &old, sizeof susp);
+    {
+        std::lock_guard<std::mutex> l(g_reg_mu);
+        for_each_guest_thread([](GuestThread *t, void *k) { __atomic_store_n(&t->tsd[*(u64 *)k], 0, __ATOMIC_RELAXED); }, &key);
+    }
+    syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old, nullptr, sizeof old);
+}
 void susp_thread_fini(GuestThread &t) {
     // Not parked while the registry's locks are held (GitHub issue #231: a holder parked by a GC's thread_suspend would
     // block that GC's thread_get_state of every thread): a suspension is held off until they are released.

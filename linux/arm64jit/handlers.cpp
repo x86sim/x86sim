@@ -62,10 +62,10 @@ static void h_key_init_np(GuestThread &t, u32 i) {  // int pthread_key_init_np(i
 }
 static void h_key_delete(GuestThread &t, u32 i) {
     const u64 key = t.x(0);
+    if (key >= 256 && key < 766) forget_guest_key(key);  // (before libpthread has it back, and gives it to another thread)
     u64 ints[16] = {key};
     u64 fps[8] = {}; NRet r;
     a64_ncall(g_thunks[i].native, ints, fps, &r);
-    if ((int)r.rax == 0) set_guest_key_destructor(key, 0);
     t.set_x(0, r.rax);
 }
 
