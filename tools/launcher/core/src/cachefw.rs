@@ -12,6 +12,8 @@
 //! cache's copy (linux/arm64jit/host.cpp); only CFBundle and xpc see the files. runtimes/ is never committed.
 use crate::dyldcache::{Cache, CacheImage};
 use anyhow::{Context, Result};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -92,8 +94,10 @@ fn extract(cache: &Cache, runtime: &Path, image: &CacheImage) -> Result<()> {
     let out = runtime.join(image.path.trim_start_matches('/'));
     // write + rename: another device being set up on this runtime never sees a partial file
     let part = PathBuf::from(format!("{}.extract.{}", out.display(), std::process::id()));
-    let r = std::fs::write(&part, cache.extract(image)?)
-        .and_then(|_| std::fs::set_permissions(&part, std::os::unix::fs::PermissionsExt::from_mode(0o755)))
+    // on disk before the runtime is marked as done: after a crash of the host nothing would look at an empty file again
+    let data = cache.extract(image)?;
+    let r = std::fs::File::create(&part)
+        .and_then(|mut f| f.write_all(&data).and_then(|_| f.set_permissions(PermissionsExt::from_mode(0o755))).and_then(|_| f.sync_data()))
         .and_then(|_| std::fs::rename(&part, &out));
     if r.is_err() {
         let _ = std::fs::remove_file(&part);
