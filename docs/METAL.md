@@ -604,6 +604,10 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
 - **Old runtime knobs gone**: `MTLVK_RAYTRACING` (the runtime enables no ray tracing), `METAL2VULKAN_QUEUES` (one
   VkQueue), `MTLVK_MEMO_MB` (the runtime keeps 1,024 compiled contents), `MTLVK_TRIM_IDLE` (no spare command or
   descriptor pools to trim; NVIDIA's command memory stayed at 21 MB through a boot and nine apps).
+- **Idle render targets**: a multisample or depth texture that only passes use, and whose last pass left its texels
+  undefined (`DontCare`, or resolved and not stored), gives its memory back after 30 s without use; the next pass makes
+  it again, at the same index (`Target` in `conn.rs`). An iPhone's screen in four samples with its depth is 80 MB,
+  which an Apple GPU mostly keeps in tile memory alone.
 - **x86Sim's runtime addition**: `Device::forget_idle_contents`, called by mtlvk's trim thread every
   `MTLVK_TRIM_EVERY` s for contents unused `MTLVK_PIPELINE_IDLE` s (default 300) that no live state holds (an ended
   app's pipelines).

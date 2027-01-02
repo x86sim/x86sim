@@ -736,6 +736,7 @@ fn to_host_words(gpu: &[u8], sent: &mut [u8], host: usize) {
 enum Obj {
     Buf(Buffer),
     Tex(Texture),
+    Target(Box<Target>),
     Queue(CommandQueue),
     Event(SharedEvent),
     Lib(Library),
@@ -753,6 +754,45 @@ enum Obj {
     /// aborted metalhostd the same way.
     PsoFailed,
     Dss(DepthStencilState),
+}
+
+/// A multisample or depth texture of its own memory that only render passes use. Once a pass has left its texels
+/// undefined (stored with `DontCare`, or resolved and not stored) and none has used it for a while, its memory goes
+/// (`State::drop_idle_targets`); the next use makes it again, at the same index. Apple's GPUs keep most of these in
+/// tile memory alone; here a screen's colour and depth of four samples take 80 MB.
+struct Target {
+    desc: TextureDescriptor,
+    index: Option<u32>,
+    texture: std::cell::OnceCell<Texture>,
+    used: Cell<std::time::Instant>,
+    /// what it holds nobody may read: the last pass discarded it, and nothing else used it since
+    undefined: Cell<bool>,
+    /// a view of it has its memory too: it stays
+    viewed: Cell<bool>,
+}
+
+impl Target {
+    fn takes(d: &TextureDescriptor) -> bool {
+        d.storage_mode == StorageMode::Private
+            && d.usage.contains(TextureUsage::RENDER_TARGET)
+            && !d.usage.intersects(TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
+            && (d.sample_count > 1 || metal2vulkan::metal::format::is_depth_stencil(d.pixel_format))
+            && (d.depth, d.array_length, d.mipmap_level_count) == (1, 1, 1)
+            && tex_bytes(d) >= 1 << 20
+    }
+
+    fn new(desc: TextureDescriptor, index: Option<u32>, texture: Texture) -> Target {
+        Target { desc, index, texture: texture.into(), used: Cell::new(std::time::Instant::now()), undefined: Cell::new(false), viewed: Cell::new(false) }
+    }
+
+    fn texture(&self, device: &Device) -> Res<&Texture> {
+        self.used.set(std::time::Instant::now());
+        self.undefined.set(false);
+        if self.texture.get().is_none() {
+            let _ = self.texture.set(device.new_texture(&self.desc, self.index).map_err(err("new_texture, again"))?);
+        }
+        Ok(self.texture.get().expect("made above"))
+    }
 }
 
 /// The encoder a command buffer's commands are going into.
@@ -989,7 +1029,7 @@ impl State {
                     buf_bytes += b.length();
                     0
                 }
-                Obj::Tex(_) => 1,
+                Obj::Tex(_) | Obj::Target(_) => 1,
                 Obj::Queue(_) => 2,
                 Obj::Event(_) => 3,
                 Obj::Lib(_) => 4,
@@ -1231,6 +1271,7 @@ impl State {
                 }
                 Ok(t)
             }
+            Some(Obj::Target(t)) => t.texture(&self.device),
             _ => Err(format!("no texture {id:#x}")),
         }
     }
@@ -1250,7 +1291,41 @@ impl State {
                 }
                 let _ = self.tex(id);
             }
+            Some(Obj::Target(t)) => t.undefined.set(false),
             _ => {}
+        }
+    }
+    /// Gives back the memory of the render targets whose texels are undefined and that no command buffer used for `idle`.
+    /// Answers how many bytes that were, about.
+    fn drop_idle_targets(&mut self, idle: std::time::Duration) -> u64 {
+        let mut dropped = 0;
+        for o in self.objs.values_mut() {
+            if let Obj::Target(t) = o {
+                if t.undefined.get() && !t.viewed.get() && t.used.get().elapsed() >= idle && t.texture.take().is_some() {
+                    dropped += tex_bytes(&t.desc);
+                }
+            }
+        }
+        dropped
+    }
+    /// After a pass is decoded: whether each of its targets is undefined once it ran.
+    fn note_discards(&self, colors: &[(u64, u32)], depth: (u64, u32), stencil: (u64, u32)) {
+        let discards = |store: u32| matches!(store_action(store), Ok(StoreAction::DontCare | StoreAction::MultisampleResolve));
+        for &(id, _) in colors {
+            if let Some(Obj::Target(t)) = self.objs.get(&id) {
+                t.undefined.set(colors.iter().filter(|c| c.0 == id).all(|c| discards(c.1)));
+            }
+        }
+        for id in [depth.0, stencil.0] {
+            if let Some(Obj::Target(t)) = self.objs.get(&id) {
+                // a format of both aspects keeps the one the pass does not name
+                let gone = |at: (u64, u32)| at.0 == id && discards(at.1);
+                t.undefined.set(match t.desc.pixel_format {
+                    PixelFormat::Depth16Unorm | PixelFormat::Depth32Float => gone(depth),
+                    PixelFormat::Stencil8 => gone(stencil),
+                    _ => gone(depth) && gone(stencil),
+                });
+            }
         }
     }
     /// A command's bytes (`setBytes`) that hold a mirror's GPU address: the shader can reach that buffer through
@@ -1875,7 +1950,8 @@ impl State {
         let k = if desc.storage_mode == StorageMode::Private { Kind::TexPrivate } else { Kind::TexShared };
         self.kinds.insert(id, (k, tex_bytes(&desc)));
         let rid = t.gpu_resource_id().to_bits();
-        self.objs.insert(id, Obj::Tex(t));
+        let index = self.idx.get(&id).map(|i| i.1);
+        self.objs.insert(id, if Target::takes(&desc) { Obj::Target(Box::new(Target::new(desc, index, t))) } else { Obj::Tex(t) });
         Ok(rid)
     }
 
@@ -2013,6 +2089,10 @@ impl State {
         let (has_swizzle, sw) = (r.u32(), r.u32());
         let t = match self.objs.get(&parent) {
             Some(Obj::Tex(t)) => t.clone(),
+            Some(Obj::Target(t)) => {
+                t.viewed.set(true);
+                t.texture(&self.device)?.clone()
+            }
             _ => return Err(format!("no texture {parent:#x}")),
         };
         let root = *self.proxy_views.get(&parent).unwrap_or(&parent);
@@ -3345,10 +3425,12 @@ impl State {
             self.mark(rt);
             let tex = if t == 0 { None } else { Some(self.tex(t)?.clone()) };
             let resolve = (if rt == 0 { None } else { Some(self.tex(rt)?.clone()) }, rl, rs);
-            Ok(Att { tex, level, slice, plane, load, store, clear, resolve })
+            Ok(Att { id: t, tex, level, slice, plane, load, store, clear, resolve })
         };
         let colors = (0..MAX_COLOR).map(|_| att(c)).collect::<Res<Vec<_>>>()?;
         let (depth, stencil) = (att(c)?, att(c)?);
+        let stored = |a: &Att| (a.id, a.store);
+        self.note_discards(&colors.iter().map(stored).collect::<Vec<_>>(), stored(&depth), stored(&stencil));
         for (i, at) in colors.into_iter().enumerate() {
             if at.tex.is_none() || i >= pass.color_attachments.len() {
                 continue;
@@ -3403,6 +3485,7 @@ enum Bound<'a> {
 
 /// One attachment record of C_RENDER_PASS, its actions still raw (only an attachment with a texture reads them).
 struct Att {
+    id: u64,
     tex: Option<Texture>,
     level: u32,
     slice: u32,
@@ -3414,6 +3497,13 @@ struct Att {
 }
 
 /// Reads one message header, picking up SCM_RIGHTS fds that came with it.
+/// Whether `fd` has something to read, or its end, within `wait`.
+fn readable(fd: RawFd, wait: std::time::Duration) -> bool {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd; an error counts as readable, and the read then says what it is.
+    unsafe { libc::poll(&mut p, 1, wait.as_millis() as i32) != 0 }
+}
+
 fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
     let mut hdr = [0u8; 16];
     let mut got = 0usize;
@@ -3657,6 +3747,8 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
     crate::hang::connected(n, &peer);
     crate::bufstate::indices(true);
     let mut reader = &stream;
+    const SWEEP: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut swept = std::time::Instant::now();
     eprintln!("{} mtlvk: conn{n}: connected ({peer}); {}", log_time(), index_use());
     let closed = |why: String, state: State| {
         let in_flight = crate::hang::in_flight(n);
@@ -3666,6 +3758,13 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
         eprintln!("{} mtlvk: conn{n}: closed ({why}; {peer}; {in_flight} command buffer(s) in flight); {}", log_time(), index_use());
     };
     loop {
+        if !readable(fd, SWEEP) || swept.elapsed() >= SWEEP {
+            swept = std::time::Instant::now();
+            let dropped = state.drop_idle_targets(std::time::Duration::from_secs(30));
+            if dropped > 0 && state.log {
+                eprintln!("mtlvk: conn{n}: {} MB of idle render targets given back", dropped >> 20);
+            }
+        }
         let (hdr, passed) = match recv_header(fd) {
             Ok(h) => h,
             Err(e) => {
@@ -3694,8 +3793,93 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
     }
 }
 
+/// x86Sim: a multisample target a pass resolved and discarded, and its depth, give their memory back when idle, and the
+/// next pass draws into them as before; one a pass stored keeps its texels. At an iPhone's screen size, so the times say
+/// what making the memory again costs the frame that needs it.
+fn selftest_idle_targets(device: &Device) -> Res<()> {
+    const W: u64 = 1206;
+    const H: u64 = 2622;
+    const ROW: u64 = 4864;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let tx = Mutex::new(tx);
+    let mut s = State::new(
+        device.clone(),
+        Arc::new(move |_, _, p| {
+            let _ = tx.lock().unwrap().send(p);
+        }),
+    )?;
+    s.handle(HELLO, &2u32.to_le_bytes(), None);
+    let (shown, color, depth, kept, out, queue) = (0x501u64, 0x502u64, 0x503u64, 0x504u64, 0x505u64, 0x506u64);
+    // id, MTLTextureType, pixel format, samples, usage; all Private
+    for (id, kind, pf, samples, usage) in [(shown, 2u32, 80u32, 1u32, 5u64), (color, 4, 80, 4, 4), (depth, 4, 250, 4, 4), (kept, 4, 80, 4, 4)] {
+        let mut w = Wr::default();
+        w.u64(id).u32(kind).u32(pf).u64(W).u64(H).u64(1).u32(1).u32(samples).u64(1).u64(0x20).u64(usage).u32(0x05040302).u32(1);
+        if Rd::new(&s.handle(TEX_NEW, &w.0, None).unwrap()).i32() != 0 {
+            return Err(format!("idle targets: TEX_NEW {id:#x} failed"));
+        }
+    }
+    let mut w = Wr::default();
+    w.u64(out).u64(ROW * H).u64(0).u64(0).u32(0).u32(0);
+    s.handle(BUF_NEW, &w.0, None);
+    let mut w = Wr::default();
+    w.u64(queue);
+    s.handle(QUEUE_NEW, &w.0, None);
+    // one pass over `target` (load: 1 Load, 2 Clear), resolved into `shown`, then `shown` copied out: its first and last texel
+    let pass = |s: &mut State, target: u64, load: u32, store: u32, bgr: [f64; 3]| -> Res<([u8; 4], [u8; 4], f64)> {
+        let mut p = Wr::default();
+        let mut at = |t: u64, load: u32, store: u32, c: [f64; 4], resolve: u64| {
+            p.u64(t).u32(0).u32(0).u32(0).u32(load).u32(store).u32(0).f64(c[0]).f64(c[1]).f64(c[2]).f64(c[3]).u64(resolve).u32(0).u32(0);
+        };
+        at(target, load, store, [bgr[2], bgr[1], bgr[0], 1.0], shown);
+        (1..MAX_COLOR).for_each(|_| at(0, 0, 0, [0.0; 4], 0));
+        at(depth, 2, 0, [1.0, 0.0, 0.0, 0.0], 0);
+        at(0, 0, 0, [0.0; 4], 0);
+        p.u64(W).u64(H).u64(0).u64(4);
+        let mut copy = Wr::default();
+        copy.u64(shown).u32(0).u32(0).u64(0).u64(0).u64(0).u64(W).u64(H).u64(1).u64(out).u64(0).u64(ROW).u64(ROW * H);
+        let mut cmds = Wr::default();
+        cmds.u32(C_RENDER_PASS).u32(p.0.len() as u32).bytes(&p.0).u32(C_RE_END).u32(0);
+        cmds.u32(C_COPY_TB).u32(copy.0.len() as u32).bytes(&copy.0);
+        let mut w = Wr::default();
+        w.u64(queue).u64(0x507).u32(3).u32(0).bytes(&cmds.0);
+        let t = std::time::Instant::now();
+        s.handle(CB_COMMIT, &w.0, None);
+        let p = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("idle targets completion"))?;
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let mut r = Rd::new(&p);
+        if (r.u64(), r.u32()).1 != 4 {
+            return Err("idle targets: the command buffer failed".into());
+        }
+        let c = s.buf(out)?.contents().ok_or("no contents")?.as_ptr();
+        // SAFETY: both texels lie in the buffer, and the command buffer is complete.
+        let texel = |at: u64| unsafe { std::ptr::read_unaligned(c.add(at as usize) as *const [u8; 4]) };
+        Ok((texel(0), texel((H - 1) * ROW + (W - 1) * 4), ms))
+    };
+    let (red, green, blue) = ([0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]);
+    let of = |c: [u8; 4]| [c[0], c[1], c[2]].map(|v| f64::from(v) / 255.0);
+    // store: 2 MultisampleResolve, 3 StoreAndMultisampleResolve
+    let stored = pass(&mut s, kept, 2, 3, of(blue))?;
+    pass(&mut s, color, 2, 2, of(red))?;
+    let first = pass(&mut s, color, 2, 2, of(red))?;
+    let made = |s: &State, id: u64| matches!(s.objs.get(&id), Some(Obj::Target(t)) if t.texture.get().is_some());
+    let busy = s.drop_idle_targets(std::time::Duration::from_secs(3600));
+    let dropped = s.drop_idle_targets(std::time::Duration::ZERO);
+    let gone = [color, depth, kept].map(|id| !made(&s, id));
+    let again = pass(&mut s, color, 2, 2, of(green))?;
+    let warm = pass(&mut s, color, 2, 2, of(green))?;
+    s.drop_idle_targets(std::time::Duration::ZERO);
+    let loaded = pass(&mut s, kept, 1, 3, of(red))?;
+    println!("idle targets: {} MB given back, a frame {:.1} ms, the one that makes them again {:.1} ms, the next {:.1} ms", dropped >> 20, first.2, again.2, warm.2);
+    let seen = [stored, first, again, warm, loaded].map(|(a, b, _)| [a, b]);
+    if busy != 0 || gone != [true, true, false] || seen != [[blue; 2], [red; 2], [green; 2], [green; 2], [blue; 2]] {
+        return Err(format!("idle targets: {busy} bytes of busy ones dropped, gone {gone:?}, texels {seen:?}"));
+    }
+    Ok(())
+}
+
 /// Exercises the handlers on this GPU the way metalhostd drives them, with a memfd as the app's memory.
 pub fn selftest(device: &Device) -> Res<()> {
+    selftest_idle_targets(device)?;
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
     let mut s = State::new(
