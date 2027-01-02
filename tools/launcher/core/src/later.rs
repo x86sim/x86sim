@@ -9,6 +9,12 @@ use std::path::{Path, PathBuf};
 /// feature id -> its jobs
 pub type Demand = BTreeMap<String, Vec<String>>;
 
+/// Takes a feature's jobs off the list, also where another feature has them too: they are there from the boot
+pub fn at_once(demand: &mut Demand, feature: &str) {
+    let jobs = demand.remove(feature).unwrap_or_default();
+    demand.values_mut().for_each(|d| d.retain(|j| !jobs.contains(j)));
+}
+
 /// Where a boot leaves the job files launchd is not to load yet (it loads all of LaunchDaemons)
 pub fn dir(dev: &Path) -> PathBuf {
     dev.join("LaunchDaemons-later")
@@ -46,6 +52,16 @@ pub fn put_all(dev: &Path, demand: &Demand) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pair needs rapportd from the boot, which "homekit" has too
+    #[test]
+    fn at_once_wins_over_the_other_features() {
+        let mut demand = Demand::from([("homekit".into(), vec!["a.homed".into(), "a.rapportd".into()]), ("sharing".into(), vec!["a.rapportd".into(), "a.wcd".into()])]);
+        at_once(&mut demand, "sharing");
+        assert_eq!(demand, Demand::from([("homekit".into(), vec!["a.homed".into()])]));
+        at_once(&mut demand, "sharing");
+        assert_eq!(demand.len(), 1);
+    }
 
     #[test]
     fn a_shared_job_is_listed_for_both_features() {
