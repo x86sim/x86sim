@@ -65,9 +65,11 @@ pub fn cache_sources(cache: &Cache) -> Vec<Source> {
             let code_bytes = ranges.iter().map(|r| r.1 - r.0).sum();
             let mut ident = h.uuid.map(|u| hex(&u)).unwrap_or_else(|| format!("addr:{:x}", img.addr));
             // the translator reads some of their code as its own: libobjc's _headerForAddress and thread-local variables
-            // (objc.cpp), CoreAudio's HAL functions (audio.cpp), BackBoardServices' UI sensor connect (objc.cpp)
-            const READ_DIFFERENTLY: [&str; 3] = [
+            // (objc.cpp), CoreAudio's HAL functions (audio.cpp), BackBoardServices' UI sensor connect (objc.cpp), what libxpc
+            // tells launchd (xpcpaths.cpp)
+            const READ_DIFFERENTLY: [&str; 4] = [
                 "/usr/lib/libobjc.A.dylib",
+                "/usr/lib/system/libxpc.dylib",
                 "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
                 "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
             ];

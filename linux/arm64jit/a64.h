@@ -251,6 +251,11 @@ void dyld_record_step(GuestThread &t);
 void dyld_owned_step(GuestThread &t);
 // Before main: the memory of the records that have the same address in every process; {0, 0}: none here. For share_same_pages
 std::pair<u64, u64> dyld_records();
+extern std::string g_dyld_path;  // dyld_sim as the guest sees it: <the runtime>/usr/lib/dyld_sim (host.cpp)
+// "svc #0xffcb": libxpc's comparison of a library's path, whether launchd is to know it (xpcpaths.cpp), substituted by MemoryReadCode.
+constexpr u32 kXpcPathSvc = 0xffcb;
+std::optional<u32> xpc_read_code(u64 a);
+void xpc_path_step(GuestThread &t);
 // "svc #0xffe9": libobjc's _headerForAddress entry (objc.cpp), substituted by MemoryReadCode.
 constexpr u32 kObjcHfaSvc = 0xffe9;
 std::optional<u32> objc_hfa_read_code(u64 a);

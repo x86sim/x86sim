@@ -733,6 +733,7 @@ struct Forward final : Dynarmic::A64::UserCallbacks {
         if (auto w = objc_tls_read_code(a)) return w;
         if (auto w = return_patch_read_code(a)) return w;
         if (auto w = audio_read_code(a)) return w;
+        if (auto w = xpc_read_code(a)) return w;
         if (auto w = swifttype_read_code(a)) return w;
         if (auto w = swift_timebase_read_code(a)) return w;
         if (auto w = agdl_read_code(a)) return w;
@@ -1295,6 +1296,7 @@ void GuestThread::CallSVC(uint32_t swi) {
     if (swi == kObjcHfaSvc) { objc_hfa_step(*this); return; }
     if (swi == kAudioEntrySvc) { audio_entry_step(*this, pc0 - 4); return; }
     if (swi == kAudioRegSvc) { audio_register_step(*this); return; }
+    if (swi == kXpcPathSvc) { xpc_path_step(*this); return; }
     if (swi == kSwiftTypeSvc) { swifttype_step(*this); return; }
     if (swi == kAstcSvc) { astc_step(*this); return; }
     if (swi == kLzfseSvcA || swi == kLzfseSvcB) { lzfse_step(*this, swi == kLzfseSvcB); return; }
