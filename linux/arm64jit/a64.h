@@ -290,6 +290,7 @@ std::optional<u32> swifttype_read_code(u64 a);  // swiftscan.cpp: svc at the typ
 void swifttype_step(GuestThread &t);
 u32 device_conf_key_bits();  // host.cpp: hash of <device>/translator.conf's code-shaping settings, 0 without
 const std::string &scratch_dir();  // jitcache.cpp: $X86SIM_SCRATCH, else <real user home>/scratch/x86sim
+std::string jitcache_dir();  // the runtime's translations: $X86SIM_A64_JITCACHE_DIR, else <scratch_dir()>/jitcache
 const std::string &jitcache_cache_file();  // jitcache.cpp: the main dyld cache file
 u32 swift_text_word(u64 a);  // swiftscan.cpp: a code word of the cache, read from its file
 u64 swift_text_find(const u32 *words, const u32 *mask, size_t n);  // swiftscan.cpp: code pattern in libswiftCore
@@ -485,7 +486,7 @@ void native_objc_stats();  // hits/misses into the process log
 std::string unique_tmp_path(const std::string &base);  // collision-free across Linux PID namespaces
 // samepages.cpp: once the process is set up, before any guest code and other thread; `constants`: once its libraries are loaded
 void share_same_pages(bool constants);
-// A file of the phone's with these bytes, the same for every process that asks (samepages.cpp), open for reading; -1: none
+// A file with these bytes, the same for every process of the runtime's phones (samepages.cpp), open for reading; -1: none
 int shared_file(const std::string &name, const std::vector<uint8_t> &bytes);
 void jitcache_prepare(const std::string &cache_path, const std::string &exe);  // read UUID; call before first Jit
 // Speed 14: fixed placement of non-cache Mach-Os (dylibs, bundles, app executables) in the free top of the cache

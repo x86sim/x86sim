@@ -1477,6 +1477,15 @@ pub fn drop_other_images(p: &Paths, keep: &str) {
     drop_images(&p.jc, keep, &translators_in_use(&p.jc));
 }
 
+/// A phone is about to start: empties the folder of the pages that all processes of the runtime's phones share
+/// (linux/arm64jit/samepages.cpp) unless another phone uses them. Those of an updated app fit no process any more. A
+/// process that has a file mapped keeps it.
+pub fn drop_same_pages(jc: &Path) {
+    if translators_in_use(jc).is_empty() {
+        let _ = std::fs::remove_dir_all(jc.join("same"));
+    }
+}
+
 /// The translator each phone running on this cache dir loads into the programs it starts. After an update that is still
 /// the one the phone booted with. launchd_sim's environment names both (its maps do not help: it uses no image itself).
 fn translators_in_use(jc: &Path) -> Vec<key::TranslatorFacts> {
