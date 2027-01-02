@@ -453,7 +453,7 @@ static void vm_map_like(GuestThread &t, u32 i, u64 *ints, int addr_arg, int size
             munmap((void *)a, len4);
             *addrp = saved; ints[flags_arg] = f;
         }
-    }
+    } else if (addrp && (ints[flags_arg] & kOverwrite)) purgeable_forget(*addrp, ints[size_arg]);
     a64_ncall(g_thunks[i].native, ints, fps, &r);
     t.set_x(0, (u32)r.rax);
 }
@@ -481,6 +481,7 @@ static void guest_page_end(GuestThread &t, int addr_reg, int len_reg, const char
 static void h_munmap(GuestThread &t, u32 i) {
     u64 nl;
     guest_page_end(t, 0, 1, "munmap");
+    purgeable_forget(t.x(0), t.x(1));
     if (guard_unmap(t, t.x(0), t.x(1), "munmap", &nl)) {
         if (nl) t.set_x(1, nl); else { t.set_x(0, 0); return; }
     }
@@ -490,6 +491,7 @@ static void h_munmap(GuestThread &t, u32 i) {
 static void h_vm_deallocate(GuestThread &t, u32 i) {
     u64 nl;
     guest_page_end(t, 1, 2, "vm_deallocate");
+    purgeable_forget(t.x(1), t.x(2));
     if (guard_unmap(t, t.x(1), t.x(2), "vm_deallocate", &nl)) {
         if (nl) t.set_x(2, nl); else { t.set_x(0, 0); return; }
     }
@@ -607,6 +609,7 @@ static void h_vm_remap(GuestThread &t, u32 i) {
     u64 ints[16]; load_regs(t, ints);
     u64 sp = t.sp();
     ints[8] = GuestThread::rd<u64>(sp); ints[9] = GuestThread::rd<u64>(sp + 8); ints[10] = GuestThread::rd<uint32_t>(sp + 16);
+    purgeable_shared(ints[6], ints[2]);
     static const bool freeze = [] { const char *e = getenv("X86SIM_A64_REMAP_FREEZE"); return e && *e == '1'; }();
     const u64 src = ints[6] & ~0x3fffull, len = ((ints[6] + ints[2] + 0x3fff) & ~0x3fffull) - src;
     int prot = 0; bool priv = false;
@@ -659,7 +662,12 @@ static void h_mmap(GuestThread &t, u32 i) {
             u64 save0 = ints[0], save3 = ints[3];
             ints[0] = a; ints[3] |= kFixed;
             a64_ncall(g_thunks[i].native, ints, fps, &r);
-            if (r.rax == a) { t.set_x(0, a); return; }
+            if (r.rax == a) {
+                constexpr u64 kSharedAnon = 0x1001, kPurgable = 0x2;  // (a VM_FLAGS_* bit beside the tag, in place of a descriptor)
+                if ((save3 & kSharedAnon) == kSharedAnon && (int)ints[4] > 0 && (ints[4] & kPurgable)) purgeable_mapped(a, len4);
+                t.set_x(0, a);
+                return;
+            }
             munmap((void *)a, len4);
             ints[0] = save0; ints[3] = save3;
         }
@@ -667,10 +675,22 @@ static void h_mmap(GuestThread &t, u32 i) {
     // a fixed anonymous request (bmalloc zeroes and purges ranges by mapping fresh pages over them)
     if ((ints[3] & kFixed) && ints[1] && !(ints[0] & 0xfff)) {
         const u64 len4 = (ints[1] + 0xfff) & ~0xfffull;
+        purgeable_forget(ints[0], len4);
         if (anon_noreserve(ints[0], len4, ints[2], ints[3]) == (void *)ints[0]) { t.set_x(0, ints[0]); return; }
     }
     a64_ncall(g_thunks[i].native, ints, fps, &r);
     t.set_x(0, r.rax);
+}
+// (mach_)vm_purgable_control(task, addr, control, state*), and its trap
+static void h_purgable_control(GuestThread &t, u32 i) {
+    static auto *task_self = (unsigned *)dsym("mach_task_self_");
+    if (task_self && (u32)t.x(0) == *task_self && purgeable_control(t.x(1), (int)t.x(2), (int *)t.x(3))) t.set_x(0, 0);
+    else h_generic(t, i);
+}
+// mach_make_memory_entry[_64](task, size*, addr, prot, handle*, parent)
+static void h_memory_entry(GuestThread &t, u32 i) {
+    if (t.x(1)) purgeable_shared(t.x(2), std::max<u64>(GuestThread::rd<u64>(t.x(1)), 1));
+    h_generic(t, i);
 }
 // mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg | uint rcv_limit)
 static void h_msg_overwrite(GuestThread &t, u32 i) {
@@ -1418,6 +1438,9 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
         {"_vm_remap_new", h_cachelock<h_vm_remap>}, {"_mach_vm_allocate", h_cachelock<h_vm_allocate>},
         {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_munmap}, {"___munmap", h_munmap},
         {"_madvise", h_madvise}, {"___madvise", h_madvise}, {"_mincore", h_mincore},
+        {"_mach_vm_purgable_control", h_purgable_control}, {"_vm_purgable_control", h_purgable_control},
+        {"__kernelrpc_mach_vm_purgable_control_trap", h_purgable_control},
+        {"_mach_make_memory_entry_64", h_memory_entry}, {"_mach_make_memory_entry", h_memory_entry},
         {"_mach_vm_behavior_set", h_behavior_set}, {"_vm_behavior_set", h_behavior_set},
         {"_mach_vm_deallocate", h_vm_deallocate}, {"_vm_deallocate", h_vm_deallocate}, {"___mmap", h_cachelock<h_mmap>},
         {"_mprotect", h_cachelock<h_generic>}, {"___mprotect", h_cachelock<h_generic>},
