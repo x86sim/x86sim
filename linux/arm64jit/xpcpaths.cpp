@@ -18,7 +18,7 @@ namespace a64 {
 namespace {
 // mov x1, x24 ("/usr/lib"); mov w2, #8; bl strncmp; cbz w0, skip; mov x0, x27; mov x1, x25 ("/usr/local/lib"); mov w2, #14
 constexpr u32 kBefore[] = {0xaa1b03e0u, 0xaa1803e1u, 0x52800102u}, kAfter[] = {0x340004c0u, 0xaa1b03e0u, 0xaa1903e1u, 0x528001c2u};
-constexpr char kTable[] = "xpc-frameworks.1";  // (another number with every change of what is in it)
+std::string table_name() { return "xpc-frameworks.1." + cache_uuid(); }  // (another number with every change of what is in it)
 
 u64 name_hash(std::string_view s) {
     u64 h = 0xcbf29ce484222325ull;
@@ -37,7 +37,7 @@ const std::string &library_dir() {
 const std::vector<u64> &service_frameworks() {
     static const std::vector<u64> table = [] {
         std::vector<u64> t;
-        if (const int fd = open_shared(kTable); fd >= 0) {
+        if (const int fd = open_shared(table_name()); fd >= 0) {
             struct stat st;
             if (fstat(fd, &st) == 0) t.resize(st.st_size / 8);
             if (pread(fd, t.data(), t.size() * 8, 0) != (ssize_t)(t.size() * 8) || !std::is_sorted(t.begin(), t.end())) t.clear();
@@ -54,7 +54,7 @@ const std::vector<u64> &service_frameworks() {
             closedir(d);
         }
         std::sort(t.begin(), t.end());
-        publish_shared(kTable, t.data(), t.size() * 8);
+        publish_shared(table_name(), t.data(), t.size() * 8);
         return t;
     }();
     return table;

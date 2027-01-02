@@ -440,7 +440,8 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 bool g_place_records = false;
 namespace {
 constexpr u64 kRecordsMax = 1u << 20;
-constexpr char kRecordTable[] = "loader-records.1";  // (another number with every change of RecordAt or of where the records are)
+// (another number with every change of RecordAt or of where the records are)
+std::string record_table() { return "loader-records.1." + cache_uuid(); }
 struct RecordAt { u64 mh; uint32_t size, off; };
 u64 g_record_call = 0, g_record_owned = 0, g_records = 0;
 bool g_placing = false;                 // new records may still get a place
@@ -478,7 +479,7 @@ void open_records() {
     if (p != at) { munmap(p, kRecordsMax); return; }
     prctl(0x53564d41 /* PR_SET_VMA */, 0 /* ANON_NAME */, (unsigned long)p, kRecordsMax, (unsigned long)"a64:records");
     g_records = (u64)p, g_placing = true;
-    const int fd = open_shared(kRecordTable);
+    const int fd = open_shared(record_table());
     struct stat st;
     if (fd < 0) return;
     if (fstat(fd, &st) == 0) g_record_table.resize(st.st_size / sizeof(RecordAt));
@@ -524,7 +525,7 @@ void write_record_table() {
     uint32_t off = 0;
     for (RecordAt &r : found) r.off = off, off = (off + r.size + 15) & ~15u;
     std::sort(found.begin(), found.end(), [](const RecordAt &a, const RecordAt &b) { return a.mh < b.mh; });
-    if (!found.empty()) publish_shared(kRecordTable, found.data(), found.size() * sizeof(RecordAt));
+    if (!found.empty()) publish_shared(record_table(), found.data(), found.size() * sizeof(RecordAt));
 }
 }  // namespace
 

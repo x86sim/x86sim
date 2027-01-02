@@ -505,6 +505,7 @@ void share_same_pages(bool constants);
 // none yet
 bool shares_files();  // whether there is that folder: not if sharing is turned off, or this process's addresses are its own
 int open_shared(const std::string &name);
+std::string cache_uuid();  // the dyld cache's, in hex, for a name of what fits only one runtime: two may have one folder (jitcache.cpp)
 void publish_shared(const std::string &name, const void *bytes, size_t size);
 // One with these bytes, the same for every process that asks, open for reading; -1: none
 int shared_file(const std::string &name, const std::vector<uint8_t> &bytes);

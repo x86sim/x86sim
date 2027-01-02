@@ -355,6 +355,12 @@ static unsigned long long recorded_hash(const std::string &path, unsigned long l
     return read();
 }
 
+std::string cache_uuid() {
+    char hex[33];
+    for (int i = 0; i < 16; i++) sprintf(hex + 2 * i, "%02x", g_uuid[i]);
+    return hex;
+}
+
 void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
     // Speed 7: FastDispatch table per process: 256K entries (4 MB) for apps and backboardd, whose hot sets need it;
     // 64K (1 MB) for daemons. With 16K a phone's first minute took 1.7 s more CPU (32 instead of 30), and held as much after
