@@ -192,7 +192,7 @@ After `.gitmodules` changes in an existing checkout run `git submodule sync --re
 darling's `src/external/dynarmic` (not built: `WITH_DYNARMIC`) and `xcbuild` (its `add_subdirectory` is commented out),
 the Swift overlays' sources (`swift-foundation`, `swift-cmark`, `swift-crypto`, `swift-log`, `swift-runtime`, `swift-runtime-headers`,
 `OpenSwiftUI`, `OpenAttributeGraph`, `OpenCombine`, `OpenCoreGraphics`, `OpenObservation`, `OpenRenderBox`,
-`swift-system`, `swift-argument-parser`) and darling-swift's AssetKit vendor dir, `Quesa` (QuickDraw 3D, built only for `DARLING_PPC`), darling-metal's `deps/indium` (Metal is off), darling-nghttp2's `third-party`
+`swift-system`, `swift-argument-parser`, `GRDB.swift`) and darling-swift's AssetKit vendor dir, `Quesa` (QuickDraw 3D, built only for `DARLING_PPC`), darling-metal's `deps/indium` (Metal is off), darling-nghttp2's `third-party`
 (only `lib/` is built), and dynarmic's `catch`, `biscuit`, `oaknut` and zydis's own `zycore` (tests off; x86-64 only).
 
 `build/darling-options.sh` gives Darling's CMake options (the Makefile and the release build use it). Nothing in
@@ -284,7 +284,7 @@ Points to know:
   file is a 132-byte pointer and Darling's build fails unpacking it ("File format not recognized").
 - New upstream submodules point at their upstreams (Chess, iterm, moira, multiversal, OpenSwiftUI,
   OpenAttributeGraph, OpenRenderBox, OpenObservation, OpenCoreGraphics, swift-log, swift-runtime, swift-runtime-headers,
-  darling-speexdsp: CoreAudio's voice processing unit). darling's
+  darling-speexdsp: CoreAudio's voice processing unit, darling-openblas: Accelerate's BLAS and LAPACK). darling's
   `src/external/dynarmic` (not built: `WITH_DYNARMIC` is off) pins darlinghq/dynarmic's d81542f3, our dynarmic plus
   three commits that route LSE atomics through a compare-exchange callback; it is on x86sim/dynarmic's `darling`
   branch, not merged into `x86sim` (arm64jit's code generation and JIT cache would change with it).
