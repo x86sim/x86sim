@@ -1067,7 +1067,7 @@ impl Boot {
         let mut demand = if all_loaded { Default::default() } else { f.demand.clone() };
         // a watch's messages come without an app on the phone asking for anything
         if crate::pairs::boot_pair(&crate::pairs::list(), &sim_var(&sim_env(dev), "SIMULATOR_UDID")).is_some() {
-            demand.remove("sharing");
+            crate::later::at_once(&mut demand, "sharing");
         }
         demand.values_mut().for_each(|d| d.retain(|j| jobs.contains(j)));
         demand.retain(|_, d| !d.is_empty());
