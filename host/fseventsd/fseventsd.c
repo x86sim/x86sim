@@ -175,7 +175,7 @@ static int nwatches;
 struct hist { uint64_t id, t; uint32_t flags; const char* path; };
 static uint64_t hist_floor; // events with ids up to this were dropped from the history
 static FILE* histf;
-static int hist_lines;
+static int hist_lines, hist_most = 2 * HISTORY_MAX; // lines in the file, and how many it may have before it is cut
 static struct { char* path; uint32_t flags; } last_event;
 
 // per-path accumulated flags (fseventsd's in-memory buffer)
@@ -194,8 +194,10 @@ static void save_state(void)
 	if (!f)
 		return;
 	fprintf(f, "%llu %llu %s\n", (unsigned long long)cur_id, (unsigned long long)hist_floor, home_uuid);
-	fclose(f);
-	rename(q, p);
+	if (fclose(f) != 0) // (a full disk: the one before stays)
+		unlink(q);
+	else
+		rename(q, p);
 }
 
 static FILE* hist_open(void)
@@ -258,8 +260,13 @@ static void hist_drop(uint64_t upto)
 		fprintf(f, "%llu %x %llu %s\n", (unsigned long long)h.id, h.flags, (unsigned long long)h.t, h.path);
 		lines++;
 	}
-	if (fclose(f) != 0)
+	const int bad = ferror(f);
+	if (fclose(f) != 0 || bad) { // a full disk: again after a while, not at each event
+		unlink(q);
+		hist_most = hist_lines + HISTORY_MAX / 10;
 		return;
+	}
+	hist_most = 2 * HISTORY_MAX;
 	hist_floor = dropped;
 	rename(q, p);
 	if (histf)
@@ -272,7 +279,7 @@ static void hist_drop(uint64_t upto)
 // no more than HISTORY_MAX events, once there are twice as many
 static void hist_trim(void)
 {
-	if (hist_lines <= 2 * HISTORY_MAX)
+	if (hist_lines <= hist_most)
 		return;
 	struct hist h = { 0 };
 	FILE* f = hist_open();
@@ -1075,6 +1082,8 @@ static void replay(struct stream* s)
 			if (n == cap)
 				ev = realloc(ev, (cap *= 2) * sizeof *ev);
 		}
+	// all of them first, then those of one path become one: looking each up among the others took ten seconds for a full history
+	const int first = n;
 	struct hist h;
 	for (FILE* f = hist_open(); hist_next(f, &h);) {
 		if (h.id <= s->since)
@@ -1082,23 +1091,31 @@ static void replay(struct stream* s)
 		const char* p = stream_path(s, h.path, file, buf, sizeof buf);
 		if (!p)
 			continue;
-		int k;
-		for (k = 0; k < n; k++)
-			if (strcmp(ev[k].path, p) == 0)
-				break;
-		if (k == n) {
-			if (n == cap)
-				ev = realloc(ev, (cap *= 2) * sizeof *ev);
-			ev[n++] = (struct ev){ 0, 0, strdup(p), 0, 0 };
-			if (file)
-				item_ids(h.path, &ev[n - 1].ino, &ev[n - 1].docid);
-		}
-		ev[k].flags |= file ? h.flags : 0;
-		if (h.id > ev[k].id)
-			ev[k].id = h.id;
+		if (n == cap)
+			ev = realloc(ev, (cap *= 2) * sizeof *ev);
+		ev[n++] = (struct ev){ h.id, file ? h.flags : 0, strdup(p), 0, 0 };
 		if (h.id > maxid)
 			maxid = h.id;
 	}
+	qsort(ev + first, n - first, sizeof *ev, evcmp_path);
+	int k = first;
+	for (int i = first; i < n; i++) {
+		if (k > first && strcmp(ev[k - 1].path, ev[i].path) == 0) {
+			ev[k - 1].flags |= ev[i].flags;
+			if (ev[i].id > ev[k - 1].id)
+				ev[k - 1].id = ev[i].id;
+			free(ev[i].path);
+			continue;
+		}
+		ev[k] = ev[i];
+		if (file) {
+			char whole[2049]; // (a stream relative to the device has its paths without the first slash)
+			snprintf(whole, sizeof whole, "%s%s", s->dev ? "/" : "", ev[k].path);
+			item_ids(whole, &ev[k].ino, &ev[k].docid);
+		}
+		k++;
+	}
+	n = k;
 	qsort(ev, n, sizeof *ev, evcmp_path);
 	int ok = !n || send_events(s, ev, n);
 	for (int i = 0; i < n; i++)
