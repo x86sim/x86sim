@@ -1426,7 +1426,7 @@ static bool drop_file_pages(int pm, u64 a, u64 b) {
     constexpr u64 kFile = 1u << 2, kPresent = 1u << 3, kSwapped = 1u << 4;  // PAGE_IS_* (linux/fs.h)
     constexpr unsigned long kScan = 0xc0606610;  // PAGEMAP_SCAN = _IOWR('f', 16, struct pm_scan_arg)
     static bool unsupported;
-    static union { PmRegion region[256]; u64 entry[0x200]; } buf;
+    union { PmRegion region[64]; u64 entry[192]; } buf;
     u64 from = a;
     auto keep = [&](u64 s, u64 e) {
         if (s > from) madvise((void *)from, s - from, MADV_DONTNEED);
@@ -1434,7 +1434,7 @@ static bool drop_file_pages(int pm, u64 a, u64 b) {
     };
     for (u64 s = a; s < b;) {
         if (!unsupported) {
-            PmScanArg arg{sizeof(PmScanArg), 0, s, b, 0, (u64)buf.region, 256, 0, kFile, kFile, kPresent | kSwapped, kPresent};
+            PmScanArg arg{sizeof(PmScanArg), 0, s, b, 0, (u64)buf.region, std::size(buf.region), 0, kFile, kFile, kPresent | kSwapped, kPresent};
             const long n = ioctl(pm, kScan, &arg);
             if (n < 0 && errno != ENOTTY && errno != EINVAL && errno != EOPNOTSUPP) return false;
             if (n >= 0) {
@@ -1445,7 +1445,7 @@ static bool drop_file_pages(int pm, u64 a, u64 b) {
             }
             unsupported = true;
         }
-        const u64 n = std::min<u64>((b - s) >> 12, 0x200);
+        const u64 n = std::min<u64>((b - s) >> 12, std::size(buf.entry));
         if (pread(pm, buf.entry, n * 8, (off_t)(s >> 12) * 8) != (ssize_t)(n * 8)) return false;
         for (u64 i = 0; i < n; i++)
             if ((buf.entry[i] >> 62) && !(buf.entry[i] >> 61 & 1)) keep(s + (i << 12), s + ((i + 1) << 12));
@@ -1456,6 +1456,7 @@ static bool drop_file_pages(int pm, u64 a, u64 b) {
 }
 std::shared_mutex g_cache_prot_mu;
 bool with_shared_code_lock(void (*fn)(void *), void *arg);  // jit.cpp
+void drop_interpreted_counts();
 static long rss_file_kb() {
     long v = -1;
     if (FILE *f = fopen("/proc/self/status", "r")) {
@@ -1698,6 +1699,8 @@ static void heap_trim(double cpu_ms) {
     static double trimmed_at = 0;
     if (cpu_ms - trimmed_at < kHeapTrimCpu) return;
     Dynarmic::A64::Jit::DropScratch();
+    // What ran once at the start, 32 KB. Only then: blocks that run now and again would never be counted to their translation.
+    if (!trimmed_at) drop_interpreted_counts();
     dyld_scan_forget();
     gheap_trim();
     malloc_trim(0);
