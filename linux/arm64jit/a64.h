@@ -525,6 +525,7 @@ int stub_fd_for_path(const char *path);  // open() redirect: a dup of the stub d
 const char *stub_path_for_fd(int fd);    // F_GETPATH for a stub dylib open on fd (its real copy), or nullptr
 
 void set_guest_key_destructor(u64 key, u64 guest_dtor);  // pthread keys (handlers.cpp, jit.cpp)
+void forget_guest_key(u64 key);  // its destructor, and its value in every thread: one made anew starts with NULL (signals.cpp)
 
 // misc
 void guest_backtrace(GuestThread &t);  // frame-pointer chain to the log (jit.cpp)
