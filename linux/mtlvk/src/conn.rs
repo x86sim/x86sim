@@ -477,14 +477,90 @@ struct Mirror {
     len: usize,
     /// x86Sim: what the GPU's copy holds of the host's bytes, as `to_gpu` gave them or `to_host` brought them back
     /// (MTLVK_MIRROR_CHANGED): `to_host` keeps the words where the GPU's copy differs from it, `to_gpu` stores those
-    /// where the host's do. Empty until the first `to_gpu`.
-    sent: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// where the host's do. Empty until the first `to_gpu`, and again once idle (`forget_idle_copies`).
+    sent: Arc<Mutex<Sent>>,
+}
+
+struct Sent {
+    bytes: Vec<u8>,
+    used: std::time::Instant,
+}
+
+/// Every mirror's `sent`, for `forget_idle_copies`.
+static SENT: Mutex<Vec<std::sync::Weak<Mutex<Sent>>>> = Mutex::new(Vec::new());
+
+/// Drops the `sent` of every mirror no command buffer has used for `idle` and none holds (each in flight has a clone
+/// of its mirrors): the GPU's copy has the same bytes then, and the next command buffer makes it again
+/// (`Mirror::to_gpu`, `Mirror::keep_sent`). Answers the bytes dropped.
+pub fn forget_idle_copies(idle: std::time::Duration) -> usize {
+    let mut dropped = 0;
+    SENT.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| {
+        let Some(sent) = w.upgrade() else { return false };
+        // the State's and this one
+        if Arc::strong_count(&sent) == 2 {
+            if let Ok(mut s) = sent.try_lock() {
+                if s.used.elapsed() >= idle {
+                    dropped += std::mem::take(&mut s.bytes).len();
+                }
+            }
+        }
+        true
+    });
+    dropped
 }
 
 /// x86Sim: the unit `Mirror::to_host` compares (a cache line); in one that changed, the 4-byte words that did are stored.
 const MIRROR_CHUNK: usize = 64;
 
 impl Mirror {
+    fn new(buffer: Buffer, map: Arc<Mapping>, ptr: usize, len: usize) -> Mirror {
+        let sent = Arc::new(Mutex::new(Sent { bytes: Vec::new(), used: std::time::Instant::now() }));
+        SENT.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&sent));
+        Mirror { buffer, _map: map, ptr, len, sent }
+    }
+
+    fn sent(&self) -> std::sync::MutexGuard<'_, Sent> {
+        let mut s = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        s.used = std::time::Instant::now();
+        s
+    }
+
+    /// Before a command buffer that writes the mirror with no `to_gpu` ahead of it (a screen's copy back): `to_host`
+    /// must know what the GPU's copy held before. Nothing is in flight where `sent` was dropped, so it holds that now.
+    /// `self` is the command buffer's own clone: once a `forget_idle_copies` under way has ended, none drops `sent`.
+    fn keep_sent(&self) {
+        let Some(c) = self.buffer.contents().filter(|_| *MIRROR_CHANGED) else { return };
+        drop(SENT.lock());
+        // locked: a command buffer in flight is copying back, and has it
+        let Ok(mut sent) = self.sent.try_lock() else { return };
+        if sent.bytes.len() != self.len {
+            // SAFETY: the GPU buffer's `len` bytes, which no command buffer writes now.
+            sent.bytes = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) }.to_vec();
+        }
+    }
+
+    /// A CPU write (`write`) into `range` of the GPU's copy outside a command buffer: a `replaceRegion` of a texture
+    /// over the buffer. The guest's own writes there go in first, so what `write` changes is known from them, and it
+    /// reaches the host pages at once: the next `to_gpu` would put the old bytes back over it.
+    fn cpu_write<T>(&self, range: std::ops::Range<usize>, write: impl FnOnce() -> T) -> T {
+        let range = range.start.min(self.len)..range.end.min(self.len);
+        let Some(c) = self.buffer.contents().filter(|_| *MIRROR_CHANGED && !range.is_empty()) else {
+            self.to_gpu();
+            let done = write();
+            self.to_host();
+            return done;
+        };
+        let (host, gpu) = (self.ptr + range.start, c.as_ptr() as usize + range.start);
+        self.keep_sent();
+        to_gpu_range(host, &mut self.sent().bytes[range.clone()], gpu);
+        // not under the lock: `write` may wait for a command buffer, and another's completion for `sent`
+        let done = write();
+        // SAFETY: `range` of the GPU buffer's bytes; the host pages are written only through raw stores.
+        let gpu = unsafe { std::slice::from_raw_parts(gpu as *const u8, range.len()) };
+        to_host_range(gpu, &mut self.sent().bytes[range], host);
+        done
+    }
+
     fn to_gpu(&self) {
         let Some(c) = self.buffer.contents() else { return };
         if !*MIRROR_CHANGED {
@@ -494,7 +570,8 @@ impl Mirror {
         }
         // The host pages are shared with guest processes that may write them while this runs: they are read once,
         // into `sent`, and the GPU gets that same copy, so the two agree byte for byte.
-        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.sent();
+        let sent = &mut guard.bytes;
         if sent.len() == self.len {
             // x86Sim (#733): after the first copy only the words the guest's CPU changed since the last one go to the
             // GPU. A whole copy put the host's bytes back over what an earlier command buffer, still running or not
@@ -536,8 +613,8 @@ impl Mirror {
     /// the CPU was filling (the wallpaper, an icon) lost those writes and showed black or nothing.
     fn to_host(&self) {
         let Some(c) = self.buffer.contents() else { return };
-        let sent = if *MIRROR_CHANGED { Some(self.sent.lock().unwrap_or_else(|e| e.into_inner())) } else { None };
-        let Some(mut sent) = sent.filter(|s| s.len() == self.len) else {
+        let sent = if *MIRROR_CHANGED { Some(self.sent()) } else { None };
+        let Some(mut sent) = sent.filter(|s| s.bytes.len() == self.len) else {
             // SAFETY: both ranges are `len` bytes of live mappings.
             unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
             return;
@@ -547,7 +624,7 @@ impl Mirror {
         // x86Sim: on this thread alone. An iPhone's screen comes through here at every frame, 12.7 MB, and the work is
         // bound by memory: it takes 1.9 ms of processor time, where four threads going word by word took 4.7 and were
         // 0.1 ms sooner done.
-        to_host_range(gpu, &mut sent, self.ptr);
+        to_host_range(gpu, &mut sent.bytes, self.ptr);
     }
 }
 
@@ -747,6 +824,14 @@ fn bytes_hash(bytes: &[u8]) -> u64 {
     })
 }
 
+/// A texture's place in a buffer: the buffer's id, and the texture's offset and bytes per row there.
+#[derive(Clone, Copy)]
+struct Over {
+    buf: u64,
+    offset: u64,
+    bpr: u64,
+}
+
 /// A VRAM render target's surface: memfd (dev, inode, offset of the plane), bytes per row, width, height, pixel format.
 type VramKey = (u64, u64, u64, u64, u64, u64, u32);
 
@@ -784,8 +869,8 @@ pub struct State {
     /// x86Sim: the host-written proxies (`Proxy::host_written`) the command buffer's commands read, checked for a
     /// change of their surface's bytes at its commit
     read_proxies: RefCell<std::collections::HashSet<u64>>,
-    /// A texture over a buffer (`tex_new_buf`, not a VRAM proxy) and its views: the buffer's id.
-    over: HashMap<u64, u64>,
+    /// A texture over a buffer (`tex_new_buf`, not a VRAM proxy) and its views: where its rows lie.
+    over: HashMap<u64, Over>,
     /// Each mirror's GPU address range (start -> (end, buffer id)): an address in a command's bytes (`setBytes`)
     /// counts as a reach of its mirror (`reach_in_bytes`).
     mirror_spans: std::collections::BTreeMap<u64, (u64, u64)>,
@@ -1137,8 +1222,8 @@ impl State {
     fn tex(&self, id: u64) -> Res<&Texture> {
         match self.objs.get(&id) {
             Some(Obj::Tex(t)) => {
-                if let Some(&buf) = self.over.get(&id) {
-                    self.touched.borrow_mut().insert(buf);
+                if let Some(over) = self.over.get(&id) {
+                    self.touched.borrow_mut().insert(over.buf);
                 }
                 let root = *self.proxy_views.get(&id).unwrap_or(&id);
                 if self.proxies.get(&root).is_some_and(|p| p.host_written) {
@@ -1650,7 +1735,7 @@ impl State {
             }
         }
         let b = own_buffer(&self.device, length)?;
-        let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize, sent: Default::default() };
+        let m = Mirror::new(b.clone(), map, ptr as usize, length as usize);
         m.to_gpu();
         self.objs.insert(id, Obj::Buf(b));
         self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
@@ -1917,7 +2002,7 @@ impl State {
         let rid = t.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
-        self.over.insert(id, buf);
+        self.over.insert(id, Over { buf, offset, bpr });
         Ok(rid)
     }
 
@@ -1934,8 +2019,8 @@ impl State {
         if self.proxies.contains_key(&root) {
             self.proxy_views.insert(id, root);
         }
-        if let Some(&buf) = self.over.get(&parent) {
-            self.over.insert(id, buf);
+        if let Some(&over) = self.over.get(&parent) {
+            self.over.insert(id, over);
         }
         let pf = PixelFormat::try_from(pf).map_err(err("pixel format"))?;
         let tt = TextureType::try_from(ttype).map_err(err("texture type"))?;
@@ -2157,7 +2242,7 @@ impl State {
             let n = format!("{}/{id:x}-f{}-{}x{}-bpr{bpr}-l{level}.raw", dir.to_string_lossy(), t.descriptor().pixel_format.as_raw(), region.size[0], region.size[1]);
             let _ = std::fs::write(n, data);
         }
-        match t.replace_region(region, level, slice, HostBytes::from(data), bpr, bpi) {
+        let replace = || match t.replace_region(region, level, slice, HostBytes::from(data), bpr, bpi) {
             Ok(()) => Ok(()),
             Err(e) => {
                 if self.log {
@@ -2172,6 +2257,15 @@ impl State {
                 let layout = BufferLayout { offset: 0, bytes_per_row: bpr, bytes_per_image: bpi };
                 self.helper_blit(|enc| enc.copy_from_buffer(&staging, layout, region.size, &t, place(slice as u64, level as u64, region.origin)))
             }
+        };
+        // over a mirror the bytes go into the GPU's copy; such a texture has one level, and no compressed format
+        match self.over.get(&id).and_then(|o| Some((o, self.mirrors.get(&o.buf)?.clone()))) {
+            Some((o, m)) => {
+                let (y, rows) = (region.origin[1] as u64, region.size[1] as u64);
+                let row = |y: u64| (o.offset + y * o.bpr) as usize;
+                m.cpu_write(row(y)..row(y + rows), replace)
+            }
+            None => replace(),
         }
     }
 
@@ -2465,6 +2559,9 @@ impl State {
         let up_ms = t_up.elapsed().as_secs_f64() * 1000.0;
         let down: std::collections::HashSet<u64> = touched.iter().chain(copied_back.iter()).copied().collect();
         let mirrors_down: Vec<Mirror> = if self.mirror_all() { mirrors.clone() } else { down.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect() };
+        for m in &mirrors_down {
+            m.keep_sent();
+        }
         let down_mb = mirrors_down.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2476,7 +2573,7 @@ impl State {
                 .filter_map(|id| self.mirrors.get(id).map(|m| (id, m.len)))
                 .filter(|&(_, len)| len >= 1 << 20)
                 .map(|(id, len)| {
-                    let textures = self.over.iter().filter(|(_, b)| *b == id).count();
+                    let textures = self.over.values().filter(|o| o.buf == *id).count();
                     format!("{id:#x}:{:.1}MB/{textures}tex", len as f64 / 1048576.0)
                 })
                 .collect();
@@ -3780,6 +3877,15 @@ pub fn selftest(device: &Device) -> Res<()> {
         let mut w = Wr::default();
         w.u64(0x103);
         s.handle(QUEUE_NEW, &w.0, None);
+        // idle since the mirror's first copy; the CPU then writes the pad, which the copy back must leave alone (a
+        // client that reports what it reaches: nothing is copied to the GPU before it)
+        if *MIRROR_CHANGED && s.mirrors.contains_key(&0x101) && forget_idle_copies(std::time::Duration::ZERO) < bytes {
+            return Err("stride: an idle mirror kept its second copy".into());
+        }
+        let reported = std::mem::replace(&mut s.reach_reported, true);
+        // (MTLVK_MIRROR_CHANGED=0 copies the whole mirror back, over such writes)
+        let pad = if *MIRROR_CHANGED { 0xCE } else { 0xCD };
+        (0..H).for_each(|y| surf[(y * BPR + TIGHT) as usize..][..PAD as usize].fill(pad));
         // Clear the (proxied) texture to opaque red in BGRA = (0, 0, 255, 255)
         let mut pass = Wr::default();
         for i in 0..MAX_COLOR {
@@ -3795,6 +3901,7 @@ pub fn selftest(device: &Device) -> Res<()> {
         let mut w = Wr::default();
         w.u64(0x103).u64(0x11).u32(1).u32(0).bytes(&cmds.0);
         s.handle(CB_COMMIT, &w.0, None);
+        s.reach_reported = reported;
         let (op, p) = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("stride completion"))?;
         let mut r = Rd::new(&p);
         let (cb, status, error) = (r.u64(), r.u32(), r.u32());
@@ -3818,7 +3925,7 @@ pub fn selftest(device: &Device) -> Res<()> {
                 }
             }
             for p in 0..PAD {
-                if surf[row + TIGHT as usize + p as usize] != 0xCD {
+                if surf[row + TIGHT as usize + p as usize] != pad {
                     bad_pad += 1;
                 }
             }
@@ -3951,8 +4058,10 @@ pub fn selftest(device: &Device) -> Res<()> {
         }
         println!("IOSurface sampled texture refresh ok");
     }
-    selftest_mirror_merge(device)?;
+    selftest_mirror_merge(device, false)?;
+    selftest_mirror_merge(device, true)?;
     selftest_mirror_overlap(device)?;
+    selftest_mirror_replace(device)?;
     selftest_shared_samplers(device, &mut s)
 }
 
@@ -3960,7 +4069,7 @@ pub fn selftest(device: &Device) -> Res<()> {
 /// and keeps what the guest's CPU wrote to the pages while the command buffer ran, in other cache lines, in the same
 /// cache line as a GPU write, and in a last line shorter than 64 bytes. The command buffer waits on an event the
 /// test signals after its CPU writes, so they land between the copy to the GPU and the copy back.
-fn selftest_mirror_merge(device: &Device) -> Res<()> {
+fn selftest_mirror_merge(device: &Device, idle: bool) -> Res<()> {
     const LEN: usize = 4096 + 20;
     // (start, end) of what each side writes; the GPU's fills are 4-byte aligned, as vkCmdFillBuffer needs
     const GPU: [(usize, usize); 3] = [(64, 80), (1024, 2048), (4100, LEN)];
@@ -3988,6 +4097,9 @@ fn selftest_mirror_merge(device: &Device) -> Res<()> {
     let rep = s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(libc::dup(memfd)) })).unwrap();
     if Rd::new(&rep).i32() != 0 || !s.mirrors.contains_key(&0x301) {
         return Err("mirror merge: BUF_NEW did not make a mirror".into());
+    }
+    if idle && *MIRROR_CHANGED && forget_idle_copies(std::time::Duration::ZERO) < LEN {
+        return Err("mirror merge: an idle mirror kept its second copy".into());
     }
     let mut w = Wr::default();
     w.u64(0x302);
@@ -4132,6 +4244,87 @@ fn selftest_mirror_overlap(device: &Device) -> Res<()> {
     println!("mirror overlap: statuses {statuses:?}, first's bytes lost {lost_a}, second's lost {lost_b}, others changed {other}");
     if statuses.iter().any(|&st| st != 4) || lost_a + lost_b + other != 0 {
         return Err(format!("mirror overlap: statuses {statuses:?}, {lost_a} of the first's and {lost_b} of the second's bytes lost, {other} others changed"));
+    }
+    Ok(())
+}
+
+/// x86Sim: `replaceRegion` of a texture over a mirror reaches the GPU and the buffer's host pages, and so do the CPU's
+/// own writes before it, with the mirror's second copy there and gone. The CPU wrote some of the rows too, and the
+/// region's bytes are either new or what the GPU's copy held all along.
+fn selftest_mirror_replace(device: &Device) -> Res<()> {
+    const ROW: usize = 256;
+    const LEN: usize = 64 * ROW;
+    for (idle, new) in [(false, 0x77u8), (true, 0x77), (false, 0x11), (true, 0x11)] {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let tx = Mutex::new(tx);
+        let mut s = State::new(
+            device.clone(),
+            Arc::new(move |_, _, p| {
+                let _ = tx.lock().unwrap().send(p);
+            }),
+        )?;
+        s.no_import = true;
+        s.handle(HELLO, &2u32.to_le_bytes(), None);
+        // SAFETY: plain syscalls; the mapping is unmapped below.
+        let memfd = unsafe { libc::memfd_create(c"replace".as_ptr(), 0) };
+        unsafe { libc::ftruncate(memfd, LEN as i64) };
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), LEN, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, memfd, 0) } as *mut u8;
+        let set = |rows: std::ops::Range<usize>, v: u8| (rows.start * ROW..rows.end * ROW).for_each(|i| unsafe { std::ptr::write_volatile(base.add(i), v) });
+        set(0..64, 0x11);
+        let mut w = Wr::default();
+        w.u64(0x401).u64(LEN as u64).u64(0).u64(0).u32(1).u32(1);
+        // SAFETY: a dup of the memfd, owned by the handler.
+        s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(libc::dup(memfd)) }));
+        if !s.mirrors.contains_key(&0x401) {
+            return Err("mirror replace: BUF_NEW did not make a mirror".into());
+        }
+        let mut w = Wr::default();
+        w.u64(0x403).u64(LEN as u64).u64(0).u64(0).u32(0).u32(0);
+        s.handle(BUF_NEW, &w.0, None);
+        // RGBA8Unorm (70), 64x64, ShaderRead, over the buffer
+        let mut w = Wr::default();
+        w.u64(0x402).u64(0x401).u32(2).u32(70).u64(64).u64(64).u64(1).u32(1).u32(1).u64(1).u64(0).u64(0x1).u32(0x05040302).u32(1).u64(0).u64(ROW as u64).u32(0).u32(0);
+        if s.handle(TEX_NEW_BUF, &w.0, None).unwrap()[0] != 0 {
+            return Err("mirror replace: TEX_NEW_BUF failed".into());
+        }
+        let mut w = Wr::default();
+        w.u64(0x404);
+        s.handle(QUEUE_NEW, &w.0, None);
+        if idle && *MIRROR_CHANGED && forget_idle_copies(std::time::Duration::ZERO) < LEN {
+            return Err("mirror replace: an idle mirror kept its second copy".into());
+        }
+        // the CPU writes rows 0..24, then replaceRegion rows 16..32
+        set(0..24, 0x22);
+        let mut w = Wr::default();
+        w.u64(0x402).u64(0).u64(16).u64(0).u64(64).u64(16).u64(1).u32(0).u32(0).u64(ROW as u64).u64(16 * ROW as u64).u64(16 * ROW as u64).bytes(&[new; 16 * ROW]);
+        s.handle(TEX_REPLACE, &w.0, None);
+        let mut body = Wr::default();
+        body.u64(0x402).u32(0).u32(0).u64(0).u64(0).u64(0).u64(64).u64(64).u64(1).u64(0x403).u64(0).u64(ROW as u64).u64(LEN as u64);
+        let mut cmds = Wr::default();
+        cmds.u32(C_COPY_TB).u32(body.0.len() as u32).bytes(&body.0);
+        let mut w = Wr::default();
+        w.u64(0x404).u64(0x405).u32(1).u32(0).bytes(&cmds.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let p = rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(err("mirror replace completion"))?;
+        let mut r = Rd::new(&p);
+        let (_, status) = (r.u64(), r.u32());
+        let gpu = s.buf(0x403)?.contents().ok_or("no contents")?.as_ptr();
+        let want = |i: usize| match i / ROW {
+            0..16 => 0x22,
+            16..32 => new,
+            _ => 0x11,
+        };
+        // SAFETY: both hold LEN bytes, and the command buffer is complete.
+        let wrong = |p: *const u8| (0..LEN).filter(|&i| unsafe { std::ptr::read_volatile(p.add(i)) } != want(i)).count();
+        let (read, held) = (wrong(gpu), wrong(base));
+        unsafe {
+            libc::munmap(base.cast(), LEN);
+            libc::close(memfd);
+        }
+        println!("mirror replace: {new:#x}, second copy {}: status {status}, wrong bytes: the GPU read {read}, the buffer holds {held}", if idle { "gone" } else { "there" });
+        if status != 4 || read + held != 0 {
+            return Err(format!("mirror replace: status {status}, the GPU read {read} wrong bytes, the buffer holds {held}"));
+        }
     }
     Ok(())
 }

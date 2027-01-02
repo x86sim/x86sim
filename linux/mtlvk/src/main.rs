@@ -163,6 +163,13 @@ fn start_trim(device: Device) {
                     }
                 }
             }
+            let copies = conn::forget_idle_copies(std::time::Duration::from_secs(10));
+            if copies > 1 << 20 {
+                quiet = true;
+                if log {
+                    eprintln!("mtlvk trim: {} MB of idle mirrors' second copies dropped", copies >> 20);
+                }
+            }
             if file_trim_mb > 0 {
                 if let Some((before, after)) = ft.tick(every) {
                     quiet = true;

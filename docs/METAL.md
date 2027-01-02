@@ -67,7 +67,9 @@ Cross-process IOSurfaces (`com.apple.IOSurface.Remote`, host/iosurfaced/iosurfac
   (the path of a device that imports nothing, such as Dozen, on any GPU: `mtlvk selftest-compute` tests it this
   way). After a mirror's first copy, only the words the guest's CPU changed since go to the GPU, and only those the
   GPU changed come back: a command buffer committed while an earlier one's writes are still in the GPU's copy leaves
-  them there (#733: Core Image writes a 4:2:0 surface's planes in two command buffers). Textures live in mtlvk;
+  them there (#733: Core Image writes a 4:2:0 surface's planes in two command buffers). What tells them apart, a
+  second copy of the mirror's bytes, goes once no command buffer has used the mirror for 10 s and is made again by the
+  next one. Textures live in mtlvk;
   replaceRegion/getBytes of Private textures go through a staging blit.
 - **Protocol**: `host/metalhostd/vkmtl_proto.h` (mirrored by `linux/mtlvk/src/proto.rs`): 16-byte header, requests with
   seq get replies, `CB_COMMIT` carries a list of commands (copies, fill, mipmaps, render pass, signal/wait, compute
