@@ -484,10 +484,10 @@ fn stub_sources(p: &Paths, uuid: &str) -> Vec<discover::Source> {
             .flatten()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(uuid) && e.file_name().to_string_lossy().ends_with(".stubs"))
-            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, std::fs::read_to_string(e.path()).ok().filter(|h| !h.trim().is_empty())?)))
             .max_by_key(|(t, _)| *t);
-        if let Some((_, f)) = newest {
-            hash = std::fs::read_to_string(f).unwrap_or_default();
+        if let Some((_, h)) = newest {
+            hash = h;
         }
     }
     let hash = hash.trim();
@@ -1505,6 +1505,40 @@ fn drop_images(jc: &Path, keep: &str, in_use: &[key::TranslatorFacts]) {
 
 const POOL_FULL: &str = "the constant pool is nearly full";
 
+/// aot/building: there from the start of a build until what it wrote is on disk, with the host's boot it ran in
+fn build_mark(p: &Paths) -> PathBuf {
+    p.aot.join("building")
+}
+
+fn host_boot() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+}
+
+fn sync_fs(f: &std::fs::File) -> std::io::Result<()> {
+    // SAFETY: one system call on an open file
+    if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(f)) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// A build that did not get to its end left its mark. Its chunks go to disk now; if the host went down since, they may have lost
+/// their content (zeros for code, in a file of the right size), and are built again.
+fn settle_last_build(p: &Paths, man: &mut Manifest) -> Result<()> {
+    let mark = build_mark(p);
+    let Some(since) = crate::fsx::mtime_secs(&mark) else { return Ok(()) };
+    if std::fs::read_to_string(&mark)? == host_boot() {
+        sync_fs(&std::fs::File::open(&mark)?)?;
+    } else {
+        let mut lost = 0;
+        for r in man.chunks.values_mut().filter(|r| r.file.is_some() && r.built_at as f64 + 1.0 >= since) {
+            r.key.clear();
+            lost += 1;
+        }
+        eprintln!("x86sim-aot: the computer went down during the last build: {lost} chunks are built again");
+        write_json(&p.manifest(), man)?;
+    }
+    std::fs::remove_file(&mark)?;
+    Ok(())
+}
+
 fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
     let t0 = Instant::now();
     let mut prog = Progress { state: "planning".into(), pid: std::process::id(), workers: opts.workers, ..Default::default() };
@@ -1521,6 +1555,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     };
     let cache = Cache::open(&cfg.runtime_root)?;
     let mut man = p.load_manifest();
+    settle_last_build(p, &mut man)?;
     if man.cache_uuid != plan.cache_uuid || opts.full {
         // a new runtime keeps chunks whose library is unchanged (same key); slots stay as they are
         man.cache_uuid = plan.cache_uuid.clone();
@@ -1555,6 +1590,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     let work = p.aot.join("work");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
+    std::fs::write(build_mark(p), host_boot())?;
 
     // slots: keep assigned ones (incremental). Speed 33: a chunk whose key did not change (only training feedback,
     // e.g. .live blocks) is rebuilt in its own slot even when it was truncated (hottest first, so the slot drops the
@@ -2095,6 +2131,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     let prev_chunks = man.image.as_ref().map(|i| i.chunks);
     let img = assemble(p, &plan, &mut man, &mut prog.pool_clash, &opts.cancel)?;
     write_json(&p.manifest(), &man)?;
+    let _ = std::fs::remove_file(build_mark(p));
     if !p.is_staged() {
         drop_other_images(p, &img.file);
     }
@@ -2537,8 +2574,9 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
         at += cl as u64;
     }
     w.write_all(&pool)?;
-    w.flush()?;
-    drop(w);
+    // on disk before it has its name (after a crash of the host a short image would stay, which no process can load), and the chunks
+    // with it: one sync for all, as one for each took 30 s a build
+    sync_fs(&w.into_inner().map_err(|e| e.into_error())?)?;
     let copy = relocate(p, &plan.cfg, &tmp, &plan.image_name, cancel).unwrap_or_else(|e| {
         eprintln!("x86sim-aot: no relocated copy of the new image, the first process that uses it writes one: {e:#}");
         HashSet::new()
@@ -2702,6 +2740,23 @@ fn first_worker_error(work: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunks_of_a_build_the_host_went_down_in_are_built_again() {
+        let t = crate::dev::testutil::tmp("host-went-down");
+        let p = Paths::new(&t.join("jc"));
+        std::fs::create_dir_all(&p.aot).unwrap();
+        let rec = |built_at| ChunkRec { key: "k".into(), file: Some("f".into()), built_at, ..Default::default() };
+        let built = |now| Manifest { chunks: [("old".to_string(), rec(now - 1000)), ("new".to_string(), rec(now))].into(), ..Default::default() };
+        let keys = |m: &Manifest| [m.chunks["old"].key.clone(), m.chunks["new"].key.clone()];
+        for (boot, want) in [(host_boot(), ["k", "k"]), ("another boot".into(), ["k", ""])] {
+            std::fs::write(build_mark(&p), boot).unwrap();
+            let mut man = built(crate::now_s()); // (after the mark, as a build's chunks are)
+            settle_last_build(&p, &mut man).unwrap();
+            assert_eq!(keys(&man), want);
+            assert!(!build_mark(&p).exists());
+        }
+    }
 
     #[test]
     fn builders_follow_the_free_memory() {
