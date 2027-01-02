@@ -16,6 +16,7 @@
 #include <memory>
 #include <atomic>
 #include <functional>
+#include <span>
 #include <utility>
 #include <thread>
 #include <system_error>
@@ -296,7 +297,11 @@ void svc_bench(GuestThread &t);  // X86SIM_A64_SVCBENCH=n / X86SIM_A64_GUESTLIB_
 bool is_guest_libc_export(const std::string &n);
 size_t emit_guest_libc(const std::string &n, uint32_t *o, u32 slow);  // guestlibc.cpp
 uint32_t thunk_count();                // acquire-load of published thunk count (see add_thunk)
-std::array<std::pair<u64, u64>, 3> thunk_memory();  // [start, end) of the thunks, their names and their stubs so far
+std::array<std::pair<u64, u64>, 4> setup_memory();  // [start, end) of the thunks, their names and their stubs so far, and of the kept tables
+// A table of the process's setup that is the same in every process and stays as it is: kept in memory that share_same_pages shares.
+void *keep_bytes(const void *table, size_t bytes);
+template <class T>
+std::span<const T> keep_table(const std::vector<T> &v) { return {(const T *)keep_bytes(v.data(), v.size() * sizeof(T)), v.size()}; }
 
 bool memcheck();            // X86SIM_A64_MEMCHECK=1: inline address check per guest access (RAM 3; jit.cpp)
 bool unfused_fma();         // a host without AVX + FMA: a multiply-add is a multiply and an add (jit.cpp)
@@ -465,7 +470,9 @@ void native_thread(F f) {
     pthread_sigmask(SIG_SETMASK, &old, nullptr);
 }
 // Runs `job` every `secs` seconds, in one thread for all such jobs: each thread costs a process some 65 KB. Nothing that takes long.
+// From start_every on, right before the program's main: until then share_same_pages wants no other thread.
 void every(int secs, std::function<void()> job);
+void start_every();
 // Speed 6: state that translated code addresses, at a fixed address (jit.cpp; shared AOT image).
 struct FixedData {
     alignas(64) unsigned char callbacks[256];  // the shared code's UserCallbacks object

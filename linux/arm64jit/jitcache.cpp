@@ -235,7 +235,7 @@ bool jitcache_off() {
 // it took every process 150 KB.
 const char *g_place_text;
 struct PlaceLine { uint32_t at; uint16_t size, key; };  // in the file; where its key starts in the line
-std::vector<PlaceLine> g_place;
+std::span<const PlaceLine> g_place;
 bool place_parse(const char *text, size_t size, Placement &p, int &key) {
     char line[4096];
     if (size >= sizeof line) return false;
@@ -265,7 +265,8 @@ u32 placement_load(const std::string &dir) {
     u32 h = 2166136261u;
     for (const char *c = text; c < end; c++) h = (h ^ (uint8_t)*c) * 16777619u;
     size_t lines = (size_t)std::count(text, end, '\n') + 1;
-    g_place.reserve(lines);
+    std::vector<PlaceLine> place;
+    place.reserve(lines);
     for (const char *line = text, *next; line < end; line = next) {
         const char *nl = (const char *)memchr(line, '\n', (size_t)(end - line));
         next = nl ? nl + 1 : end;
@@ -275,8 +276,9 @@ u32 placement_load(const std::string &dir) {
         if (!place_parse(line, size, p, key)) continue;
         // inside the cache window's free top only (reserved PROT_NONE by host.cpp; nothing else maps there)
         if (p.addr < 0x2ac000000ull || p.addr + p.slot > kCacheHi || (p.addr & 0x3fff) || p.key.empty()) continue;
-        g_place.push_back({(uint32_t)(line - text), (uint16_t)size, (uint16_t)key});
+        place.push_back({(uint32_t)(line - text), (uint16_t)size, (uint16_t)key});
     }
+    g_place = keep_table(place);
     g_place_text = text;
     g_place_used.assign(g_place.size(), false);
     return g_place.empty() ? 0 : h;

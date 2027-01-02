@@ -1742,20 +1742,28 @@ __attribute__((constructor)) static void fatal_terminate_handler() {
 }
 thread_local bool g_non_darling_thread = false;
 std::atomic<int> g_native_threads{0};
+namespace {
+using Clock = std::chrono::steady_clock;
+struct Job { std::chrono::seconds wait; std::function<void()> run; Clock::time_point due; };
+struct Jobs { std::mutex mu; std::condition_variable added; std::deque<Job> all; };
+Jobs &jobs() {
+    static Jobs &j = *new Jobs;  // (never destroyed: the thread runs until the process has ended)
+    return j;
+}
+}  // namespace
 void every(int secs, std::function<void()> job) {
-    using Clock = std::chrono::steady_clock;
-    struct Job { std::chrono::seconds wait; std::function<void()> run; Clock::time_point due; };
-    struct Jobs { std::mutex mu; std::condition_variable added; std::deque<Job> all; };
-    static Jobs &jobs = *new Jobs;  // (never destroyed: the thread runs until the process has ended)
-    std::lock_guard l(jobs.mu);
+    std::lock_guard l(jobs().mu);
     const std::chrono::seconds wait(secs);
-    jobs.all.push_back({wait, std::move(job), Clock::now() + wait});
-    if (jobs.all.size() > 1) { jobs.added.notify_one(); return; }
-    native_thread([] {
-        std::unique_lock l(jobs.mu);
+    jobs().all.push_back({wait, std::move(job), Clock::now() + wait});
+    jobs().added.notify_one();
+}
+void start_every() {
+    native_thread([&j = jobs()] {
+        std::unique_lock l(j.mu);
         for (;;) {
-            Job &next = *std::min_element(jobs.all.begin(), jobs.all.end(), [](const Job &a, const Job &b) { return a.due < b.due; });
-            if (const auto due = next.due; Clock::now() < due) { jobs.added.wait_until(l, due); continue; }
+            j.added.wait(l, [&] { return !j.all.empty(); });
+            Job &next = *std::min_element(j.all.begin(), j.all.end(), [](const Job &a, const Job &b) { return a.due < b.due; });
+            if (const auto due = next.due; Clock::now() < due) { j.added.wait_until(l, due); continue; }
             l.unlock();
             next.run();
             l.lock();

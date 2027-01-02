@@ -217,7 +217,7 @@ static thread_local int tl_open_fd = -1;
 static std::string g_sim_root;
 // The hashes of the cache images' paths, sorted: every process keeps them, and only asks whether a path is one (as a set
 // of strings the ~1800 paths took each process 0.3 MB)
-static std::vector<u64> g_cached_paths;
+static std::span<const u64> g_cached_paths;
 static u64 path_hash(std::string_view p) { return std::hash<std::string_view>{}(p); }
 // Returns true for the older simulator caches that record their dylibs' inode and mtime.
 static bool load_cached_paths(const std::string &cache, const std::string &root) {
@@ -250,10 +250,12 @@ static bool load_cached_paths(const std::string &cache, const std::string &root)
                 const size_t len = hi - lo < (64u << 20) ? (size_t)(hi - lo) + 1024 : 0;  // PATH_MAX past the last one's start
                 std::vector<char> paths(len + 1);  // and a NUL
                 if (len && pread(fd, paths.data(), len, lo) > 0) {
-                    g_cached_paths.reserve(ic);
+                    std::vector<u64> hashes;
+                    hashes.reserve(ic);
                     for (uint32_t i = 0; i < ic; i++)
-                        if (const char *p = &paths[path_off(i) - lo]; *p) g_cached_paths.push_back(path_hash(p));
-                    std::sort(g_cached_paths.begin(), g_cached_paths.end());
+                        if (const char *p = &paths[path_off(i) - lo]; *p) hashes.push_back(path_hash(p));
+                    std::sort(hashes.begin(), hashes.end());
+                    g_cached_paths = keep_table(hashes);
                 }
             }
         }
@@ -1370,8 +1372,7 @@ static void on_usr1(int sig, siginfo_t *si, void *uc) {
 // X86SIM_A64_MEMLOG=<seconds>: a native thread logs the ELF side's malloc use (glibc mallinfo2) and the anon RSS.
 // A SIGUSR1 queued with kToolSigValue that isn't a debug / profile request dumps one memlog line (no env needed) for
 // live attribution of host anon blobs.
-static void start_memlog() {
-    sem_init(&g_memlog_sem, 0, 0);
+static void start_memlog_thread() {
     native_thread([] {
         for (;;) {
             if (sem_wait(&g_memlog_sem) != 0) continue;  // EINTR
@@ -1381,6 +1382,9 @@ static void start_memlog() {
             memlog_once(true);
         }
     });
+}
+static void start_memlog() {
+    sem_init(&g_memlog_sem, 0, 0);
     struct sigaction su{}, cur{};
     if (sigaction(SIGUSR1, nullptr, &cur) == 0 && (cur.sa_flags & SA_SIGINFO) && (void *)cur.sa_handler != SIG_DFL &&
         (void *)cur.sa_handler != SIG_IGN && cur.sa_sigaction != on_usr1) {
@@ -2120,6 +2124,8 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         share_same_pages(true);
         drop_used_stacks(t);
     }
+    start_every();
+    start_memlog_thread();
     return (int)t.call(main_fn, {(u64)argc, gargv, genvp, gapple});
 }
 

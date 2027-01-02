@@ -33,6 +33,8 @@ static constexpr size_t kMaxThunks = 0xff00;
 static std::mutex g_thunks_mu;
 static char *g_first_name, *g_names, *g_names_end;  // g_names: the next name's place
 static constexpr size_t kNames = 4 << 20;
+static char *g_first_table, *g_tables;  // g_tables: the next table's place
+static constexpr size_t kTables = 1 << 20;
 static std::atomic<uint32_t> g_n_thunks{0};
 
 void emit_stub(uint32_t *at, u32 index) {
@@ -47,6 +49,8 @@ void boundary_init() {
     g_names = (char *)mmap(nullptr, kNames, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (g_names == MAP_FAILED) die("cannot map the thunks' names");
     g_first_name = g_names;
+    g_first_table = g_tables = (char *)mmap(nullptr, kTables, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (g_tables == MAP_FAILED) die("cannot map the kept tables");
     g_names_end = g_names + kNames;
     g_exit_stub = (u64)&g_stub_page[kMaxThunks * 2];
     emit_stub(&g_stub_page[kMaxThunks * 2], kExitSvc);
@@ -70,8 +74,15 @@ u32 add_thunk(const std::string &name, Handler fn, const void *native, int nfixe
 }
 u64 stub_code(u32 index) { return (u64)&g_stub_page[2 * index]; }
 uint32_t thunk_count() { return g_n_thunks.load(std::memory_order_acquire); }
-std::array<std::pair<u64, u64>, 3> thunk_memory() {
-    return {{{(u64)g_thunks.data(), (u64)(g_thunks.data() + g_thunks.size())}, {(u64)g_first_name, (u64)g_names}, {(u64)g_stub_page, stub_code(thunk_count())}}};
+void *keep_bytes(const void *table, size_t bytes) {
+    if (bytes > (size_t)(g_first_table + kTables - g_tables)) die("no room to keep a table of %zu bytes", bytes);
+    void *const at = memcpy(g_tables, table, bytes);
+    g_tables += (bytes + 15) & ~15ull;
+    return at;
+}
+std::array<std::pair<u64, u64>, 4> setup_memory() {
+    return {{{(u64)g_thunks.data(), (u64)(g_thunks.data() + g_thunks.size())}, {(u64)g_first_name, (u64)g_names}, {(u64)g_stub_page, stub_code(thunk_count())},
+             {(u64)g_first_table, (u64)g_tables}}};
 }
 
 // ---- generic handlers ---------------------------------------------------------------------------------------------
