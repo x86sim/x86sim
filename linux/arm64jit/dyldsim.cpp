@@ -440,7 +440,7 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 bool g_place_records = false;
 namespace {
 constexpr u64 kRecordsMax = 1u << 20;
-constexpr char kRecordTable[] = "x86sim-loader-records";
+constexpr char kRecordTable[] = "x86sim-loader-records.1";  // (another number with every change of RecordAt or of where the records are)
 struct RecordAt { u64 mh; uint32_t size, off; };
 u64 g_record_call = 0, g_record_owned = 0, g_records = 0;
 bool g_placing = false;                 // new records may still get a place
@@ -484,6 +484,12 @@ void open_records() {
     if (fstat(fd, &st) == 0) g_record_table.resize(st.st_size / sizeof(RecordAt));
     if (pread(fd, g_record_table.data(), g_record_table.size() * sizeof(RecordAt), 0) != (ssize_t)(g_record_table.size() * sizeof(RecordAt))) g_placing = false;
     close(fd);
+    // what another version left there is no table: nothing is moved then
+    u64 before = 0;
+    for (const RecordAt &r : g_record_table) {
+        if (r.mh <= before || r.off % 16 || !r.size || (u64)r.off + r.size > kRecordsMax) g_placing = false;
+        before = r.mh;
+    }
 }
 
 u64 record_place(u64 mh, u64 size, const char *path) {
