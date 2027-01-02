@@ -25,6 +25,7 @@
 #include <sys/personality.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <vector>
 
 namespace a64 {
@@ -163,8 +164,8 @@ bool write_pages(int fd, const std::vector<u64> &pages) {
     return ok;
 }
 
-// Maps the file's pages over those of `maps` (ascending) that are equal
-void map_equal_pages(int fd, const std::vector<Mapping> &maps) {
+// Maps the file's pages over those of `maps` (ascending) that are equal; `done`: the pages that a file before it has given already
+void map_equal_pages(int fd, const std::vector<Mapping> &maps, std::unordered_set<u64> &done) {
     struct stat st;
     const size_t size = fstat(fd, &st) == 0 ? (size_t)st.st_size : 0;
     auto *file = size > kPage ? (const uint8_t *)mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : (const uint8_t *)MAP_FAILED;
@@ -179,9 +180,11 @@ void map_equal_pages(int fd, const std::vector<Mapping> &maps) {
         // a run of pages that are neighbours in the file, in one mapping here, and equal
         u64 n = 0;
         while (i + n < h.pages && at[i + n] == at[i] + n * kPage && at[i] >= maps[m].a && at[i + n] < maps[m].b &&
-               !memcmp((void *)at[i + n], file + data + (i + n) * kPage, kPage))
+               !done.contains(at[i + n]) && !memcmp((void *)at[i + n], file + data + (i + n) * kPage, kPage))
             n++;
         if (n) mmap((void *)at[i], n * kPage, maps[m].prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)(data + i * kPage));
+        // (only now: an allocation writes to the C library's data, which may be one of the pages just compared)
+        for (u64 k = 0; k < n; k++) done.insert(at[i + k]);
         i += n ? n : 1;
     }
     munmap((void *)file, size);
@@ -267,8 +270,10 @@ void share_same_pages(bool constants) {
     }
     char hex[20];
     snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
-    // The first process may be one with other libraries than most. So what a file did not have goes into a next one; some versions, and an end
-    for (int k = 0; k < 3; k++) {
+    // The first process may be one with other libraries than most. So what a file did not have goes into a next one. With three, the
+    // early small services used them up: most pages with the keys of thread variables were the same in all and in no file
+    std::unordered_set<u64> done;
+    for (int k = 0; k < 8; k++) {
         const std::string path = shared_dir() + "pages." + hex + "." + std::to_string(k);
         int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
@@ -277,7 +282,7 @@ void share_same_pages(bool constants) {
             publish(path, [&](int f) { return write_pages(f, pages); });
             if ((fd = open(path.c_str(), O_RDONLY | O_CLOEXEC)) < 0) return;
         }
-        map_equal_pages(fd, maps);  // (the one that wrote it too)
+        map_equal_pages(fd, maps, done);  // (the one that wrote it too)
         close(fd);
     }
 }
