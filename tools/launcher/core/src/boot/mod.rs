@@ -750,6 +750,7 @@ impl Boot {
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
+        crate::aot::drop_same_pages(&jc);
         self.write_prefix(&root, &dev, &prefix);
         self.start_services(&st, &prefix, &fm_mac, &dev);
         let cmdfile = self.write_cmdfile(&root, &dev, &st, &senv, &fm_mac)?;

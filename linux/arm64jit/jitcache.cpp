@@ -218,11 +218,12 @@ const std::string &scratch_dir() {
     return d;
 }
 
-namespace {
-std::string default_dir() {
+std::string jitcache_dir() {
     if (const char *d = getenv("X86SIM_A64_JITCACHE_DIR")) return d;
     return scratch_dir() + "/jitcache";
 }
+
+namespace {
 // X86SIM_A64_JITCACHE=0: no .bin / image load or save
 bool jitcache_off() {
     static const bool off = getenv("X86SIM_A64_JITCACHE") && atoi(getenv("X86SIM_A64_JITCACHE")) == 0;
@@ -354,6 +355,12 @@ static unsigned long long recorded_hash(const std::string &path, unsigned long l
     return read();
 }
 
+std::string cache_uuid() {
+    char hex[33];
+    for (int i = 0; i < 16; i++) sprintf(hex + 2 * i, "%02x", g_uuid[i]);
+    return hex;
+}
+
 void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
     // Speed 7: the most that a process's FastDispatch table grows to (it starts with one page): 256K entries (4 MB) for apps and
     // backboardd, whose hot sets need it; 64K (1 MB) for daemons. X86SIM_A64_FD_ENTRIES=n overrides.
@@ -363,7 +370,7 @@ void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
         if (const char *e = getenv("X86SIM_A64_FD_ENTRIES")) n = strtoul(e, nullptr, 0);
         Dynarmic::A64::Jit::SetFastDispatchEntries(n);
     }
-    g_dir = default_dir();
+    g_dir = jitcache_dir();
     // cache_path is often a Darling path (/Volumes/SystemRoot/...); this ELF uses glibc fopen.
     std::string linux_path = cache_path;
     const char *prefix = "/Volumes/SystemRoot";

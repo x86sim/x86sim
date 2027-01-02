@@ -13,6 +13,7 @@
 // the arm64 ones (64-bit-inode stat), the setjmp family (guest code) and the guest-side init functions (no-ops: the
 // native libraries were initialized by the host program's own libSystem).
 #include "a64.h"
+#include "macho.h"
 #include "procmap_query.h"
 #include <cstdio>
 #include <atomic>
@@ -42,14 +43,50 @@ template <int... Fn> static void h_callbacks(GuestThread &t, u32 i) {
 // pthread never sees, so it could never run a guest key's destructor. The key is allocated natively (one key space
 // for both sides) without a destructor; the guest destructor is recorded here and run_guest_tsd_destructors (jit.cpp)
 // calls it at thread exit. CoreFoundation's TSD finalizer (NSThread's `finished`, autorelease pools, run loops) is one.
+// libpthread gives out the keys 256 to 767, the lowest free one each time. 766 and 767 are ours (jit.cpp, gheap.cpp), and from 512 on libraries
+// of the cache have theirs, too: who has such a key is noted here, the library's header or kProgram.
+constexpr u64 kLibraryKeys = 512, kLibraryKeysEnd = 766, kProgram = 1;
+static std::atomic<u64> g_key_owner[kLibraryKeysEnd - kLibraryKeys];
+// dyld makes a key for each library with thread variables and writes it into all their descriptors: 58 libraries of the cache, half of them
+// in most processes, set up in another order in each. So their keys differed, and 6 MB of the cache's data in a phone were the
+// processes' own for nothing else. Now a library's key follows from its address. 0: not dyld's call for a library of the cache.
+static u64 library_key(GuestThread &t) {
+    constexpr u64 n = kLibraryKeysEnd - kLibraryKeys;
+    for (int r = 19; r < 29; r++) {  // (libdyld has the library's header in one of the registers that a call keeps)
+        const u64 mh = t.x(r);
+        if (mh & 0xfff || !in_cache_text(mh, sizeof(mach_header_64))) continue;
+        const auto *h = (const mach_header_64 *)mh;
+        if (h->magic != MH_MAGIC_64 || !(h->flags & 0x800000 /* MH_HAS_TLV_DESCRIPTORS */)) continue;
+        u64 k = ((mh >> 12) * 0x9E3779B97F4A7C15ull >> 32) * n >> 32;
+        for (u64 tries = 0; tries < n; tries++, k = (k + 1) % n) {
+            u64 had = 0;
+            if (g_key_owner[k].compare_exchange_strong(had, mh)) return kLibraryKeys + k;
+            if (had == mh) return 0;  // (it has its key: this is another one)
+        }
+    }
+    return 0;
+}
 static void h_key_create(GuestThread &t, u32 i) {  // int pthread_key_create(pthread_key_t *key, void (*dtor)(void *))
     const u64 key_ptr = t.x(0), dtor = t.x(1);
-    u64 ints[16] = {key_ptr, 0};
-    u64 fps[8] = {}; NRet r;
-    a64_ncall(g_thunks[i].native, ints, fps, &r);
-    if ((int)r.rax == 0 && key_ptr) set_guest_key_destructor(*(u64 *)key_ptr, dtor);
-    if ((int)r.rax == 0 && key_ptr && (*(u64 *)key_ptr == (u64)kHeapTsdSlot || *(u64 *)key_ptr == 766))
-        logf("pthread_key_create: key %lu is a slot the guest-code fast paths use", (unsigned long)*(u64 *)key_ptr);
+    if (const u64 key = key_ptr ? library_key(t) : 0) {
+        *(u64 *)key_ptr = key;
+        set_guest_key_destructor(key, dtor);
+        return t.set_x(0, 0);
+    }
+    NRet r;
+    for (;;) {
+        u64 ints[16] = {key_ptr, 0};
+        u64 fps[8] = {};
+        a64_ncall(g_thunks[i].native, ints, fps, &r);
+        if ((int)r.rax || !key_ptr) break;
+        const u64 key = *(u64 *)key_ptr;
+        u64 free = 0;
+        if (key < kLibraryKeys || (key < kLibraryKeysEnd && g_key_owner[key - kLibraryKeys].compare_exchange_strong(free, kProgram))) {
+            set_guest_key_destructor(key, dtor);
+            break;
+        }
+        // a library's, or ours: libpthread keeps it as given out, and gives another one
+    }
     t.set_x(0, r.rax);
 }
 static void h_key_init_np(GuestThread &t, u32 i) {  // int pthread_key_init_np(int key, void (*dtor)(void *))
@@ -62,10 +99,12 @@ static void h_key_init_np(GuestThread &t, u32 i) {  // int pthread_key_init_np(i
 }
 static void h_key_delete(GuestThread &t, u32 i) {
     const u64 key = t.x(0);
+    // (all before libpthread has the key back, and gives it to another thread)
+    if (key >= 256 && key < kLibraryKeys) forget_guest_key(key);
+    else if (key >= kLibraryKeys && key < kLibraryKeysEnd && g_key_owner[key - kLibraryKeys] == kProgram) forget_guest_key(key), g_key_owner[key - kLibraryKeys] = 0;
     u64 ints[16] = {key};
     u64 fps[8] = {}; NRet r;
     a64_ncall(g_thunks[i].native, ints, fps, &r);
-    if ((int)r.rax == 0) set_guest_key_destructor(key, 0);
     t.set_x(0, r.rax);
 }
 

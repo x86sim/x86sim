@@ -9,6 +9,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -18,7 +21,7 @@
 // Bump with every change to what dyld_sim_patches() writes, dyld_scan_read_code(), objc_hfa_read_code(),
 // objc_tls_read_code() (objc.cpp) or audio_read_code() (audio.cpp) answers: the launcher keys the AOT image's dyld_sim,
 // libobjc and CoreAudio chunks by it (tools/launcher key.rs, discover.rs), so an update translates them again.
-extern "C" __attribute__((visibility("default"), used)) const unsigned long long x86sim_a64_dyld_patches = 8;
+extern "C" __attribute__((visibility("default"), used)) const unsigned long long x86sim_a64_dyld_patches = 9;
 
 namespace a64 {
 
@@ -425,6 +428,135 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 
 // Forgets what the scans and the search by address keep of each loader (names, segments, their indexes): 0.25 MB in a daemon
 // of 450 libraries. The next one reads it again from the loaders and their headers.
+// dyld_sim's records of the libraries it loaded (JustInTimeLoader: 0.8 KB each, a third of it the path). CoreFoundation alone needs 460 of the
+// cache's libraries, so every process has 0.4 MB of the same records, each at addresses of its own, and they point to each other. Here they
+// have the same addresses in every process, and share_same_pages() finds most pages equal (but for which libraries are initialized): 17 MB
+// in 52 programs of a phone at rest, for 1 ms at each start.
+// The first process to find none writes the table of them, for all phones of the runtime: CoreFoundation's record and all that it leads to. dyld_sim never frees a cache
+// library's record, nor those of the stub dylibs, which libSystem needs. A library that is not in the table gets its record from
+// dyld_sim's allocator as before: the "bl malloc" in JustInTimeLoader::make reads as "svc #kDyldRecordSvc".
+// A dlopen handle is a record's address, and dyld_sim takes it only if its allocator owns that memory (APIs::validLoader, the one caller of
+// Allocator::owned): the "mov w0, #0" at that function's end reads as "svc #kDyldOwnedSvc".
+bool g_place_records = false;
+namespace {
+constexpr u64 kRecordsMax = 1u << 20;
+// (another number with every change of RecordAt or of where the records are)
+std::string record_table() { return "loader-records.1." + cache_uuid(); }
+struct RecordAt { u64 mh; uint32_t size, off; };
+u64 g_record_call = 0, g_record_owned = 0, g_records = 0;
+bool g_placing = false;                 // new records may still get a place
+bool g_record_padding = false;          // where FileID lies in a record is as we know it
+std::vector<RecordAt> g_record_table;   // by mh
+std::vector<RecordAt> g_first_records;  // in the process that writes the table: what it has placed, in order
+
+// lsl::Allocator::owned(const void *p, uint64_t size): a walk through its pools
+constexpr uint32_t kOwnedSig[] = {0xf9400408u, 0xb4000188u, 0x9240dc29u, 0x8b02012au, 0xf940110bu, 0xeb09017fu, 0x540000a8u, 0xf940150cu,
+                                  0x8b0c016bu, 0xeb0b015fu, 0x540000a9u, 0xf9400908u, 0xb5ffff08u, 0x52800000u, 0xd65f03c0u};
+
+// JustInTimeLoader::make(state, header, path, ...): ldr x0, [x19, #0x10]; add x1, x8, #1; bl malloc; mov x22, x0, with the header in x23, the path in x20
+void find_record_call(u64 slide) {
+    for (u64 a = kSearchLo; a + 0x200 < kSearchHi; a += 4) {
+        const auto *q = (const uint32_t *)(slide + a);
+        if (q[0] != 0xf9400a60u || q[1] != 0x91000501u || q[2] >> 26 != 0x25 || q[3] != 0xaa0003f6u) continue;
+        const uint32_t *from = q - 64;
+        if (std::find(from, q, 0xaa0103f7u) == q || std::find(from, q, 0xaa0203f4u) == q) continue;
+        g_record_call = slide + a + 8;
+        // str xzr, [x22, #0x30]; ldp q0, q1, [x25]: the 32 bytes of FileID go behind that, to 0x38
+        for (const uint32_t *w = q; w < q + 0x80; w++) g_record_padding |= w[0] == 0xf9001adfu && w[1] == 0xad400720u;
+        break;
+    }
+    for (u64 a = kSearchLo; a + sizeof kOwnedSig < kSearchHi && !g_record_owned; a += 4)
+        if (!memcmp((const void *)(slide + a), kOwnedSig, sizeof kOwnedSig)) g_record_owned = slide + a + 4 * 13;
+    if (!g_record_owned) g_record_call = 0;
+    patch_found("dyld_sim library records", g_record_call);
+}
+
+void open_records() {
+    if (!shares_files()) return;
+    void *at = (void *)((u64)&fixed_data() - kRecordsMax);  // (free, between the host call stubs and that)
+    void *p = mmap(at, kRecordsMax, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p == MAP_FAILED) return;
+    if (p != at) { munmap(p, kRecordsMax); return; }
+    prctl(0x53564d41 /* PR_SET_VMA */, 0 /* ANON_NAME */, (unsigned long)p, kRecordsMax, (unsigned long)"a64:records");
+    g_records = (u64)p, g_placing = true;
+    const int fd = open_shared(record_table());
+    struct stat st;
+    if (fd < 0) return;
+    if (fstat(fd, &st) == 0) g_record_table.resize(st.st_size / sizeof(RecordAt));
+    if (pread(fd, g_record_table.data(), g_record_table.size() * sizeof(RecordAt), 0) != (ssize_t)(g_record_table.size() * sizeof(RecordAt))) g_placing = false;
+    close(fd);
+    // what another version left there is no table: nothing is moved then
+    u64 before = 0;
+    for (const RecordAt &r : g_record_table) {
+        if (r.mh <= before || r.off % 16 || !r.size || (u64)r.off + r.size > kRecordsMax) g_placing = false;
+        before = r.mh;
+    }
+}
+
+u64 record_place(u64 mh, u64 size, const char *path) {
+    static const bool opened = (open_records(), true);
+    (void)opened;
+    if (!g_placing) return 0;
+    if (!g_record_table.empty()) {
+        const auto r = std::lower_bound(g_record_table.begin(), g_record_table.end(), mh, [](const RecordAt &e, u64 m) { return e.mh < m; });
+        return r != g_record_table.end() && r->mh == mh && r->size == size && !*(const uint32_t *)(g_records + r->off) ? g_records + r->off : 0;
+    }
+    if (!in_cache_text(mh, 0x20) && !strstr(path, "/stubs/libsystem_")) return 0;
+    const u64 off = g_first_records.empty() ? 0 : (g_first_records.back().off + g_first_records.back().size + 15) & ~15ull;
+    if (off + size > kRecordsMax) return 0;
+    g_first_records.push_back({mh, (uint32_t)size, (uint32_t)off});
+    return g_records + off;
+}
+
+// The first process, before main: CoreFoundation's record and those it leads to
+void write_record_table() {
+    std::unordered_map<u64, const RecordAt *> todo;  // by address
+    std::vector<RecordAt> found;                     // `off`: where it is here
+    for (const RecordAt &r : g_first_records) {
+        const char *path = (const char *)(g_records + r.off + *(const uint16_t *)(g_records + r.off + 0x28));
+        if (std::string_view(path).ends_with("/CoreFoundation.framework/CoreFoundation")) found.push_back(r);
+        else todo[g_records + r.off] = &r;
+    }
+    for (size_t i = 0; i < found.size(); i++) {
+        const u64 at = g_records + found[i].off, end = at + *(const uint16_t *)(at + 0x28);  // (where the path begins)
+        for (u64 a = at + 0x58; a + 8 <= end; a += 8)
+            if (const auto r = todo.find(*(const u64 *)a); r != todo.end()) found.push_back(*r->second), todo.erase(r);
+    }
+    uint32_t off = 0;
+    for (RecordAt &r : found) r.off = off, off = (off + r.size + 15) & ~15u;
+    std::sort(found.begin(), found.end(), [](const RecordAt &a, const RecordAt &b) { return a.mh < b.mh; });
+    if (!found.empty()) publish_shared(record_table(), found.data(), found.size() * sizeof(RecordAt));
+}
+}  // namespace
+
+void dyld_record_step(GuestThread &t) {
+    if (const u64 at = g_place_records ? record_place(t.x(23), t.x(1), (const char *)t.x(20)) : 0) return t.set_x(0, at);
+    const int32_t words = (int32_t)(*(const uint32_t *)g_record_call << 6) >> 6;  // Apple's "bl"
+    t.set_x(30, g_record_call + 4);
+    t.jit->SetPC(g_record_call + 4 * (int64_t)words);
+}
+
+void dyld_owned_step(GuestThread &t) {
+    const u64 p = t.x(1), size = t.x(2);  // (both as the caller gave them)
+    t.set_x(0, g_records && p >= g_records && p + size <= g_records + kRecordsMax);
+}
+
+std::pair<u64, u64> dyld_records() {
+    if (!g_first_records.empty()) {
+        write_record_table();
+        g_placing = false;  // (from now on all are dyld_sim's; what is there stays)
+        decltype(g_first_records){}.swap(g_first_records);
+    }
+    if (!g_placing) return {0, 0};
+    u64 end = 0;
+    for (const RecordAt &r : g_record_table) {
+        end = std::max(end, (u64)r.off + r.size);
+        // FileID ends in a bool: the 7 bytes behind it are what was on the stack
+        if (g_record_padding && *(const uint32_t *)(g_records + r.off) == kJitLoaderMagic) memset((void *)(g_records + r.off + 0x51), 0, 7);
+    }
+    return {g_records, g_records + ((end + 4095) & ~4095ull)};
+}
+
 void dyld_scan_forget() {
     {
         std::lock_guard<std::mutex> lk(g_ld_mu);
@@ -440,6 +572,8 @@ std::optional<uint32_t> dyld_scan_read_code(u64 a) {
     if (a == g_loop_a && a) return 0xd4000001u | (kDyldScanSvcA << 5);
     if (a == g_loop_b && a) return 0xd4000001u | (kDyldScanSvcB << 5);
     if (a == g_loop_c && a) return 0xd4000001u | (kDyldFindSvc << 5);
+    if (a == g_record_call && a) return 0xd4000001u | (kDyldRecordSvc << 5);
+    if (a == g_record_owned && a) return 0xd4000001u | (kDyldOwnedSvc << 5);
     return std::nullopt;
 }
 
@@ -656,6 +790,7 @@ void dyld_sim_patches(u64 slide) {
         g_loop_c_stale = g_loop_c + 4 * len, g_loop_c_found = g_loop_c_stale + 8, g_loop_c_end = g_loop_c_stale + 0xa0;
         patch_found("dyld_sim findImageMappedAt scan", g_loop_c);
     }
+    find_record_call(slide);
     patch_overridden(slide);
     if (const char *e = getenv("X86SIM_A64_DYLD_ROUTINES"); !e || atoi(e) != 0) {
         replace_function(slide, "dyld_sim trie lookup", kTrieFindSig, kTrieFind, kTriePad);

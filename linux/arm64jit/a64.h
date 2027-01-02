@@ -243,6 +243,19 @@ constexpr u32 kDyldScanSvcA = 0xfffb, kDyldScanSvcB = 0xfffa;
 std::optional<u32> dyld_scan_read_code(u64 a);
 // "svc #0xfff8": dyld_sim's findImageMappedAt loader scan (dyldsim.cpp), substituted by MemoryReadCode.
 constexpr u32 kDyldFindSvc = 0xfff8;
+// "svc #0xffcd": dyld_sim's allocation of its record of a library (dyldsim.cpp), substituted by MemoryReadCode. 0xffcc: the end of its
+// allocator's check whether memory is its own.
+constexpr u32 kDyldRecordSvc = 0xffcd, kDyldOwnedSvc = 0xffcc;
+extern bool g_place_records;  // off in a process that loads few libraries; before dyld_sim runs
+void dyld_record_step(GuestThread &t);
+void dyld_owned_step(GuestThread &t);
+// Before main: the memory of the records that have the same address in every process; {0, 0}: none here. For share_same_pages
+std::pair<u64, u64> dyld_records();
+extern std::string g_dyld_path;  // dyld_sim as the guest sees it: <the runtime>/usr/lib/dyld_sim (host.cpp)
+// "svc #0xffcb": libxpc's comparison of a library's path, whether launchd is to know it (xpcpaths.cpp), substituted by MemoryReadCode.
+constexpr u32 kXpcPathSvc = 0xffcb;
+std::optional<u32> xpc_read_code(u64 a);
+void xpc_path_step(GuestThread &t);
 // "svc #0xffe9": libobjc's _headerForAddress entry (objc.cpp), substituted by MemoryReadCode.
 constexpr u32 kObjcHfaSvc = 0xffe9;
 std::optional<u32> objc_hfa_read_code(u64 a);
@@ -292,6 +305,7 @@ std::optional<u32> swifttype_read_code(u64 a);  // swiftscan.cpp: svc at the typ
 void swifttype_step(GuestThread &t);
 u32 device_conf_key_bits();  // host.cpp: hash of <device>/translator.conf's code-shaping settings, 0 without
 const std::string &scratch_dir();  // jitcache.cpp: $X86SIM_SCRATCH, else <real user home>/scratch/x86sim
+std::string jitcache_dir();  // the runtime's translations: $X86SIM_A64_JITCACHE_DIR, else <scratch_dir()>/jitcache
 const std::string &jitcache_cache_file();  // jitcache.cpp: the main dyld cache file
 u32 swift_text_word(u64 a);  // swiftscan.cpp: a code word of the cache, read from its file
 u64 swift_text_find(const u32 *words, const u32 *mask, size_t n);  // swiftscan.cpp: code pattern in libswiftCore
@@ -496,7 +510,13 @@ void native_objc_stats();  // hits/misses into the process log
 std::string unique_tmp_path(const std::string &base);  // collision-free across Linux PID namespaces
 // samepages.cpp: once the process is set up, before any guest code and other thread; `constants`: once its libraries are loaded
 void share_same_pages(bool constants);
-// A file of the phone's with these bytes, the same for every process that asks (samepages.cpp), open for reading; -1: none
+// A file in the folder that all processes of the runtime's phones share (samepages.cpp): open for reading, or -1; a new one, if there is
+// none yet
+bool shares_files();  // whether there is that folder: not if sharing is turned off, or this process's addresses are its own
+int open_shared(const std::string &name);
+std::string cache_uuid();  // the dyld cache's, in hex, for a name of what fits only one runtime: two may have one folder (jitcache.cpp)
+void publish_shared(const std::string &name, const void *bytes, size_t size);
+// One with these bytes, the same for every process that asks, open for reading; -1: none
 int shared_file(const std::string &name, const std::vector<uint8_t> &bytes);
 void jitcache_prepare(const std::string &cache_path, const std::string &exe);  // read UUID; call before first Jit
 // Speed 14: fixed placement of non-cache Mach-Os (dylibs, bundles, app executables) in the free top of the cache
@@ -525,6 +545,7 @@ int stub_fd_for_path(const char *path);  // open() redirect: a dup of the stub d
 const char *stub_path_for_fd(int fd);    // F_GETPATH for a stub dylib open on fd (its real copy), or nullptr
 
 void set_guest_key_destructor(u64 key, u64 guest_dtor);  // pthread keys (handlers.cpp, jit.cpp)
+void forget_guest_key(u64 key);  // its destructor, and its value in every thread: one made anew starts with NULL (signals.cpp)
 
 // misc
 void guest_backtrace(GuestThread &t);  // frame-pointer chain to the log (jit.cpp)
