@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sat, 2 Jan 2027 01:28:25 -0800
+Subject: [PATCH] rt platform: an idle device gives back what closed apps left
+
+metal2vulkan keeps the last 2,048 compiled contents for the device's life,
+closed apps' among them, and glibc keeps what the driver's compiler freed
+until a make of 250 ms or more asks for a trim. mtlvk, which draws for
+simulators on the same runtime, forgets and trims regularly; this library did
+neither.
+
+A thread now looks every 5 s: contents no pipeline asked for in five minutes
+are forgotten, and after use, at the first look with no submission since the
+last one, at most once a minute, the heap's free pages go back.
+
+Upstream-Status: Inappropriate [Device::forget_idle_contents is x86Sim's metal2vulkan's]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu-vulkan/src/os.rs            |   3 +
+ crates/reims-vgpu-vulkan/src/os/linux.rs      |   6 +
+ .../src/os/linux/heap_trim.rs                 |   9 +-
+ crates/reims-vgpu/src/platform.rs             |   2 +
+ crates/reims-vgpu/src/platform/idle.rs        | 120 ++++++++++++++++++
+ crates/reims-vgpu/src/platform/rt.rs          |   2 +
+ 6 files changed, 137 insertions(+), 5 deletions(-)
+ create mode 100644 crates/reims-vgpu/src/platform/idle.rs
+
+diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
+index ddd3196..492b2ff 100644
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -123,6 +123,9 @@ pub use host_os::keep_code_in_memory;
+ /// The code stays pages of its files on this host.
+ #[cfg(not(target_os = "linux"))]
+ pub fn keep_code_in_memory(_driver: usize) {}
++/// The heap's free pages handed back to Linux (`os/linux/heap_trim.rs`).
++#[cfg(target_os = "linux")]
++pub use host_os::trim_idle_heap;
+ /// [`keep_code_in_memory`] for the libraries of NVIDIA's video, each named by a function it holds,
+ /// each once in the process, from the guest's first use of video.
+ #[cfg(target_os = "linux")]
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux.rs b/crates/reims-vgpu-vulkan/src/os/linux.rs
+index 23f024a..69cb605 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux.rs
+@@ -82,6 +82,12 @@ pub fn make_ended(took: Duration) {
+     code::compile_ended();
+ }
+ 
++/// The device went idle after use: a trim of the heap, on this thread (`heap_trim.rs`).
++#[cfg(not(target_os = "android"))]
++pub fn trim_idle_heap() {
++    heap_trim::trim(format_args!("the device went idle"));
++}
++
+ /// Android uses bionic and leaves the executable and driver mapped from their files.
+ #[cfg(target_os = "android")]
+ pub fn make_ended(_took: Duration) {}
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux/heap_trim.rs b/crates/reims-vgpu-vulkan/src/os/linux/heap_trim.rs
+index f97672b..00a8c65 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux/heap_trim.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/heap_trim.rs
+@@ -144,7 +144,7 @@ fn heavy(took: Duration) -> bool {
+ /// The trim thread's body: one trim after another, each when asked.
+ fn serve() {
+     loop {
+-        TRIMMER.serve_one(trim);
++        TRIMMER.serve_one(|asks| trim(format_args!("{asks} heavy pipeline makes")));
+     }
+ }
+ 
+@@ -188,9 +188,8 @@ impl Trimmer {
+     }
+ }
+ 
+-/// Trims the heap for the `asks` heavy makes that asked, then logs the trim and counts it (the
+-/// module docs).
+-fn trim(asks: u32) {
++/// Trims the heap after `after_what`, then logs the trim and counts it (the module docs).
++pub(super) fn trim(after_what: std::fmt::Arguments<'_>) {
+     let clock = LinuxClock::new();
+     let before = Resident::now();
+     let started = clock.now_mono();
+@@ -217,7 +216,7 @@ fn trim(asks: u32) {
+     };
+     log::info!(
+         kind:% = KIND;
+-        "heap trimmed after {asks} heavy pipeline makes: resident {} before, {} after; the trim \
++        "heap trimmed after {after_what}: resident {} before, {} after; the trim \
+          took {:.2} ms on {}",
+         shown(before),
+         shown(after),
+diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
+index 7109916..470bb52 100644
+--- a/crates/reims-vgpu/src/platform.rs
++++ b/crates/reims-vgpu/src/platform.rs
+@@ -455,6 +455,8 @@ pub const DISPLAY_THREAD_LABEL: &str = "reims-vgpu.display";
+ 
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ mod dma_buf;
++#[cfg(target_os = "linux")]
++mod idle;
+ mod rt;
+ /// A dma-buf of host memory the library mapped from files, for a device to import.
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+diff --git a/crates/reims-vgpu/src/platform/idle.rs b/crates/reims-vgpu/src/platform/idle.rs
+new file mode 100644
+index 0000000..06bcef6
+--- /dev/null
++++ b/crates/reims-vgpu/src/platform/idle.rs
+@@ -0,0 +1,120 @@
++//! x86Sim: what ended programs leave with the process's device goes back once the GPU rests
++//! ([`give_back_when_idle`]).
++//!
++//! rt keeps the last 2,048 compiled contents (shader modules, pipelines) for the device's life, those
++//! of every app that was closed among them, and glibc keeps what the driver's compiler freed below
++//! its heap's top, which a heavy make alone hands back (`reims_vgpu_vulkan`'s `heap_trim`). Dropping
++//! the first is rt's [`forget_idle_contents`](metal2vulkan_runtime::Device::forget_idle_contents): one a
++//! pipeline state holds stays. The heap's locks are held for some ms as it is trimmed, so it waits
++//! for a look with no submission since the last one: no gesture or animation meets it.
++
++use std::sync::Once;
++use std::time::Duration;
++
++use reims_vgpu_vulkan::core::platform::Platform;
++use reims_vgpu_vulkan::{RtPlatform, os};
++
++use crate::entry;
++use crate::singleton::spawn_off_wake_path;
++
++/// How often the device is looked at.
++const LOOK: Duration = Duration::from_secs(5);
++/// The fewest looks from one trim to the next: a minute's.
++const TRIM_LOOKS: u32 = 12;
++/// How long no pipeline made has asked for a content that goes.
++const UNUSED_FOR: Duration = Duration::from_secs(300);
++
++/// Starts the process's one thread that looks at `device`, for as long as that lives.
++pub(super) fn give_back_when_idle(device: &<RtPlatform as Platform>::Device) {
++    static STARTED: Once = Once::new();
++    let device = device.downgrade();
++    let look = move || {
++        let mut looks = Looks::new();
++        loop {
++            std::thread::sleep(LOOK);
++            // An entry, so that the process's exit parks the thread.
++            let gone = entry::run(|| {
++                let Some(device) = device.upgrade() else {
++                    return true;
++                };
++                let forgot = device.rt().forget_idle_contents(UNUSED_FOR) != 0;
++                if looks.trims(device.rt().counters().metrics().submissions, forgot) {
++                    os::trim_idle_heap();
++                }
++                false
++            });
++            if gone {
++                return;
++            }
++        }
++    };
++    STARTED.call_once(|| {
++        if let Err(error) = spawn_off_wake_path("reims-vgpu.idle", look) {
++            log::warn!("no thread to give an idle device's memory back: {error}");
++        }
++    });
++}
++
++/// What the looks saw so far.
++struct Looks {
++    /// The device's submissions at the last look.
++    submissions: u64,
++    /// Whether anything was submitted or forgotten since the last trim.
++    used: bool,
++    /// The looks since the last trim.
++    since: u32,
++}
++
++impl Looks {
++    /// None yet: the device's make counts as use, as it leaves free heap too.
++    fn new() -> Looks {
++        Looks {
++            submissions: 0,
++            used: true,
++            since: 0,
++        }
++    }
++
++    /// Whether the heap is trimmed at this look, with `submissions` made so far and, at it, a content
++    /// forgotten or not.
++    fn trims(&mut self, submissions: u64, forgot: bool) -> bool {
++        let quiet = std::mem::replace(&mut self.submissions, submissions) == submissions;
++        self.used |= !quiet || forgot;
++        self.since += 1;
++        let trims = quiet && self.used && self.since >= TRIM_LOOKS;
++        if trims {
++            (self.used, self.since) = (false, 0);
++        }
++        trims
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The looks, by number, at which the heap is trimmed, of looks that saw `seen`.
++    fn trimmed(seen: impl IntoIterator<Item = (u64, bool)>) -> Vec<usize> {
++        let mut looks = Looks::new();
++        (seen.into_iter().enumerate())
++            .filter_map(|(at, (submissions, forgot))| {
++                looks.trims(submissions, forgot).then_some(at + 1)
++            })
++            .collect()
++    }
++
++    /// A device in use is never trimmed, one at rest once after its use, and again only after more.
++    #[test]
++    fn the_heap_is_trimmed_once_after_each_use() {
++        assert!(trimmed((1..100).map(|n| (n, false))).is_empty());
++        assert_eq!(trimmed((0..100).map(|_| (0, false))), [12]);
++        // In use for 20 looks, then at rest; a submission at look 60.
++        let used = (1..=100).map(|n: u64| (n.min(20) + u64::from(n >= 60), false));
++        assert_eq!(trimmed(used), [21, 61]);
++        // Used at looks 1 and 14: the second trim waits for its minute.
++        let twice = (1..=40).map(|n: u64| (1 + u64::from(n >= 14), false));
++        assert_eq!(trimmed(twice), [12, 24]);
++        // At rest from the start, a content forgotten at look 30.
++        assert_eq!(trimmed((1..=50).map(|n| (0, n == 30))), [12, 30]);
++    }
++}
+diff --git a/crates/reims-vgpu/src/platform/rt.rs b/crates/reims-vgpu/src/platform/rt.rs
+index dd15b6a..3d09dad 100644
+--- a/crates/reims-vgpu/src/platform/rt.rs
++++ b/crates/reims-vgpu/src/platform/rt.rs
+@@ -63,6 +63,8 @@ impl ApiPlatform for RtPlatform {
+ 
+     fn keep_code_in_memory(&self, device: &<Self as Platform>::Device) {
+         reims_vgpu_vulkan::os::keep_code_in_memory(device.driver_function());
++        #[cfg(target_os = "linux")]
++        super::idle::give_back_when_idle(device);
+     }
+ 
+     /// The files behind the map's ranges, registered while the device lives
+-- 
+2.53.0
+

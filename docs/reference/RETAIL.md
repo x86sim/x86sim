@@ -491,9 +491,10 @@ Not changed:
 
 - **gpu-host keeps its code and the GPU driver's in private memory** (72 MB on NVIDIA): reims-vgpu does so on purpose, as a
   frame otherwise waits for the disk where another program keeps it busy (1.2 s against 25 ms, by its own measurements).
-- **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's, and gpu-host
-  trims it only after a heavy pipeline compile (reims-vgpu `heap_trim.rs`). Trimming it when the GPU goes idle too
-  would need a change to the GPU sources.
+- **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's. gpu-host trimmed it only
+  after a heavy pipeline compile (reims-vgpu `heap_trim.rs`); it does so now too when the GPU rests after use, at most once a
+  minute, and forgets compiled contents no pipeline asked for in five minutes, as mtlvk does for simulators
+  (`build/retail-patches/reims-vgpu/rt-platform-an-idle-device-gives-back.patch`; not measured on a device yet).
 
 Switches, all for ikernel (the boot passes the environment on):
 
