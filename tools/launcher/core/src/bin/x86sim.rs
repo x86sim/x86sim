@@ -214,7 +214,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "bgtask" => n >= 2 && not(&[]),
         "profile" | "debug" => n >= 2 && not(&[]),
         "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
-        "audio" => not(&["record"]),
+        "audio" => not(&["record", "inject"]),
         "haptics" => not(&["on", "off", "log", "clear"]),
         "camera" => not(&["set", "webcam", "off", "status"]),
         "arkit" => not(&["on", "off"]),
@@ -658,7 +658,7 @@ mod tests {
         assert!(l("features", &["qa", "list"]) && !l("features", &["preset", "lean"]));
         assert!(l("gpu", &["qa"]) && !l("gpu", &["list"]) && !l("gpu", &["--json"]));
         assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
-        assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
+        assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]) && l("audio", &["qa", "inject", "i.wav"]) && !l("audio", &["inject", "i.wav"]));
         assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["on"]));
         assert!(l("camera", &["qa", "set", "clip.mp4"]) && !l("camera", &["set", "clip.mp4"]) && !l("camera", &["status"]));
         assert!(l("arkit", &["qa", "on"]) && !l("arkit", &["on"]));

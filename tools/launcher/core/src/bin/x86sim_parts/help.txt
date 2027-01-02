@@ -310,6 +310,10 @@ Apps (as xcrun simctl install/uninstall/launch)
                        every output stream mixed) as a 48 kHz stereo WAV, with peak / RMS and the stretches that had
                        sound: an app's sounds checked without listening; --json: the same answer as MCP
                        sim_record_audio. start: in the background until stop (at most --max s, 300); JSON answers
+  audio [PHONE] inject FILE [--lead-ms N] [--tail-ms N]
+                       stream FILE (WAV natively incl. WAVE_FORMAT_EXTENSIBLE, or MP3/M4A via ffmpeg) into the running
+                       device's virtual microphone over simaudio's tap, with leading/trailing silence (defaults 300 /
+                       600 ms) so voice-activity detectors open and close cleanly; Ctrl-C sends MIC_OFF and stops
   clock [PHONE] | clock [PHONE] SPEED | catchup
                        the speed of the device's clock, 0.05 to 4: every clock, timer and animation in it together, for
                        motion that is not shown whole in real time, or faster for tests (the device feature "clock", off
