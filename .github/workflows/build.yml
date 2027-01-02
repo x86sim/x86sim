@@ -1,4 +1,4 @@
-# x86Sim: build the AppImage (reusable; called by ci.yml and release.yml). Everything is built from source on the
+# x86Sim: build the AppImage and the distribution packages (.deb, .rpm, Arch; reusable; called by ci.yml and release.yml). Everything is built from source on the
 # runner; nothing from Apple is present or downloaded (the iOS runtime is fetched by each user's own setup wizard).
 # Each component (Darling + arm64host, arm64jit, mtlvk, launcher, retail, vrooom, dscbuilder, the AppImage runtime) is
 # cached under a key of its own inputs (build/release/ci.sh keys): a run builds only the components whose inputs changed, checks out only their submodules,
@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       pack:
-        description: pack and upload the AppImage (false = build the components only)
+        description: pack and upload the AppImage and the packages (false = build the components only)
         type: boolean
         default: true
       zstd-level:
@@ -314,6 +314,9 @@ jobs:
           path: |
             build/release/out/x86sim-*.AppImage
             build/release/out/x86sim-*.AppImage.zsync
+            build/release/out/x86sim-*.deb
+            build/release/out/x86sim-*.rpm
+            build/release/out/x86sim-*.pkg.tar.zst
             build/release/out/SHA256SUMS
           retention-days: 14
           compression-level: 0
@@ -332,3 +335,30 @@ jobs:
           # user, which here would be the runner itself
           sudo unshare --pid --fork --kill-child --mount-proc setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --reset-env \
             env HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" tests/cli/nonroot-shell.sh build/release/out/x86sim-*.AppImage
+
+  packages:
+    # each package installs on its distributions and its x86sim starts there
+    name: package on ${{ matrix.image }}
+    needs: appimage
+    if: inputs.pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", ext: deb }
+          - { image: "debian:13", ext: deb }
+          - { image: "fedora:latest", ext: rpm }
+          - { image: "opensuse/tumbleweed", ext: rpm }
+          - { image: "archlinux:latest", ext: pkg.tar.zst }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: x86sim-appimage
+          path: dist
+      - name: Install and start (tests/cli/package-install.sh)
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" -v "$PWD/tests/cli/package-install.sh:/t.sh:ro" ${{ matrix.image }} \
+            sh -c 'sh /t.sh /pkg/x86sim-*.${{ matrix.ext }}'

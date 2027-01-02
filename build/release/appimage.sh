@@ -1,13 +1,14 @@
 #!/bin/sh
-# x86Sim release: assemble the AppDir from build/release/build.sh's outputs and the checkout, then pack the AppImage.
-#   OUT        build.sh's output dir (default build/release/out); the AppDir and the AppImage land there
+# x86Sim release: assemble the AppDir from build/release/build.sh's outputs and the checkout, then pack the AppImage and
+# the distribution packages (.deb, .rpm, .pkg.tar.zst: nfpm.yaml).
+#   OUT        build.sh's output dir (default build/release/out); the AppDir, the AppImage and the packages land there
 #   VERSION    release version (default: git describe of the checkout, e.g. v0.1.0-pre1-3-gabc1234)
 #   UPDATE_INFO  AppImage update information (default: GitHub releases of x86sim/x86sim, pre-releases included,
 #              zsync); "none" for no update info
 #   ZSTD_LEVEL squashfs zstd level (default 19, as releases; CI's non-release builds pack faster at a lower one)
 # Nothing from Apple goes in: the payload is `git ls-files` of our own dirs (the committed simulator-side binaries are
 # ours, built from host/ sources) plus build outputs; check_no_apple below refuses a tree with Apple runtime/SDK files.
-# Third-party tools are downloaded pinned (sha256 checked): appimagetool, ipsw (MIT), 7-Zip's 7zz (LGPL-2.1 + unRAR),
+# Third-party tools are downloaded pinned (sha256 checked): appimagetool, nfpm, ipsw (MIT), 7-Zip's 7zz (LGPL-2.1 + unRAR),
 # and WebKit's Web Inspector frontend (BSD-2 + MIT, from a pinned WebKitGTK package: build/webinspector.sh).
 set -e
 X=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,6 +32,8 @@ RCS_VER=0.29.0
 RCS_SHA=${RCS_SHA:-dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002}
 AIT_VER=1.9.1
 AIT_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+NFPM_VER=2.49.2
+NFPM_SHA=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
 
 fetch() {  # <url> <file> <sha256>: cached in downloads/; one that does not match is removed and stops the build
 	if [ ! -s "$DL/$2" ]; then curl -fsSL --retry 3 --retry-all-errors -o "$DL/$2.part" "$1" && mv "$DL/$2.part" "$DL/$2"; fi
@@ -172,5 +175,30 @@ set -- --runtime-file "$OUT/appimage-runtime/runtime" --comp zstd --mksquashfs-o
 [ "$UPDATE_INFO" = none ] || set -- "$@" -u "$UPDATE_INFO"
 (cd "$OUT" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DL/appimagetool-$AIT_VER.AppImage" "$@" "$A" "$OUT/$NAME") > "$OUT/appimagetool.log" 2>&1 \
 	|| { tail -30 "$OUT/appimagetool.log"; exit 1; }
-(cd "$OUT" && sha256sum "$NAME" $( [ -f "$NAME.zsync" ] && echo "$NAME.zsync") > SHA256SUMS)
-echo "$OUT/$NAME ($(du -h "$OUT/$NAME" | cut -f1))"
+
+echo "== distribution packages"
+fetch "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VER/nfpm_${NFPM_VER}_Linux_x86_64.tar.gz" "nfpm-$NFPM_VER.tar.gz" "$NFPM_SHA"
+tar xzf "$DL/nfpm-$NFPM_VER.tar.gz" -C "$DL" nfpm
+# a package's files are root's: no setuid bin/darling outside /opt/x86sim (install-helper.sh makes that one), and nothing
+# others can write (AppRun and install-helper.sh open private/var/tmp again in their copies)
+chmod -R u-s,g-s,go-w,a+rX "$A"
+# a pre-release (0.1.0-pre1) sorts before its release, a build past a tag (0.1.0-3-gabc1234) after it, one without a tag
+# before all
+case $VERSION in
+[0-9]*.[0-9]*) V=$(echo "$VERSION" | sed 's/-pre/~pre/; s/-\([0-9]*\)-g\([0-9a-f]*\)/+\1.g\2/; s/-dirty$/.dirty/') ;;
+*) V=0.0.0~g$(echo "$VERSION" | tr - .) ;;
+esac
+PKGS=
+for k in deb:deb rpm:rpm archlinux:pkg.tar.zst; do
+	p=x86sim-$VERSION-x86_64.${k#*:}
+	rm -f "$OUT/$p"
+	# pacman has no ~: there 0.1.0pre1 sorts before 0.1.0
+	PKG_VERSION=$V
+	[ "${k%%:*}" != archlinux ] || PKG_VERSION=$(echo "$V" | tr -d '~')
+	export PKG_VERSION
+	(cd "$OUT" && "$DL/nfpm" package -f "$X/build/release/nfpm.yaml" -p "${k%%:*}" -t "$p")
+	PKGS="$PKGS $p"
+done
+# $PKGS: names without spaces
+(cd "$OUT" && sha256sum "$NAME" $( [ -f "$NAME.zsync" ] && echo "$NAME.zsync") $PKGS > SHA256SUMS)
+(cd "$OUT" && du -h "$NAME" $PKGS)

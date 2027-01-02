@@ -51,7 +51,7 @@ impl Report {
 fn run(cmd: &Cmd, current: String, target: Option<&Path>, latest: impl FnOnce(&str) -> Result<Option<update::Release>>) -> (i32, Report) {
     let mut report = Report { current, channel: update::effective_channel(&cmd.channel), ..Report::default() };
     let Some(target) = target else {
-        return report.failed(4, "self-update needs the AppImage file; run x86sim.AppImage update".into());
+        return report.failed(4, "self-update needs the AppImage file; run x86sim.AppImage update (installed from a .deb, .rpm or Arch package: install the newer package)".into());
     };
     let Some(key) = update::version_key(&report.current) else {
         return report.failed(1, "couldn't determine the running version".into());

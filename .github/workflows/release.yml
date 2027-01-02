@@ -1,6 +1,6 @@
 # x86Sim release: a tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming one, builds
-# the AppImage and publishes a GitHub release with the AppImage, its .zsync (for AppImageUpdate) and SHA256SUMS. A full
-# release is marked latest; the launcher's stable channel follows those, its pre channel both.
+# and publishes a GitHub release with the AppImage, its .zsync (for AppImageUpdate), the .deb, .rpm and Arch packages
+# and SHA256SUMS. A full release is marked latest; the launcher's stable channel follows those, its pre channel both.
 name: release
 on:
   push:
@@ -51,9 +51,15 @@ jobs:
             ${{ env.KIND }}. Download the AppImage, `chmod +x` it and run it: the Setup page checks this computer,
             prepares the simulator host (no root where user namespaces are available, otherwise one password prompt),
             downloads iOS 27.2 from Apple (about 8 GB), pre-translates it and makes your first phone.
+
+            Or install the package for your system: `.deb` (Ubuntu 24.04+, Debian 13+), `.rpm` (Fedora 40+, openSUSE
+            Tumbleweed) or `.pkg.tar.zst` (Arch). Packages don't update themselves: install the newer one.
           files: |
             dist/*.AppImage
             dist/*.zsync
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
             dist/SHA256SUMS
 
       - name: Publish the release

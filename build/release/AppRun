@@ -1,6 +1,7 @@
 #!/bin/sh
-# x86Sim AppImage entry. The AppImage's own files are read-only and mounted only while this runs, but phones outlive
-# the launcher (systemd-run units, or detached processes without systemd), so the payload is copied once per version into the data dir and everything runs
+# x86Sim AppImage entry, and the distribution packages' (/usr/bin/x86sim links here: nfpm.yaml). The AppImage's own files
+# are read-only and mounted only while this runs, but phones outlive the launcher (systemd-run units, or detached
+# processes without systemd), so the payload is copied once per version into the data dir and everything runs
 # from there:
 #   $XDG_DATA_HOME/x86sim (default ~/.local/share/x86sim): X86SIM_ROOT, laid out like the repo checkout:
 #     cli host linux tools tests -> app/<version>/...   (relative links: they resolve inside Darling's view too)
@@ -114,6 +115,8 @@ if [ "$mode" = userns ] || [ "$mode" = nonroot ]; then
 		# whose AppImage was unpacked by another uid it ran as that uid, and Darling refused a launcher with privileges
 		# but not root ("started with privileges, but not as root", #13)
 		chmod -R u-s,g-s "$T"
+		# closed in a distribution package's files (appimage.sh); as install-helper.sh does
+		chmod 1777 "$T/libexec/darling/private/var/tmp" 2>/dev/null || true
 		touch "$T/.x86sim-copied"
 		mv "$T" "$APP/darling"
 	fi

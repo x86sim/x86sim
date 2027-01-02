@@ -1,5 +1,5 @@
 # x86Sim CI: build on every push to main and every pull request (artifact only, no release). Docs-only changes skip it.
-# Every component comes from its cache unless its inputs changed (build.yml). The AppImage is packed for pushes to main
+# Every component comes from its cache unless its inputs changed (build.yml). The AppImage and the packages are packed for pushes to main
 # and manual runs; a pull request packs one only while it carries the `appimage` label (adding the label starts a run).
 # A manual run (Actions > ci > Run workflow, or `gh workflow run ci --ref <branch>`) can skip packing or rebuild all.
 name: ci

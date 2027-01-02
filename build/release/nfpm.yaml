@@ -1,0 +1,40 @@
+# x86Sim's distribution packages (.deb, .rpm, Arch's .pkg.tar.zst), made by nfpm from the AppDir (appimage.sh, which runs
+# this in its OUT dir with PKG_VERSION set). The same files as the AppImage, unpacked: no FUSE, no self-update.
+# Not under /opt/x86sim: that is the setup's Darling (install-helper.sh uninstall removes it).
+# depends: the Required programs of core/src/hosttools.rs without a copy in usr/share/x86sim/bin, what AppRun runs, and
+# the libraries setup.rs checks; the rest is offered by Setup.
+name: x86sim
+arch: amd64
+platform: linux
+version: ${PKG_VERSION}
+version_schema: none
+maintainer: x86Sim <noreply@github.com>
+description: Run Apple's iOS simulator on Linux
+homepage: https://github.com/x86sim/x86sim
+license: GPL-3.0-or-later
+section: devel
+contents:
+  - src: AppDir
+    dst: /usr/lib/x86sim
+    type: tree
+  - src: /usr/lib/x86sim/AppRun
+    dst: /usr/bin/x86sim
+    type: symlink
+  - src: AppDir/x86sim.desktop
+    dst: /usr/share/applications/x86sim.desktop
+  - src: AppDir/x86sim.png
+    dst: /usr/share/icons/hicolor/256x256/apps/x86sim.png
+overrides:
+  deb:
+    depends: [libc6 (>= 2.39), libstdc++6, libssl3t64 | libssl3, libx11-6, libxext6, libxrandr2, curl, openssl, iproute2, util-linux, procps]
+    recommends: [libvulkan1, mesa-vulkan-drivers, pkexec, xdg-utils]
+  rpm:
+    # sonames and paths: the same on Fedora and openSUSE, whose package names differ
+    depends: ["libc.so.6(GLIBC_2.39)(64bit)", "libstdc++.so.6()(64bit)", "libcrypto.so.3()(64bit)", "libX11.so.6()(64bit)", "libXext.so.6()(64bit)", "libXrandr.so.2()(64bit)", /usr/bin/curl, /usr/bin/openssl, iproute, util-linux, /usr/bin/pgrep]
+    recommends: ["libvulkan.so.1()(64bit)", /usr/bin/pkexec, xdg-utils]
+  archlinux:
+    depends: [glibc, gcc-libs, openssl, openssl-3, libx11, libxext, libxrandr, curl, iproute2, util-linux, procps-ng]
+deb:
+  compression: zstd
+rpm:
+  compression: zstd
