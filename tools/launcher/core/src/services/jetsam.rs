@@ -9,6 +9,7 @@
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
 //! - while the host has memory to spare (`World::roomy`), background apps only after IDLE_HOT s and clean daemons after
 //!   LAST s, but OPENS as HOT ones (all kept as long as apps, a simulator's boot left 220 MB of them for ten minutes);
+//! - one memory warning when no app runs and nobody touched the phone for DIRTY_IDLE s, if there was none before (while LLDB is attached anywhere it waits);
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s;
 //!   Darling's aslmanager as a clean one.
@@ -1134,9 +1135,14 @@ impl Jetsam {
             }
         }
         // HOT's long grace is for app opens: not at an untouched home screen
-        let warm = now - inp.max(self.start).max(self.awake) < self.cfg.k("IDLE_HOT");
+        let untouched = now - inp.max(self.start).max(self.awake);
+        let warm = untouched < self.cfg.k("IDLE_HOT");
         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
         let tests_active = testing || crate::xctest::active(&self.cfg.data);
+        // a phone left at its home screen gets one warning: SpringBoard keeps the wallpaper decoded until then (12 MB)
+        if !status && self.warned == 0.0 && untouched >= self.cfg.k("DIRTY_IDLE") && !fg_app && !host_apps && !tests_active && !rows.iter().any(|r| self.debugged(r.dpid, r.start)) {
+            self.memory_warning(now);
+        }
         for r in &rows {
             if r.exe.contains(".appex/") {
                 if (self.cfg.webkit_with_app && r.exe.contains("com.apple.WebKit.") && host_apps) || has_any(&r.exe, NEVER_EXT) {
@@ -1445,7 +1451,7 @@ mod tests {
             warn: true, knobs: KNOBS.into_iter().collect(), ..Default::default()
         };
         let check = |exe: &str, status: bool, first_in_front: bool| {
-            let mut j = Jetsam::new(cfg.clone(), 0.0);
+            let mut j = Jetsam::new(cfg.clone(), 999.0); // (just started: not a phone at rest)
             let mut w = Simulated {
                 cfg: cfg.clone(),
                 s: Sweep {
@@ -1472,6 +1478,48 @@ mod tests {
         assert_eq!(check(service, false, true), 1002.0);
         assert_eq!(check(app, false, true), 1002.0);
         assert_eq!(check(app, false, false), 1002.0);
+    }
+
+    /// A phone left at its home screen gets one memory warning, not before DIRTY_IDLE, not again, and not with an app running
+    /// or a process under LLDB
+    #[test]
+    fn one_warning_at_rest() {
+        let cfg = Config {
+            data: std::env::temp_dir().join(format!("x86sim-warning-rest-{}", std::process::id())),
+            warn: true, knobs: KNOBS.into_iter().collect(), ..Default::default()
+        };
+        let idle = cfg.k("DIRTY_IDLE");
+        let warned_with = |cfg: &Config, exe: &str, status: bool, times: &[f64]| {
+            let mut j = Jetsam::new(cfg.clone(), 1000.0);
+            for &t in times {
+                let mut w = Simulated {
+                    cfg: cfg.clone(),
+                    s: Sweep {
+                        now: 1000.0 + t, procs: vec![(1, 101, exe.into(), 999.0, 0.0)],
+                        susp: Some(vec![]), jetsam: Some(vec![]), front: None, fresh: None,
+                        start_of: HashMap::new(), roomy: false, status, verbose: false,
+                    },
+                    killed: vec![],
+                };
+                j.sweep(&mut w, false, status);
+            }
+            j.warned
+        };
+        let warned = |exe: &str, status: bool, times: &[f64]| warned_with(&cfg, exe, status, times);
+        let daemon = "/usr/libexec/trustd";
+        assert_eq!(warned(daemon, false, &[idle - 1.0]), 0.0);
+        assert_eq!(warned(daemon, false, &[idle + 1.0, idle + 100.0]), 1001.0 + idle);
+        assert_eq!(warned(daemon, true, &[idle + 1.0]), 0.0);
+        assert_eq!(warned("/Applications/Example.app/Example", false, &[idle + 1.0]), 0.0);
+
+        let run = std::env::temp_dir().join(format!("x86sim-warning-lldb-{}", std::process::id()));
+        std::fs::create_dir_all(&run).unwrap();
+        let cfg = Config { udid: Some("U".into()), dbg_dir: Some(run.to_string_lossy().into_owned()), ..cfg.clone() };
+        let sock = run.join("x86sim-dbg-U-1.sock");
+        std::fs::write(&sock, "").unwrap();
+        assert_eq!(warned_with(&cfg, daemon, false, &[idle + 1.0]), 0.0);
+        std::fs::remove_dir_all(&run).unwrap();
+        assert_eq!(warned_with(&cfg, daemon, false, &[idle + 1.0]), 1001.0 + idle);
     }
 
     /// issue #295: MTLCompilerService and pkd going (not by a reclaim) and starting are logged; the first sweep, other

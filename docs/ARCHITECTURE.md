@@ -451,7 +451,8 @@ touch. While more than half of the host's memory is available and the phone uses
 apps. Once under 40 % of the host's
 memory is available, or over 60 % of a cap used, the short grace times apply at the next sweep, until both are back at
 half: with one line for both ways, a host that sits at about half free had every phone end its idle daemons at each
-small change. An app going to the background also raises the simulator's memory warning.
+small change. An app going to the background also raises the simulator's memory warning,
+and so does, once, a phone left at its home screen for five minutes without an app (SpringBoard keeps the wallpaper decoded until then).
 Daemons every app launch talks to get a longer grace, as do all daemons while an app is in front; something relaunched
 right after a kill doubles its
 grace each time. While an `x86sim test` run holds a device (a shared lock on its `tmp/x86sim-xctest`), the test and
