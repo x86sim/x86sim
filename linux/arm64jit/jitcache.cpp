@@ -218,11 +218,12 @@ const std::string &scratch_dir() {
     return d;
 }
 
-namespace {
-std::string default_dir() {
+std::string jitcache_dir() {
     if (const char *d = getenv("X86SIM_A64_JITCACHE_DIR")) return d;
     return scratch_dir() + "/jitcache";
 }
+
+namespace {
 // X86SIM_A64_JITCACHE=0: no .bin / image load or save
 bool jitcache_off() {
     static const bool off = getenv("X86SIM_A64_JITCACHE") && atoi(getenv("X86SIM_A64_JITCACHE")) == 0;
@@ -363,7 +364,7 @@ void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
         if (const char *e = getenv("X86SIM_A64_FD_ENTRIES")) n = strtoul(e, nullptr, 0);
         Dynarmic::A64::Jit::SetFastDispatchEntries(n);
     }
-    g_dir = default_dir();
+    g_dir = jitcache_dir();
     // cache_path is often a Darling path (/Volumes/SystemRoot/...); this ELF uses glibc fopen.
     std::string linux_path = cache_path;
     const char *prefix = "/Volumes/SystemRoot";
