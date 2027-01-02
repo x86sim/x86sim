@@ -11,7 +11,7 @@
 //!   J/placement.txt               non-cache Mach-O slots (crate::placement)
 //!   J/aot/config.json             runtime, training dirs, scope, budget
 //!   J/aot/manifest.json           built chunks (key, slot, sizes) and the assembled image
-//!   J/aot/chunks/<id>.<key>.aotc  chunk files (A64CK01)
+//!   J/aot/chunks/<id>.<key>.aotc  chunk files (A64CK01), until they are in the image: then they are read from there
 //!   J/aot/progress.json           live build progress (GUI / CLI)
 //!   J/<uuid>-<build>.aot          the image
 use crate::discover::{self, Kind, Source};
@@ -238,6 +238,18 @@ pub struct ChunkRec {
     /// state "failed": why its builder failed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// where the chunk is in the manifest's image: its own file (`file`) is gone once it is in there
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+}
+
+/// A chunk within an image: in each of the image's tables (blocks, relocs, fastmem, links) its first entry and their number, and
+/// its code's place in the slab
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub first: [u64; 4],
+    pub n: [u64; 4],
+    pub code: [u64; 2],
 }
 
 impl ChunkRec {
@@ -266,6 +278,9 @@ pub struct Image {
     pub chunks: usize,
     pub blocks: u64,
     pub built_at: u64,
+    /// with `size`, tells the file the chunks' `part`s are about from another one of its name
+    #[serde(default)]
+    pub mtime_ns: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -310,6 +325,10 @@ impl Paths {
     }
     pub fn manifest(&self) -> PathBuf {
         self.aot.join("manifest.json")
+    }
+    /// the manifest of an image that is about to get its name
+    fn next_manifest(&self) -> PathBuf {
+        self.aot.join("manifest.next.json")
     }
     pub fn progress(&self) -> PathBuf {
         self.aot.join("progress.json")
@@ -992,8 +1011,7 @@ impl Status {
 fn chunk_state(p: &Paths, m: &Manifest, c: &PlanChunk) -> (String, Vec<String>) {
     let Some(r) = m.chunks.get(&c.src.name) else { return ("missing".into(), vec![]) };
     if r.key == c.key {
-        let present = r.file.as_ref().is_none_or(|f| p.chunks().join(f).exists());
-        if !present {
+        if r.file.is_some() && !chunk_present(p, m, r) {
             return ("missing".into(), vec!["chunk file deleted".into()]);
         }
         // RAM 14: a chunk with training that came out empty is a builder fault, not "nothing to persist": builders with
@@ -1024,8 +1042,8 @@ fn chunk_state(p: &Paths, m: &Manifest, c: &PlanChunk) -> (String, Vec<String>) 
         // chunk stale (that would grow the image past what each process needs free for its own code).
         let live: Vec<u64> = c.hot.iter().filter(|h| hot::is_live(h.1)).map(|h| h.0).collect();
         if live.len() as u64 >= r.live_seen + 32 {
-            if let Some(f) = r.file.as_ref() {
-                let have: HashSet<u64> = hot::read_descs(&p.chunks().join(f)).unwrap_or_default().into_iter().collect();
+            if r.file.is_some() {
+                let have: HashSet<u64> = ChunkFile::open(p, map_parts(p, m).as_ref(), r).map(|f| f.descs().collect()).unwrap_or_default();
                 let miss = live.iter().filter(|d| !have.contains(d)).count();
                 if miss >= 32 {
                     return ("stale".into(), vec![format!("{miss} live-translated blocks not in the chunk")]);
@@ -1528,11 +1546,31 @@ fn sync_fs(f: &std::fs::File) -> std::io::Result<()> {
     if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(f)) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// A rename in `dir` is on disk (where the file system cannot do that, as sure as it gets)
+fn sync_dir(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+}
+
+/// The chunks that the manifest finds in the image need no files: 2.3 GB for iOS 27.2 that were there twice
+fn drop_own_files(p: &Paths, man: &Manifest) {
+    if image_of_parts(p, man).is_some() {
+        for f in man.chunks.values().filter(|r| r.part.is_some()).filter_map(|r| r.file.as_ref()) {
+            let _ = std::fs::remove_file(p.chunks().join(f));
+        }
+    }
+}
+
 /// A build that did not get to its end left its mark. Its chunks go to disk now; if the host went down since, they may have lost
 /// their content (zeros for code, in a file of the right size), and are built again.
 fn settle_last_build(p: &Paths, man: &mut Manifest) -> Result<()> {
     let mark = build_mark(p);
     let Some(since) = crate::fsx::mtime_secs(&mark) else { return Ok(()) };
+    // it ended after the image had its name and before the manifest had (assemble)
+    let next: Option<Manifest> = std::fs::read(p.next_manifest()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(next) = next.filter(|m| image_of_parts(p, m).is_some()) {
+        std::fs::rename(p.next_manifest(), p.manifest())?;
+        *man = next;
+    }
     if std::fs::read_to_string(&mark)? == host_boot() {
         sync_fs(&std::fs::File::open(&mark)?)?;
     } else {
@@ -1543,14 +1581,16 @@ fn settle_last_build(p: &Paths, man: &mut Manifest) -> Result<()> {
                 std::fs::remove_file(e.path())?;
             }
         }
+        let image = image_of_parts(p, man).is_some();
         let mut lost = 0;
-        for r in man.chunks.values_mut().filter(|r| r.file.as_ref().is_some_and(|f| !p.chunks().join(f).exists())) {
+        for r in man.chunks.values_mut().filter(|r| r.file.as_ref().is_some_and(|f| !p.chunks().join(f).exists()) && !(image && r.part.is_some())) {
             r.key.clear();
             lost += 1;
         }
         eprintln!("x86sim-aot: the computer went down during the last build: {lost} chunks are built again");
         write_json(&p.manifest(), man)?;
     }
+    drop_own_files(p, man);
     std::fs::remove_file(&mark)?;
     Ok(())
 }
@@ -1834,11 +1874,15 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     // region per worker
     // Speed 35: chunks no longer in the plan (an uninstalled / replaced app's container) are not in the image
     let in_plan = |n: &str| plan.chunks.iter().any(|c| c.want > 0 && c.src.name == n);
-    let kept: Vec<PathBuf> = if opts.full || opts.measure {
+    let kept: Vec<ChunkFile> = if opts.full || opts.measure {
         vec![]
     } else {
-        man.chunks.values().filter(|r| in_plan(&r.name) && !todo.iter().any(|c| c.src.name == r.name)).filter_map(|r| r.file.as_ref().map(|f| p.chunks().join(f))).collect()
+        let image = map_parts(p, &man);
+        man.chunks.values().filter(|r| r.file.is_some() && in_plan(&r.name) && !todo.iter().any(|c| c.src.name == r.name)).filter_map(|r| ChunkFile::open(p, image.as_ref(), r).ok()).collect()
     };
+    let kept_pool = work.join("kept.pool");
+    write_pool(&kept_pool, &merge_pools(&kept.iter().map(|f| f.pool()).collect::<Vec<_>>()).0)?;
+    drop(kept);
     // Speed 35: the end of the pools of the chunks an image can still hold: a codegen bump rebuilds every chunk in
     // place (a new key: none count). Not only the kept ones: a chunk being rebuilt with its key unchanged (feedback)
     // keeps its previous file when the rebuild fails, and one out of the plan now (its app not installed) comes back
@@ -1928,9 +1972,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
         let jp = work.join(format!("w{i}.job"));
         let pp = work.join(format!("w{i}.progress"));
         let mut s = format!("progress {}\n", pp.display());
-        for k in &kept {
-            s += &format!("pool {}\n", k.display());
-        }
+        s += &format!("pool {}\n", kept_pool.display());
         s += &format!("region {}\n", pool_base + POOL_REGION * i as u64);
         for (name, off, size) in &j.chunks {
             // X86SIM_AOT_DEBUG_FAIL=<substring>: chunks whose name contains it are not handed to the builder, as if
@@ -2066,6 +2108,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
                                     built_at: crate::now_s(),
                                     live_seen: c.hot.iter().filter(|h| hot::is_live(h.1)).count() as u64,
                                     error: None,
+                                    part: None,
                                 },
                             );
                             write_json(&p.manifest(), &man)?; // resumable: every finished chunk is recorded
@@ -2146,7 +2189,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
     publish(&mut prog, on_progress);
     let prev_chunks = man.image.as_ref().map(|i| i.chunks);
     let img = assemble(p, &plan, &mut man, &mut prog.pool_clash, &opts.cancel)?;
-    write_json(&p.manifest(), &man)?;
+    drop_own_files(p, &man);
     let _ = std::fs::remove_file(build_mark(p));
     if !p.is_staged() {
         drop_other_images(p, &img.file);
@@ -2421,55 +2464,114 @@ fn shellspawn_up(prefix: &Path) -> bool {
 const HDR: usize = 160;
 const NB: usize = 9;
 
+/// bytes of an entry of each table: blocks, relocs, fastmem, links
+const ENTRY: [usize; 4] = [24, 8, 24, 16];
+
+/// A chunk, in a file of its own or within the image
 struct ChunkFile {
-    data: memmap2::Mmap,
+    data: Arc<memmap2::Mmap>,
+    tables: [(usize, usize); 4], // where each is in data, and its length
+    code: (usize, usize),
+    pool: (usize, usize),
     code_off: u64,
     code_size: u64,
-    n: [u64; 4], // blocks, relocs, fastmem, links
+    n: [u64; 4],
     prelude: u64,
     bases: [u64; NB],
-    pool_used: u64,
     build: u64,
 }
 
+/// The manifest's image, if its file is the one the chunks' `part`s are about
+fn image_of_parts(p: &Paths, m: &Manifest) -> Option<std::fs::File> {
+    let i = m.image.as_ref()?;
+    let f = std::fs::File::open(p.jc.join(&i.file)).ok()?;
+    let md = f.metadata().ok()?;
+    (i.mtime_ns != 0 && md.len() == i.size && mtime_ns(&md) == i.mtime_ns).then_some(f)
+}
+
+/// That image, mapped once for all its chunks (ChunkFile::open)
+fn map_parts(p: &Paths, m: &Manifest) -> Option<Arc<memmap2::Mmap>> {
+    // SAFETY: an image is never written once it has its name
+    unsafe { memmap2::Mmap::map(&image_of_parts(p, m)?) }.ok().map(Arc::new)
+}
+
+fn mtime_ns(md: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    md.mtime() as u64 * 1_000_000_000 + md.mtime_nsec() as u64
+}
+
+fn chunk_present(p: &Paths, m: &Manifest, r: &ChunkRec) -> bool {
+    r.file.as_ref().is_some_and(|f| p.chunks().join(f).exists()) || r.part.is_some() && image_of_parts(p, m).is_some()
+}
+
 impl ChunkFile {
-    fn open(path: &Path) -> Result<ChunkFile> {
-        let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let data = unsafe { memmap2::Mmap::map(&f)? };
-        if data.len() < HDR + 8 || &data[..8] != b"A64CK01\0" {
-            bail!("{} is not a chunk", path.display());
+    /// The chunk of `r`: its own file while there is one, else its part of the image (map_parts)
+    fn open(p: &Paths, image: Option<&Arc<memmap2::Mmap>>, r: &ChunkRec) -> Result<ChunkFile> {
+        let own = p.chunks().join(r.file.as_ref().context("no file")?);
+        let (data, part) = match &r.part {
+            Some(part) if !own.exists() => (image.with_context(|| format!("{}: neither its file nor its image is there", r.name))?.clone(), Some((part, r.pool))),
+            _ => {
+                let f = std::fs::File::open(&own).with_context(|| format!("opening {}", own.display()))?;
+                // SAFETY: a chunk file is replaced, never written in place
+                (Arc::new(unsafe { memmap2::Mmap::map(&f)? }), None)
+            }
+        };
+        ChunkFile::read(data, part).with_context(|| r.name.clone())
+    }
+
+    fn read(data: Arc<memmap2::Mmap>, part: Option<(&Part, u64)>) -> Result<ChunkFile> {
+        // an image has the same layout, but its code starts at the slab's start, which is not written down
+        let (magic, head) = if part.is_some() { (b"A64JC06\0", HDR) } else { (b"A64CK01\0", HDR + 8) };
+        if data.len() < HDR + 8 || &data[..8] != magic {
+            bail!("its file is not {}", if part.is_some() { "an image" } else { "a chunk" });
         }
         let g = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
         let mut bases = [0u64; NB];
         for (k, b) in bases.iter_mut().enumerate() {
             *b = g(72 + 8 * k);
         }
-        let cf = ChunkFile { code_off: g(HDR), code_size: g(32), n: [g(40), g(56), g(64), g(152)], prelude: g(48), bases, pool_used: g(144), build: g(24), data };
-        if cf.code_off > cf.code_size || cf.pool_end() > cf.data.len() {
-            bail!("{} is truncated", path.display());
+        let (n, start, size, pool_used) = ([g(40), g(56), g(64), g(152)], if part.is_some() { 0 } else { g(HDR) }, g(32), g(144));
+        let own = Part { first: [0; 4], n, code: [start, size] };
+        let (part, pool_used) = part.map_or((&own, pool_used), |(part, pool)| (part, pool.min(pool_used)));
+        let fits = part.code[0] <= part.code[1] && start <= part.code[0] && part.code[1] <= size && (0..4).all(|i| part.first[i].checked_add(part.n[i]).is_some_and(|e| e <= n[i]));
+        let mut at = head;
+        let mut tables = [(0, 0); 4];
+        for i in 0..4 {
+            tables[i] = (at + part.first[i] as usize * ENTRY[i], part.n[i] as usize * ENTRY[i]);
+            at += n[i] as usize * ENTRY[i];
         }
-        Ok(cf)
+        let pool = at + (size - start.min(size)) as usize;
+        if !fits || pool + pool_used as usize > data.len() {
+            bail!("its file is truncated");
+        }
+        let code = (at + (part.code[0] - start) as usize, (part.code[1] - part.code[0]) as usize);
+        Ok(ChunkFile { tables, code, pool: (pool, pool_used as usize), code_off: part.code[0], code_size: part.code[1], n: part.n, prelude: g(48), bases, build: g(24), data })
     }
-    fn sect(&self, i: usize) -> (usize, usize) {
-        let sz = [24usize, 8, 24, 16];
-        let o = HDR + 8 + self.n[..i].iter().zip(sz).map(|(n, s)| *n as usize * s).sum::<usize>();
-        (o, self.n[i] as usize * sz[i])
+    fn table(&self, i: usize) -> &[u8] {
+        let (o, l) = self.tables[i];
+        &self.data[o..o + l]
     }
-    fn code(&self) -> (usize, usize) {
-        let (o, l) = self.sect(3);
-        (o + l, (self.code_size - self.code_off) as usize)
+    fn code(&self) -> &[u8] {
+        &self.data[self.code.0..self.code.0 + self.code.1]
     }
     fn pool(&self) -> &[u8] {
-        let (o, l) = self.code();
-        &self.data[o + l..self.pool_end()]
+        &self.data[self.pool.0..self.pool.0 + self.pool.1]
     }
-    fn pool_end(&self) -> usize {
-        let (o, l) = self.code();
-        o + l + self.pool_used as usize
+    fn descs(&self) -> impl Iterator<Item = u64> + '_ {
+        self.table(0).as_chunks::<24>().0.iter().map(|e| u64::from_le_bytes(e[..8].try_into().unwrap()))
     }
 }
 
-/// Assembles the image from every built chunk of the plan. `dropped` gets the chunks left out because their constant
+/// A chunk file with nothing but a constant pool, as the builders read one
+fn write_pool(path: &Path, pool: &[u8]) -> Result<()> {
+    let mut b = vec![0u8; HDR + 8];
+    b[..8].copy_from_slice(b"A64CK01\0");
+    b[144..152].copy_from_slice(&(pool.len() as u64).to_le_bytes());
+    b.extend_from_slice(pool);
+    std::fs::write(path, b).with_context(|| path.display().to_string())
+}
+
+/// Assembles the image from every built chunk of the plan, and writes the manifest that goes with it. `dropped` gets the chunks left out because their constant
 /// pool clashed with another chunk's (their records are marked "conflict": stale, rebuilt by the next build).
 pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<String>, cancel: &AtomicBool) -> Result<Image> {
     // X86SIM_AOT_DEBUG=1: the plan's chunks this image leaves out, and why
@@ -2485,7 +2587,8 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
     }
     let mut recs: Vec<ChunkRec> = plan.built_records(man).into_iter().cloned().collect();
     recs.sort_by_key(|r| r.slot_off);
-    let mut files: Vec<ChunkFile> = recs.iter().map(|r| ChunkFile::open(&p.chunks().join(r.file.as_ref().unwrap()))).collect::<Result<_>>()?;
+    let image = map_parts(p, man);
+    let mut files: Vec<ChunkFile> = recs.iter().map(|r| ChunkFile::open(p, image.as_ref(), r)).collect::<Result<_>>()?;
     // constant pool: every chunk's pool in one (a 16-byte slot is one constant). A chunk whose constant differs from
     // another chunk's in the same slot is left out of the image instead of failing the whole update ("constant pool
     // conflict": two chunks were built with their new constants in the same pool range, e.g. a chunk whose feedback
@@ -2560,8 +2663,7 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
     w.write_all(&hdr)?;
     for s in 0..4 {
         for f in &files {
-            let (o, l) = f.sect(s);
-            w.write_all(&f.data[o..o + l])?;
+            w.write_all(f.table(s))?;
         }
     }
     // code: each chunk's bytes at its slot, absolute embeds rebased to the first chunk's bases, holes zero
@@ -2573,10 +2675,8 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
             w.seek(std::io::SeekFrom::Current((f.code_off - at) as i64))?;
             at = f.code_off;
         }
-        let (co, cl) = f.code();
-        let mut code = f.data[co..co + cl].to_vec();
-        let (ro, rl) = f.sect(1);
-        for e in f.data[ro..ro + rl].as_chunks::<8>().0 {
+        let mut code = f.code().to_vec();
+        for e in f.table(1).as_chunks::<8>().0 {
             let off = u32::from_le_bytes(e[..4].try_into().unwrap()) as u64;
             let kind = e[4] as usize;
             if kind >= NB || off < f.code_off || off + 8 > f.code_size {
@@ -2587,23 +2687,38 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
             code[i..i + 8].copy_from_slice(&v.to_le_bytes());
         }
         w.write_all(&code)?;
-        at += cl as u64;
+        at += code.len() as u64;
     }
     w.write_all(&pool)?;
+    let w = w.into_inner().map_err(|e| e.into_error())?;
+    let md = w.metadata()?;
+    // from now on each chunk in it is read from there (what is not in it and has no file of its own is built again when wanted)
+    man.chunks.values_mut().for_each(|r| r.part = None);
+    let mut first = [0; 4];
+    for (f, r) in files.iter().zip(&recs) {
+        if let Some(m) = man.chunks.get_mut(&r.name) {
+            m.part = Some(Part { first, n: f.n, code: [f.code_off, f.code_size] });
+        }
+        first = std::array::from_fn(|i| first[i] + f.n[i]);
+    }
+    let img = Image { file: plan.image_name.clone(), size: md.len(), code_size, chunks: files.len(), blocks: n[0], built_at: crate::now_s(), mtime_ns: mtime_ns(&md) };
+    man.image = Some(img.clone());
+    write_json(&p.next_manifest(), man)?;
     // on disk before it has its name (after a crash of the host a short image would stay, which no process can load), and the chunks
-    // with it: one sync for all, as one for each took 30 s a build
-    sync_fs(&w.into_inner().map_err(|e| e.into_error())?)?;
+    // and the manifest with it: one sync for all, as one for each took 30 s a build
+    sync_fs(&w)?;
     let copy = relocate(p, &plan.cfg, &tmp, &plan.image_name, cancel).unwrap_or_else(|e| {
         eprintln!("x86sim-aot: no relocated copy of the new image, the first process that uses it writes one: {e:#}");
         HashSet::new()
     });
+    // the image first: a build that ends in between is settled by the next one (settle_last_build)
     std::fs::rename(&tmp, &out)?;
-    let size = std::fs::metadata(&out)?.len();
+    sync_dir(&p.jc);
+    std::fs::rename(p.next_manifest(), p.manifest())?;
+    sync_dir(&p.aot);
     // the replaced image's derived files (.map/.idx/.prelude of any layout); images of other keys go once the
     // placement that names this image is the current one (drop_other_images)
     remove_image_files(&p.jc, |n| n.starts_with(&plan.image_name) && n != plan.image_name && !copy.contains(n))?;
-    let img = Image { file: plan.image_name.clone(), size, code_size, chunks: files.len(), blocks: n[0], built_at: crate::now_s() };
-    man.image = Some(img.clone());
     Ok(img)
 }
 
@@ -2780,6 +2895,124 @@ mod tests {
             assert_eq!(["old", "new", "again"].map(|n| p.chunks().join(n).exists()), want);
             assert!(!build_mark(&p).exists());
         }
+    }
+
+    /// A library is built again under its key, so under its old file name, and the host goes down before the manifest knows: the file
+    /// has zeros, and the image still has the chunk as it was
+    #[test]
+    fn after_a_crash_of_the_host_the_image_has_the_good_chunk() {
+        let t = crate::dev::testutil::tmp("host-crash");
+        let p = Paths::new(&t.join("jc"));
+        std::fs::create_dir_all(p.chunks()).unwrap();
+        let file = |magic: &[u8; 8], code: u8| {
+            let mut b = vec![0u8; HDR];
+            b[..8].copy_from_slice(magic);
+            b[32..40].copy_from_slice(&100u64.to_le_bytes());
+            if magic == b"A64CK01\0" {
+                b.extend(0u64.to_le_bytes());
+            }
+            b.extend([code; 100]);
+            b
+        };
+        let image = p.jc.join("i.aot");
+        std::fs::write(&image, file(b"A64JC06\0", 1)).unwrap();
+        let md = std::fs::metadata(&image).unwrap();
+        let r = ChunkRec { name: "a".into(), key: "k".into(), file: Some("a.k.aotc".into()), built_at: crate::now_s() - 1000, part: Some(Part { first: [0; 4], n: [0; 4], code: [0, 100] }), ..Default::default() };
+        let mut m = Manifest {
+            chunks: [("a".to_string(), r)].into(),
+            image: Some(Image { file: "i.aot".into(), size: md.len(), mtime_ns: mtime_ns(&md), ..Default::default() }),
+            ..Default::default()
+        };
+        for bytes in [file(b"A64CK01\0", 0), vec![0; 268]] {
+            std::fs::write(build_mark(&p), "another boot").unwrap();
+            std::fs::write(p.chunks().join("a.k.aotc"), bytes).unwrap();
+            settle_last_build(&p, &mut m).unwrap();
+            assert_eq!(m.chunks["a"].key, "k");
+            assert_eq!(ChunkFile::open(&p, map_parts(&p, &m).as_ref(), &m.chunks["a"]).unwrap().code(), [1; 100]);
+        }
+    }
+
+    /// A build ends after its image got its name and before its manifest did: the next one takes that manifest, if it is about the
+    /// image that is there
+    #[test]
+    fn a_build_that_ended_between_its_image_and_its_manifest() {
+        let t = crate::dev::testutil::tmp("image-manifest");
+        let p = Paths::new(&t.join("jc"));
+        std::fs::create_dir_all(p.chunks()).unwrap();
+        let image = p.jc.join("i.aot");
+        // the manifest of the image that is there now, and its chunks
+        let manifest = |names: &[&str]| {
+            let md = std::fs::metadata(&image).unwrap();
+            let rec = |n: &&str| (n.to_string(), ChunkRec { name: n.to_string(), key: "k".into(), file: Some(n.to_string()), part: Some(Part::default()), ..Default::default() });
+            Manifest { chunks: names.iter().map(rec).collect(), image: Some(Image { file: "i.aot".into(), size: md.len(), mtime_ns: mtime_ns(&md), ..Default::default() }), ..Default::default() }
+        };
+        let there = |m: &Manifest| m.chunks.values().filter(|r| r.key == "k" && chunk_present(&p, m, r)).count();
+        for boot in [host_boot(), "another boot".into()] {
+            std::fs::write(&image, [1; 300]).unwrap();
+            let old = manifest(&["a", "b"]);
+            write_json(&p.manifest(), &old).unwrap();
+            std::fs::write(p.chunks().join("c"), b"x").unwrap();
+            std::fs::write(build_mark(&p), &boot).unwrap();
+            std::fs::write(&image, [2; 400]).unwrap();
+            assert_eq!(there(&old), 0);
+            write_json(&p.next_manifest(), &manifest(&["a", "b", "c"])).unwrap();
+            let mut m = p.load_manifest();
+            settle_last_build(&p, &mut m).unwrap();
+            assert_eq!((there(&m), there(&p.load_manifest())), (3, 3));
+            assert!(!p.next_manifest().exists() && !p.chunks().join("c").exists());
+            // the image did not get its name: the old manifest stays
+            write_json(&p.next_manifest(), &Manifest { image: Some(Image { size: 500, ..m.image.clone().unwrap() }), ..Default::default() }).unwrap();
+            std::fs::write(build_mark(&p), &boot).unwrap();
+            settle_last_build(&p, &mut m).unwrap();
+            assert_eq!(there(&m), 3);
+        }
+    }
+
+    #[test]
+    fn a_chunk_reads_the_same_from_its_file_and_from_the_image() {
+        let t = crate::dev::testutil::tmp("chunk-parts");
+        let p = Paths::new(&t.join("jc"));
+        std::fs::create_dir_all(p.chunks()).unwrap();
+        // the file of a chunk, or of an image (no start of its code in it)
+        let file = |magic: &[u8; 8], n: [u64; 4], code: [u64; 2], tables: [Vec<u8>; 4], bytes: &[u8], pool: &[u8]| {
+            let mut b = vec![0u8; HDR];
+            b[..8].copy_from_slice(magic);
+            for (o, v) in [(32, code[1]), (40, n[0]), (56, n[1]), (64, n[2]), (152, n[3]), (144, pool.len() as u64), (48, 77), (72, 5)] {
+                b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            if magic == b"A64CK01\0" {
+                b.extend(code[0].to_le_bytes());
+            }
+            tables.iter().for_each(|t| b.extend(t));
+            b.extend(bytes);
+            b.extend(pool);
+            b
+        };
+        let tables = |n: [u64; 4], x: u8| -> [Vec<u8>; 4] { std::array::from_fn(|i| vec![x + i as u8; n[i] as usize * ENTRY[i]]) };
+        let (na, nb) = ([3, 1, 2, 2], [2, 0, 4, 1]);
+        let (ta, tb) = (tables(na, 10), tables(nb, 20));
+        std::fs::write(p.chunks().join("a"), file(b"A64CK01\0", na, [0, 100], ta.clone(), &[1; 100], &[7; 32])).unwrap();
+        std::fs::write(p.chunks().join("b"), file(b"A64CK01\0", nb, [256, 300], tb.clone(), &[2; 44], &[7; 48])).unwrap();
+        let both = std::array::from_fn(|i| [ta[i].clone(), tb[i].clone()].concat());
+        let code = [vec![1; 100], vec![0; 156], vec![2; 44]].concat();
+        let image = p.jc.join("i.aot");
+        std::fs::write(&image, file(b"A64JC06\0", std::array::from_fn(|i| na[i] + nb[i]), [0, 300], both, &code, &[7; 48])).unwrap();
+        let md = std::fs::metadata(&image).unwrap();
+        let rec = |name: &str, pool, part| ChunkRec { name: name.into(), file: Some(name.into()), pool, part: Some(part), ..Default::default() };
+        let recs = [rec("a", 32, Part { first: [0; 4], n: na, code: [0, 100] }), rec("b", 48, Part { first: na, n: nb, code: [256, 300] })];
+        let mut m = Manifest { image: Some(Image { file: "i.aot".into(), size: md.len(), mtime_ns: mtime_ns(&md), ..Default::default() }), ..Default::default() };
+        let all = |m: &Manifest, r: &ChunkRec| {
+            let f = ChunkFile::open(&p, map_parts(&p, m).as_ref(), r).unwrap();
+            ((0..4).map(|i| f.table(i).to_vec()).collect::<Vec<_>>(), f.code().to_vec(), f.pool().to_vec(), (f.code_off, f.code_size, f.n, f.prelude, f.bases))
+        };
+        let own: Vec<_> = recs.iter().map(|r| all(&m, r)).collect();
+        for f in ["a", "b"] {
+            std::fs::remove_file(p.chunks().join(f)).unwrap();
+        }
+        assert!(recs.iter().zip(&own).all(|(r, o)| chunk_present(&p, &m, r) && all(&m, r) == *o));
+        // another file under the image's name: the parts are not about that one
+        m.image.as_mut().unwrap().mtime_ns += 1;
+        assert!(recs.iter().all(|r| !chunk_present(&p, &m, r) && ChunkFile::open(&p, map_parts(&p, &m).as_ref(), r).is_err()));
     }
 
     #[test]

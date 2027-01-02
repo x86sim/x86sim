@@ -162,7 +162,8 @@ per device for the same reason.
 `tools/launcher/core/src/aot.rs` builds the AOT image in chunks: one per dyld-cache dylib, placed runtime Mach-O or
 placed app executable. Each chunk is translated by libarm64jit's builder into its own slot of the code slab (translated
 code is position dependent, so a slot is fixed once assigned and a rebuilt chunk returns to it); the image
-(`<uuid>-<build>.aot`) is assembled from the chunk files. Layout under the cache dir: `placement.txt`,
+(`<uuid>-<build>.aot`) is assembled from the chunk files, which are then removed: the manifest says where each chunk is in the
+image, and later updates read it from there. Layout under the cache dir: `placement.txt`,
 `aot/config.json`, `aot/manifest.json`, `aot/chunks/`, `aot/progress.json`. What goes in is chosen from training
 profiles: the install's own `.bin` files (and `.live` files: what a program running on the image ran in its last 8
 sessions, image blocks and the ones it translated itself; libarm64jit's `jitcache.cpp`, `live_profile.h`, saved when

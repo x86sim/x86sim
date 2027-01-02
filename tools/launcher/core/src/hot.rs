@@ -69,7 +69,6 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
     let start = match &h[..8] {
         b"A64JC06\0" => 160,
         b"A64JC05\0" => 152,
-        b"A64CK01\0" => 168, // chunk: u64 code_off after the header
         _ => return None,
     };
     let n = u64::from_le_bytes(h[40..48].try_into().unwrap()) as usize;
