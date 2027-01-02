@@ -36,6 +36,7 @@
 #import <unistd.h>
 #include "vkmtl_proto.h"
 #include "vkmtl_reach.h"
+#include "iosurfpurge.h"
 
 #define VKLOG(...) do { fprintf(stderr, "vkmtl: " __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } while (0)
 static int g_verbose;
@@ -2731,6 +2732,43 @@ static void vk_dump_shared(void) {
 }
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+// x86Sim: empties the surfaces iosurfaced asks for (host/common/iosurfpurge.h): mtlvk lets go of its textures over them first
+extern xpc_connection_t x86_xpc_connection_create_mach_service(const char* name, dispatch_queue_t q, uint64_t flags)
+	__asm__("_xpc_connection_create_mach_service");  // (the iOS headers mark it unavailable)
+static void vk_serve_purges(void) {
+	xpc_connection_t c = x86_xpc_connection_create_mach_service("com.apple.IOSurface.Remote", dispatch_queue_create("vkmtl.purge", NULL), 0);
+	void (^serve)(void) = ^{
+		xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+		xpc_dictionary_set_uint64(m, "Method", IOSURF_PURGE_SERVE);
+		xpc_connection_send_message(c, m);
+		xpc_release(m);
+	};
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) {
+		if (e == XPC_ERROR_CONNECTION_INTERRUPTED) { serve(); return; }  // a new iosurfaced
+		if (xpc_get_type(e) != XPC_TYPE_DICTIONARY) return;
+		void* mem = NULL;
+		size_t len = xpc_shmem_map(xpc_dictionary_get_value(e, "MemoryObject"), &mem);
+		uint64_t range[2] = { 0, len };
+		uint32_t shared = 0, rs = 0, answer = IOSURF_PURGE_STAYS;
+		int fd = len ? x86sim_syscall(SYS_X86SIM_MEMFD_FOR_REGION, (uint64_t)(uintptr_t)mem, (uint64_t)len, &range[0], &shared) : -1;
+		if (fd >= 0) {
+			uint32_t* r = shared ? vk_call_fd(VKMTL_SURF_PARK, range, sizeof(range), fd, &rs) : NULL;
+			if (r && rs >= 4) answer = *r;
+			free(r);
+			close(fd);
+		}
+		if (len) munmap(mem, len);
+		VKTRACE("IOSurface %llu, %zu bytes: purge answer %u", xpc_dictionary_get_uint64(e, "SurfaceID"), len, answer);
+		xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+		xpc_dictionary_set_uint64(m, "Method", IOSURF_PURGED);
+		xpc_dictionary_set_uint64(m, "SurfaceID", xpc_dictionary_get_uint64(e, "SurfaceID"));
+		xpc_dictionary_set_uint64(m, "Answer", answer);
+		xpc_connection_send_message(c, m);
+		xpc_release(m);
+	});
+	xpc_connection_resume(c);
+	serve();
+}
 static void vk_make_device(void) {
 	{
 		signal(SIGUSR2, SIG_IGN);
@@ -2765,6 +2803,7 @@ static void vk_make_device(void) {
 	d->_profile = prof ? strtoul(prof, NULL, 0) : 10001;
 	d->_vkid = vk_new_id();
 	g_device = d;
+	if (features & VKMTL_FEATURE_PARK) vk_serve_purges();
 	VKLOG("device \"%s\" registryID %#llx featureProfile %lu%s", d->_name.UTF8String, d->_registryID, (unsigned long)d->_profile,
 		g_vk_touch ? "" : " (mtlvk takes no reach reports: it copies every mirror)");
 }

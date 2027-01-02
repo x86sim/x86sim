@@ -552,6 +552,9 @@ SimRenderServer as `com.apple.IOSurface.Remote`. `host/iosurfaced` implements th
 surfaces are shared anonymous memory (memfds in darlingserver) handed out as `xpc_shmem`
 ([protocols/IOSURFACE.md](protocols/IOSURFACE.md)). libsimshim answers the two requests backboardd would make for every
 frame without changing anything, a repeated lookup and the removal of an attachment that is not there, in the process.
+A surface its program marked volatile (WebKit's tiles and Maps' while their app is in the background) and that nobody uses is
+emptied after 10 s: mtlvk lets go of every buffer and texture over it (`linux/mtlvk/src/conn/park.rs`), punches its memory
+out, and makes them again when a command names one.
 
 ## Network: mdnsresponder and netconfig
 

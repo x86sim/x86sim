@@ -16,6 +16,7 @@
 #define VKMTL_VERSION 2
 // HELLO's reply ends with a u32 of these (an older mtlvk sends none): what it takes beyond version 1
 #define VKMTL_FEATURE_TOUCH 1u
+#define VKMTL_FEATURE_PARK 2u
 
 typedef struct { uint32_t op, size; uint64_t seq; } vkmtl_hdr;
 
@@ -77,6 +78,10 @@ enum {
 	// x86Sim: a texture view: {u64 id, u64 parent, u32 pixelFormat, u32 textureType, u64 levelStart, u64 levelCount,
 	//  u64 sliceStart, u64 sliceCount, u32 hasSwizzle, u32 swizzle (r,g,b,a bytes)} -> as TEX_NEW
 	VKMTL_TEX_VIEW = 22,
+	// empty a surface's memory that its program marked volatile: {u64 offset, u64 length} + its memfd -> {u32 answer:
+	//  0 in use, ask again later; 1 emptied; 2 it stays (something else than a surface's textures uses it)}.
+	// Only where HELLO's reply offers VKMTL_FEATURE_PARK. Its textures keep their ids; the next use makes them again.
+	VKMTL_SURF_PARK = 23,
 
 	// async from mtlvk: {u64 cb, u32 status (MTLCommandBufferStatus), u32 error (MTLCommandBufferError),
 	//  double gpuStart, double gpuEnd}

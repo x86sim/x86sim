@@ -1,4 +1,6 @@
 //! One metalhostd connection: object table and the VKMTL request handlers.
+mod park;
+
 use crate::hidden::{Paint, Window};
 use crate::proto::*;
 use metal2vulkan::bind::SamplerDescriptor;
@@ -967,6 +969,8 @@ pub struct State {
     sampler_keys: HashMap<u64, SamplerKey>,
     proxy_views: HashMap<u64, u64>,
     shared_vram: HashMap<VramKey, SharedVram>,
+    /// surfaces whose objects were let go of (`park`)
+    parked: park::Parked,
     buf_keys: HashMap<u64, (u64, u64, u64)>,
     imports: HashMap<ImportKey, SharedImport>,
     written: RefCell<std::collections::BTreeSet<u64>>,
@@ -1019,7 +1023,7 @@ fn tex_bytes(d: &TextureDescriptor) -> u64 {
 impl Drop for State {
     fn drop(&mut self) {
         self.objs.clear();
-        for (_, (class, i)) in self.idx.drain() {
+        for (_, (class, i)) in self.idx.drain().chain(self.parked.kept.drain()) {
             release_index(class, i);
         }
         for (_, key) in self.sampler_keys.drain() {
@@ -1242,6 +1246,7 @@ impl State {
             sampler_keys: HashMap::new(),
             proxy_views: HashMap::new(),
             shared_vram: HashMap::new(),
+            parked: Default::default(),
             buf_keys: HashMap::new(),
             imports: HashMap::new(),
             written: Default::default(),
@@ -1269,6 +1274,7 @@ impl State {
                 self.touched.borrow_mut().insert(id);
                 Ok(b)
             }
+            _ if self.missed(id) => Err(format!("buffer {id:#x} is away")),
             _ => Err(format!("no buffer {id:#x}")),
         }
     }
@@ -1279,12 +1285,16 @@ impl State {
                     self.touched.borrow_mut().insert(over.buf);
                 }
                 let root = *self.proxy_views.get(&id).unwrap_or(&id);
-                if self.proxies.get(&root).is_some_and(|p| p.host_written) {
-                    self.read_proxies.borrow_mut().insert(root);
+                if let Some(p) = self.proxies.get(&root) {
+                    self.parked.used.borrow_mut().insert(p.buf_id);
+                    if p.host_written {
+                        self.read_proxies.borrow_mut().insert(root);
+                    }
                 }
                 Ok(t)
             }
             Some(Obj::Target(t)) => t.texture(&self.device, self.encoding.get()),
+            _ if self.missed(id) => Err(format!("texture {id:#x} is away")),
             _ => Err(format!("no texture {id:#x}")),
         }
     }
@@ -1305,7 +1315,10 @@ impl State {
                 let _ = self.tex(id);
             }
             Some(Obj::Target(t)) => t.undefined.set(false),
-            _ => {}
+            Some(_) => {}
+            None => {
+                self.missed(id);
+            }
         }
     }
     /// Gives back the memory of the render targets whose texels are undefined and that no command buffer used for `idle`.
@@ -1417,6 +1430,9 @@ impl State {
             self.print_stats();
         }
         self.encoding.set(0);
+        if !matches!(op, CB_COMMIT | OBJ_DEL | SURF_PARK) {
+            self.bring_back_named(p);
+        }
         let mut r = Rd::new(p);
         let mut w = Wr::default();
         match op {
@@ -1431,7 +1447,7 @@ impl State {
                 let (dev_name, registry) = device_identity(&self.device);
                 let name = format!("{dev_name} (Vulkan, x86Sim)");
                 w.u64(registry).u64(4 << 30).u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH).u32(self.device.has_unified_memory() as u32).u32(name.len() as u32).bytes(name.as_bytes());
-                w.u32(FEATURE_TOUCH);
+                w.u32(FEATURE_TOUCH | FEATURE_PARK);
                 Some(w.0)
             }
             BUF_NEW => {
@@ -1449,26 +1465,8 @@ impl State {
             }
             OBJ_DEL => {
                 let id = r.u64();
-                self.give_buffer_key(id);
-                self.objs.remove(&id);
-                if let Some(m) = self.mirrors.remove(&id) {
-                    self.mirror_spans.remove(&m.buffer.gpu_address());
-                }
-                if let Some(key) = self.proxies.remove(&id).and_then(|p| p.key) {
-                    self.give_proxy(key);
-                }
-                self.over.remove(&id);
-                self.proxy_views.remove(&id);
-                // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
-                self.func_src.remove(&id);
-                self.shapes.remove(&id);
-                self.gpu_written.borrow_mut().remove(&id);
-                self.kinds.remove(&id);
-                if let Some((class, i)) = self.idx.remove(&id) {
-                    release_index(class, i);
-                }
-                if let Some(key) = self.sampler_keys.remove(&id) {
-                    give_sampler(&key);
+                if !self.forget_parked(id) {
+                    self.drop_object(id);
                 }
                 None
             }
@@ -1515,7 +1513,12 @@ impl State {
             CB_COMMIT => {
                 self.commits += 1;
                 let (queue, cb) = (r.u64(), r.u64());
-                if let Err(e) = self.cb_commit(queue, cb, &mut r) {
+                let mut done = self.cb_commit(queue, cb, &mut r);
+                if self.any_missed() {
+                    self.bring_back();
+                    done = self.cb_commit(queue, cb, &mut Rd::new(&p[16..]));
+                }
+                if let Err(e) = done {
                     eprintln!("mtlvk: command buffer {cb:#x}: {e}");
                     let mut ev = Wr::default();
                     ev.u64(cb).u32(5).u32(1).f64(0.0).f64(0.0);
@@ -1573,6 +1576,11 @@ impl State {
                 Some(w.0)
             }
             SYNC => Some(Vec::new()),
+            SURF_PARK => {
+                let (off, len) = (r.u64(), r.u64());
+                w.u32(fd.map_or(park::Park::Used, |fd| self.purge(fd, off, len)) as u32);
+                Some(w.0)
+            }
             LIB_NEW => {
                 let (id, len) = (r.u64(), r.u64());
                 let data = r.bytes(len as usize);
@@ -1670,7 +1678,10 @@ impl State {
             TEX_NEW_BUF => {
                 let (id, buf) = (r.u64(), r.u64());
                 let (status, rid) = match self.tex_new_buf(id, buf, &mut r) {
-                    Ok(rid) => (0, rid),
+                    Ok(rid) => {
+                        self.note_made(id, op, p, rid);
+                        (0, rid)
+                    }
                     Err(e) => {
                         eprintln!("mtlvk: TEX_NEW_BUF {id:#x}: {e}");
                         (-1, 0)
@@ -1682,7 +1693,10 @@ impl State {
             TEX_VIEW => {
                 let (id, parent) = (r.u64(), r.u64());
                 let (status, rid) = match self.tex_view(id, parent, &mut r) {
-                    Ok(rid) => (0, rid),
+                    Ok(rid) => {
+                        self.note_made(id, op, p, rid);
+                        (0, rid)
+                    }
                     Err(e) => {
                         eprintln!("mtlvk: TEX_VIEW {id:#x} of {parent:#x}: {e}");
                         (-1, 0)
@@ -1695,6 +1709,31 @@ impl State {
                 eprintln!("mtlvk: unknown op {op}");
                 None
             }
+        }
+    }
+
+    /// Drops what there is of an object.
+    fn drop_object(&mut self, id: u64) {
+        self.give_buffer_key(id);
+        self.objs.remove(&id);
+        if let Some(m) = self.mirrors.remove(&id) {
+            self.mirror_spans.remove(&m.buffer.gpu_address());
+        }
+        if let Some(key) = self.proxies.remove(&id).and_then(|p| p.key) {
+            self.give_proxy(key);
+        }
+        self.over.remove(&id);
+        self.proxy_views.remove(&id);
+        // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
+        self.func_src.remove(&id);
+        self.shapes.remove(&id);
+        self.gpu_written.borrow_mut().remove(&id);
+        self.kinds.remove(&id);
+        if let Some((class, i)) = self.idx.remove(&id) {
+            release_index(class, i);
+        }
+        if let Some(key) = self.sampler_keys.remove(&id) {
+            give_sampler(&key);
         }
     }
 
@@ -1746,6 +1785,7 @@ impl State {
                 self.buf_keys.insert(id, (dev, ino, off));
                 if st.st_mode & libc::S_IFMT == libc::S_IFREG {
                     pages = Some((dev, ino, map_off, map_len));
+                    self.note_mapping((dev, ino), &map);
                 }
             }
         }
@@ -1937,7 +1977,11 @@ impl State {
     /// Makes a texture through `make` with an index taken where shaders reach a texture of `pf` and `usage`; the
     /// index goes back if the make fails.
     fn indexed<T>(&mut self, id: u64, pf: PixelFormat, usage: TextureUsage, make: impl FnOnce(&Self, Option<u32>) -> Res<T>) -> Res<T> {
-        let index = if texture_reached(pf, usage) { Some(take_index(IndexClass::Texture)?) } else { None };
+        let index = match self.parked.kept.remove(&id) {
+            Some((_, i)) => Some(i),
+            None if texture_reached(pf, usage) => Some(take_index(IndexClass::Texture)?),
+            None => None,
+        };
         match make(self, index) {
             Ok(t) => {
                 self.hold_index(id, IndexClass::Texture, index);
@@ -2409,6 +2453,7 @@ impl State {
         self.encoding.set(queue);
         self.touched.borrow_mut().clear();
         self.read_proxies.borrow_mut().clear();
+        self.parked.used.borrow_mut().clear();
         let count = r.u32();
         r.u32();
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
@@ -2576,6 +2621,9 @@ impl State {
         }
         // x86Sim: a host-written surface the commands read is refreshed into its VRAM texture when its bytes changed
         // since the last refresh (the runtime's copy form copied every such texture in before every submission)
+        if self.any_missed() {
+            return Err("a surface is away".into());
+        }
         let t_up = std::time::Instant::now();
         let mut refresh: Vec<u64> = Vec::new();
         let mut unchanged = 0u32;
@@ -2692,7 +2740,9 @@ impl State {
         let t_commit2 = t_commit.clone();
         let token = std::sync::Arc::new(std::sync::OnceLock::<u64>::new());
         let token2 = token.clone();
+        let in_use = self.in_use(&touched);
         cb.add_completed_handler(move |cb: &CommandBuffer| {
+            let _ = &in_use; // dropped with this handler
             if let Some(&t) = token2.get() {
                 crate::hang::done(t, matches!(cb.status(), CommandBufferStatus::Completed));
             }
@@ -4005,6 +4055,7 @@ fn selftest_kept_targets(device: &Device) -> Res<()> {
 pub fn selftest(device: &Device) -> Res<()> {
     selftest_idle_targets(device)?;
     selftest_kept_targets(device)?;
+    park::selftest(device)?;
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
     let mut s = State::new(
