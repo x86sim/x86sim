@@ -36,6 +36,8 @@
 //!   are folded into one descriptor-only archive per program (`<uuid>-archive.<exe>.bin` / `.live`, read by hot.rs
 //!   like any training file, never loaded by libarm64jit) and then deleted: the hot set stays the same, minus blocks
 //!   at addresses no placed system file has any more (old app slots, which a new app may now occupy);
+//! - the current key's `.bin` files the same way once their programs are on its image (after a first boot without an image
+//!   1.6 GB of them stayed, of which the block lists are 0.2 GB);
 //! - files of other dyld caches (a replaced runtime), stale temp files, and (thorough mode) whole cache dirs of
 //!   runtimes that are gone, unused by any phone and untouched for 30 days.
 use crate::aot::{self, BuildOpts, Config, Lock, Paths, Progress, STUB_BASE};
@@ -567,6 +569,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     let cur_image = key::image_name(&uuid, build);
     let placements = discover::read_placement(&table);
     let placed: HashSet<&str> = placements.iter().map(|pl| pl.key.as_str()).collect();
+    let apps_placed = placements.iter().any(|pl| pl.key.starts_with("Containers/"));
 
     // aot/: leftovers of interrupted runs (nothing else uses them while the lock is held)
     for d in ["stage", "work", "evicted", "relocate"] {
@@ -639,7 +642,12 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             }
             continue;
         }
-        if k == cur_key || k == ARCHIVE {
+        // A program on the image no longer loads its .bin, whose block list is all that is still read. Only such a program writes a
+        // .live: where the host forbids fixed addresses (Docker's default), most programs go on with their .bin. Not with apps in
+        // the table: the fold drops their blocks.
+        let on_image = || std::fs::metadata(e.path().with_extension("live")).and_then(|l| Ok(l.modified()? > m.modified()?)).unwrap_or(false);
+        let unread = k == cur_key && rest.ends_with(".bin") && !apps_placed && p.jc.join(&cur_image).exists() && on_image();
+        if k == ARCHIVE || k == cur_key && !unread {
             continue;
         }
         if rest == "stubs" || rest == "stubcode" {
@@ -649,7 +657,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         let ext = rest.rsplit('.').next().unwrap_or("");
         let exe = rest[..rest.len().saturating_sub(ext.len() + 1)].to_string();
         let fold_now = now.contains(&exe);
-        if !(ext == "bin" || ext == "live") || !(fold_now || thorough && older(&m, GRACE)) {
+        if !(ext == "bin" || ext == "live") || !(unread || fold_now || thorough && older(&m, GRACE)) {
             keys_left.insert(k.to_string());
             continue;
         }
@@ -774,6 +782,46 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_keep_only_their_block_lists_once_their_program_is_on_the_image() {
+        let root = std::env::temp_dir().join(format!("x86sim-recordings-{}", std::process::id()));
+        let runtime = root.join("RuntimeRoot");
+        let caches = crate::dyldcache::Cache::cache_dir(&runtime);
+        let p = Paths::new(&root.join("jc-24B8117"));
+        std::fs::create_dir_all(&caches).unwrap();
+        std::fs::create_dir_all(&p.jc).unwrap();
+        let mut cache = vec![0u8; 0x200]; // a dyld cache with no image in it
+        cache[..7].copy_from_slice(b"dyld_v1");
+        std::fs::write(caches.join(crate::dyldcache::CACHE_NAME), cache).unwrap();
+        let cfg = Config { runtime_root: runtime, ..Config::default() };
+        let uuid = "0".repeat(32);
+        let image = key::image_name(&uuid, key::build_id(&p.jc.join("placement.txt")));
+        let of = |ext: &str| p.jc.join(image.replace(".aot", ext));
+        let (bin, live, archive) = (of(".App.bin"), of(".App.live"), p.jc.join(format!("{uuid}-{ARCHIVE}.App.bin")));
+        let blocks = [0x1_c000_0000, 0x1_c000_0040];
+        for f in [&bin, &live] {
+            write_archive(f, &uuid, &blocks, None).unwrap();
+        }
+        std::fs::File::options().append(true).open(&bin).unwrap().set_len(1 << 20).unwrap(); // (its code)
+
+        let saved = |f: &Path, ago| std::fs::File::options().write(true).open(f).unwrap().set_modified(SystemTime::now() - Duration::from_secs(ago)).unwrap();
+        let whole = || {
+            collect(&p, &cfg, false).unwrap();
+            bin.exists() && !archive.exists()
+        };
+        saved(&bin, 100);
+        saved(&live, 50);
+        assert!(whole(), "without an image");
+        std::fs::write(p.jc.join(&image), "").unwrap();
+        saved(&live, 200);
+        assert!(whole(), "its program did not run on the image since");
+        saved(&live, 50);
+        assert!(!whole() && !bin.exists() && live.exists());
+        assert_eq!(crate::hot::read_descs(&archive).unwrap(), blocks);
+        assert_eq!(std::fs::metadata(&archive).unwrap().len(), 160 + 2 * 24);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn upkeep_only_plans_apps_present_on_this_device() {
