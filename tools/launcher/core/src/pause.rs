@@ -164,6 +164,10 @@ pub fn pause(inst: &Instance) -> Result<bool> {
     if paused_dir(&dir) {
         return Ok(false);
     }
+    // a paused phone cannot bring back a screen it gave up as nobody looked (ring.rs EMPTY_WAIT)
+    for ring in std::iter::once(&inst.ring).chain(inst.inner.iter().map(|d| &d.ring)) {
+        crate::ring::Ring::new(ring).latest_with(|_, _| ());
+    }
     set(&dir, true)?;
     page_out_later(&dir);
     tracing::info!(device = %inst.name, "paused");

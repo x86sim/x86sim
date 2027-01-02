@@ -57,7 +57,8 @@ it had (`Ring::next`). The ring keeps a frame for two more, and a jump in seq is
 ```
 Layout (little-endian), written by simfb in SFBSwapchainSwapSubmit's copy:
   header (4096 bytes): magic 'SFBR' u32, version u32, nslots u32, slot_bytes u32, width u32, height u32,
-      stride u32, pad u32, seq u64 (frames published), latest u32 (slot of frame seq), pad u32,
+      stride u32, pad u32, seq u64 (frames published), latest u32 (slot of frame seq), empties u32 (how often the ring was
+      given back, see "Unread ring"),
       then per slot (at 64 + 32*i): seq u64 (0 while being written), time_ns u64 (CLOCK_REALTIME at publish; on the device's clock, if `x86sim clock` slowed it),
       width u32, height u32, stride u32, age_us u32
   statistics at 192 (u64 each, since simfb's process started): submits, superseded (a newer present came while
@@ -84,11 +85,21 @@ republished at most once a second (its seq and time only), for readers waiting o
 **Idle trim.** After `SIMFB_RING_IDLE_MS` (default 1500; 0 = never) without a new frame, the slots other than the
 latest are given back to the system (`MADV_REMOVE` on the tmpfs range; a later write takes new zeroed pages). Their
 slot records' seq is set to 0 first, so a reader still on one of them sees it rewritten instead of taking zeroed rows.
-A still screen costs one frame of shared memory per display.
+
+**Unread ring.** Once no reader has stamped `want_ns` for 30 s, the whole ring is given back, the latest slot too: it is a copy
+of the surface on the screen (12 MB on an iPhone, 32 on a Vision Pro), which simfb keeps a reference to. First `held` is 1 and
+every slot record's seq 0, then `empties` counts up, then the pages go; if a reader stamped meanwhile, the seqs are put back
+and nothing goes. Nothing is published while the ring is empty: a newer present is held. On the next stamp simfb puts the
+same frame back in the same slot, with the seq and time it had (the header's seq and latest and the record's time and size
+never changed), or publishes the newer present. A reader that finds the latest slot's seq 0 with `held` 1 waits for that
+(`ring.rs`: at most 3 s), and takes pixels only if the slot's seq and `empties` are the same before and after it read them.
+Readers from before version 4 stamp too and wait 0.25 s for a held present; in that time the frame is back. They need no
+change, but can find no frame on a very busy host. `x86sim pause` reads the ring before it freezes a phone, which could not
+bring its frame back.
 
 **Timers.** simfb's two checks run only while they have work: the one for held presents (every 100 ms) while a display
-holds one, the idle trim's (every half of `SIMFB_RING_IDLE_MS`) until every display's slots are given back. A still
-screen wakes nothing here.
+holds one, the idle trim's (every half of `SIMFB_RING_IDLE_MS`, then every 30 s) until the ring is empty. While it is empty
+a thread waits for a stamp in a futex on `want_ns`, 0.15 s at a time for readers that do not wake it.
 
 **Watchdog copies.** A present whose GPU work has not completed after 1 s is copied anyway (statistics: watchdog);
 once that work completes, simfb copies the same present again if it is still the display's newest, so the ring does

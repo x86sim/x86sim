@@ -107,6 +107,10 @@ struct disp {
 	uint64_t ring_last_ns;   // RAM 15: last frame copied; ring_trimmed: the slots but the latest given back
 	uint64_t ring_pub_ns;    // RAM 14: last publish (a copy, or a repeated frame republished)
 	bool ring_trimmed;
+	// the surface of the ring's latest frame, from which an empty ring gets it back (ring_empty)
+	IOSurfaceRef shown_s;
+	SFBSwapchainRef shown_sc;
+	bool shown_synced, ring_empty;
 	// Load 1: the newest present held while no reader wants frames (lazy_publish)
 	IOSurfaceRef lazy_s;
 	SFBSwapchainRef lazy_sc;
@@ -469,7 +473,8 @@ EXPORT void SFBSwapchainSwapSetCallback(SFBSwapchainRef sc, void* context, dispa
 struct ring_slot { _Atomic uint64_t seq; uint64_t time_ns; uint32_t width, height, stride, age_us; };
 struct ring_hdr {
 	uint32_t magic, version, nslots, slot_bytes, width, height, stride, pad0;
-	_Atomic uint64_t seq; _Atomic uint32_t latest; uint32_t pad1;
+	_Atomic uint64_t seq; _Atomic uint32_t latest;
+	_Atomic uint32_t empties;   // at 44: how often the ring was given back (ring_empty): a frame put back has the seq it had
 	_Atomic uint64_t want_ns;   // at 48 (Load 1): CLOCK_REALTIME ns until which a reader wants frames (readers write it)
 	_Atomic uint64_t held;      // at 56 (Load 1): 1 while a present is held unpublished (a reader then waits for seq)
 	struct ring_slot slots[RING_SLOT_RECS];                // at 64 (RING_SLOTS used)
@@ -480,18 +485,20 @@ struct ring_hdr {
 	uint64_t st_pid;
 };
 _Static_assert(__builtin_offsetof(struct ring_hdr, slots) == 64, "ring layout");
+_Static_assert(__builtin_offsetof(struct ring_hdr, empties) == 44, "ring layout");
 _Static_assert(__builtin_offsetof(struct ring_hdr, want_ns) == 48, "ring layout");
 _Static_assert(__builtin_offsetof(struct ring_hdr, held) == 56, "ring layout");
 _Static_assert(__builtin_offsetof(struct ring_hdr, st_submits) == 192, "ring layout");
 
 // x86Sim: a Linux system call (Darling processes are Linux processes): under libarm64jit, "svc #0xfffe" is one, with
 // x8 = the x86_64 syscall number
-static long linux_syscall3(long n, long a, long b, long c) {
-	register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+static long linux_syscall4(long n, long a, long b, long c, long d) {
+	register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d;
 	register long x8 __asm__("x8") = n;
-	__asm__ volatile("svc #0xfffe" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+	__asm__ volatile("svc #0xfffe" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
 	return x0;
 }
+static long linux_syscall3(long n, long a, long b, long c) { return linux_syscall4(n, a, b, c, 0); }
 
 // x86Sim: readers on Linux (simview, fbring.wait) sleep in FUTEX_WAIT on the low 32 bits of the header's
 // seq instead of polling; every publish wakes them. This is Linux's futex(2) (shared, not FUTEX_PRIVATE: the page
@@ -502,36 +509,51 @@ static long ring_wake(void* addr) {
 }
 static uint64_t now_ns(void) { static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb); return mach_absolute_time() * tb.numer / tb.denom; }
 static uint64_t wall_ns(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec; }
+// the readers' clock, which `x86sim clock` does not change
+static uint64_t host_wall_ns(void) { struct timespec ts = { 0 }; linux_syscall3(228 /* clock_gettime */, 0 /* CLOCK_REALTIME */, (long)&ts, 0); return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec; }
 
 // RAM 15: a ring holds RING_SLOTS whole frames in a tmpfs file (shared memory: iPhone 17 3 x 12.2 MB, Pro Max 3 x 14.5,
 // iPad Pro 13 3 x 22.3, the Duo's inner screen 3 x 22.9 MB) and every slot stays resident once written, though only the
 // latest one is read while the screen is still. After RING_IDLE_MS without a frame (a still home screen, the Duo's
 // hidden screen) the other slots go back to the system (MADV_REMOVE frees a shared tmpfs range; a later write takes new
-// zeroed pages): idle cost one frame per display. SIMFB_RING_IDLE_MS (default 1500; 0 = never trim).
+// zeroed pages); the latest one goes once nobody reads (ring_empty). SIMFB_RING_IDLE_MS (default 1500; 0 = never trim).
 #define RING_IDLE_MS_DEFAULT 1500
 static long ring_madvise_remove(void* addr, size_t len) {
 	return linux_syscall3(28 /* madvise */, (long)addr, (long)len, 9 /* MADV_REMOVE */);
 }
 static uint64_t ring_idle_ns = 1;   // 1: not read yet
-static bool ring_trim_armed;
+static uint64_t ring_trim_due, ring_trim_id;   // the tick that is armed: when (0: none), and which (a sooner one replaces it)
 static void ring_trim_tick(void);
-// A tick is due only while a display has slots to give back: a still screen wakes nothing. On dump_q, as its tick
-static void ring_trim_arm(void) {
+static uint64_t ring_unread_ns(struct disp* D);
+static bool ring_empty(struct disp* D);
+// Nobody has read the ring for this long: its last frame goes too (ring_empty)
+#define RING_UNREAD_NS 30000000000ull
+// A tick is due only while a display has slots to give back: a still screen that is read has one in RING_UNREAD_NS, one that
+// is not has none. On dump_q, as its tick
+static void ring_trim_arm(uint64_t in_ns) {
 	if (ring_idle_ns == 1) {
 		const char* e = getenv("SIMFB_RING_IDLE_MS");
 		long ms = e ? atol(e) : RING_IDLE_MS_DEFAULT;
 		ring_idle_ns = ms > 0 ? (uint64_t)ms * 1000000ull : 0;
 	}
-	if (!ring_idle_ns || ring_trim_armed) return;
-	ring_trim_armed = true;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ring_idle_ns / 2), dump_q, ^{ ring_trim_tick(); });
+	if (!in_ns) in_ns = ring_idle_ns / 2;
+	uint64_t due = now_ns() + in_ns, id;
+	if (!ring_idle_ns || (ring_trim_due && ring_trim_due <= due)) return;
+	ring_trim_due = due; id = ++ring_trim_id;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, in_ns), dump_q, ^{ if (id == ring_trim_id) ring_trim_tick(); });
 }
 static void ring_trim_tick(void) {   // on dump_q (the only writer of slots)
-	ring_trim_armed = false;
+	ring_trim_due = 0;
+	uint64_t next = 0;   // when the next tick is due: the soonest any display needs it
 	for (int i = 0; i < ndisps; i++) {
 		struct disp* D = &disps[i];
-		if (!D->ring || D->ring_trimmed || !D->ring_frames) continue;
-		if (now_ns() - D->ring_last_ns < ring_idle_ns) { ring_trim_arm(); continue; }
+		if (!D->ring || D->ring_empty || !D->ring_frames) continue;
+		uint64_t unread = ring_unread_ns(D);
+		if (unread >= RING_UNREAD_NS && ring_empty(D)) continue;
+		bool idle = now_ns() - D->ring_last_ns >= ring_idle_ns;
+		uint64_t due = !idle ? ring_idle_ns / 2 : unread < RING_UNREAD_NS ? RING_UNREAD_NS - unread : RING_UNREAD_NS;
+		if (!next || due < next) next = due;
+		if (!idle || D->ring_trimmed) continue;
 		uint32_t latest = atomic_load(&D->ring->latest);
 		long r = 0;
 		// GitHub #309: a slot's record seq goes to 0 before its pages do, so a reader still on it (it read `latest`
@@ -546,6 +568,7 @@ static void ring_trim_tick(void) {   // on dump_q (the only writer of slots)
 		if (logged++ < 4) fprintf(stderr, "simfb: display %u idle: %d of %d ring slots given back (%zu MB each)%s\n", D->id,
 			RING_SLOTS - 1, RING_SLOTS, D->ring_slot_bytes >> 20, r ? " (madvise failed)" : "");
 	}
+	if (next) ring_trim_arm(next);
 }
 
 static void ring_open(struct disp* D, size_t stride, size_t height) {
@@ -569,8 +592,8 @@ static void ring_open(struct disp* D, size_t stride, size_t height) {
 	if (m == MAP_FAILED) { unlink(tmp); fprintf(stderr, "simfb: frame ring mmap failed\n"); return; }
 	D->ring = ring = m;
 	ring->magic = 'RBFS';   // "SFBR" in memory (little-endian)
-	ring->version = 3;   // 2: every publish wakes futex waiters on the low word of seq (ring_wake); 3: want_ns (Load 1)
-	atomic_store(&ring->want_ns, wall_ns() + 20000000000ull);   // the boot's first frames go out as before
+	ring->version = 4;   // 2: every publish wakes futex waiters on the low word of seq (ring_wake); 3: want_ns (Load 1); 4: may be empty (ring_empty)
+	atomic_store(&ring->want_ns, host_wall_ns() + 20000000000ull);   // the boot's first frames go out as before
 	ring->nslots = RING_SLOTS;
 	ring->slot_bytes = (uint32_t)ring_slot_bytes;
 	ring->st_pid = getpid();
@@ -631,7 +654,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool sy
 static uint64_t waiter_until_ns;   // now_ns() clock; dump_q only
 static void ring_woke(long n) { if (n > 0) waiter_until_ns = now_ns() + WAITER_NS; }
 static bool lazy_wanted(struct disp* D) {
-	return now_ns() < waiter_until_ns || wall_ns() < atomic_load_explicit(&D->ring->want_ns, memory_order_relaxed);
+	return now_ns() < waiter_until_ns || host_wall_ns() < atomic_load(&D->ring->want_ns);
 }
 static void lazy_release(struct disp* D) {
 	if (D->lazy_s) { CFRelease(D->lazy_s); CFRelease(D->lazy_sc); D->lazy_s = NULL; D->lazy_sc = NULL; }
@@ -647,11 +670,10 @@ static void lazy_tick(void) {   // on dump_q
 	lazy_armed = false;
 	for (int i = 0; i < ndisps; i++) {
 		struct disp* D = &disps[i];
-		if (!D->lazy_s) continue;
+		if (!D->lazy_s || D->ring_empty) continue;   // (an empty ring: ring_want_wait)
 		if (!lazy_wanted(D) && now_ns() - D->ring_pub_ns < lazy_ns) { lazy_arm(); continue; }
 		IOSurfaceRef s = D->lazy_s; SFBSwapchainRef sc = D->lazy_sc;
 		D->lazy_s = NULL; D->lazy_sc = NULL;
-		atomic_store(&D->ring->held, 0);
 		D->ring_pub_ns = 0;   // publish now (dump's own lazy check passes)
 		dump(sc, s, D->lazy_t0ns, D->lazy_synced);
 		CFRelease(s); CFRelease(sc);
@@ -663,9 +685,8 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 		long ms = e ? atol(e) : 1000;
 		lazy_ns = ms > 0 ? (uint64_t)ms * 1000000ull : 0;
 	}
-	if (!lazy_ns || !D->ring || lazy_wanted(D) || now_ns() - D->ring_pub_ns >= lazy_ns) {
-		lazy_release(D);   // this one is published: an older held one is stale
-		if (D->ring) atomic_store(&D->ring->held, 0);
+	if (!lazy_ns || !D->ring || (!D->ring_empty && (lazy_wanted(D) || now_ns() - D->ring_pub_ns >= lazy_ns))) {
+		lazy_release(D);   // this one is published: an older held one is stale (`held` goes once it is out: dump)
 		return false;
 	}
 	atomic_store(&D->ring->held, 1);
@@ -674,7 +695,87 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	D->lazy_synced = synced;
 	if (D->st_lazy++ == 0) fprintf(stderr, "simfb: display %u: no reader, changed frames published at most every %llu ms\n",
 		D->id, (unsigned long long)(lazy_ns / 1000000));
-	lazy_arm();
+	if (!D->ring_empty) lazy_arm();
+	return true;
+}
+
+// The ring's last frame is a copy of the surface on the screen, 12 MB of shared memory on an iPhone, 32 on a Vision Pro, and
+// most of the time nobody looks. Once it was not read for RING_UNREAD_NS the whole ring is given back. The latest slot's record
+// keeps its time and size, but its seq is 0: no reader takes its pixels. `held` is 1, as with a held present, so a reader that
+// stamps want_ns waits; ring_want_wait sees the stamp, and ring_refill puts the same frame back under the same seq (a reader
+// that waits for a newer one waits on), or publishes the present that came meanwhile. None is published before: a screen
+// that nobody reads costs no copies. Everything but the waiting is on dump_q.
+static uint64_t ring_unread_ns(struct disp* D) {
+	if (now_ns() < waiter_until_ns) return 0;
+	uint64_t now = host_wall_ns(), want = atomic_load(&D->ring->want_ns);
+	return now > want ? now - want : 0;
+}
+static void ring_refill(struct disp* D) {
+	if (!D->ring_empty) return;
+	D->ring_empty = false;
+	struct ring_hdr* ring = D->ring;
+	if (D->lazy_s) {
+		IOSurfaceRef s = D->lazy_s; SFBSwapchainRef sc = D->lazy_sc;
+		D->lazy_s = NULL; D->lazy_sc = NULL;
+		D->ring_pub_ns = 0;   // publish now (lazy_hold)
+		dump(sc, s, D->lazy_t0ns, D->lazy_synced);
+		CFRelease(s); CFRelease(sc);
+		return;
+	}
+	// CA draws into the shown surface again once two newer presents are out. With one on its way or come during the copy, that
+	// one is the next frame, and dump publishes it; the slot stays unreadable until then
+	D->ring_pub_ns = 0;
+	pthread_mutex_lock(&gpu_lock);
+	uint64_t newest = D->last_present;
+	bool coming = D->npresent || D->vs_s || D->recopy.s;
+	pthread_mutex_unlock(&gpu_lock);
+	if (coming) return;
+	uint32_t latest = atomic_load_explicit(&ring->latest, memory_order_relaxed);
+	struct ring_slot* rs = &ring->slots[latest];
+	if (!D->shown_synced) IOSurfaceLock(D->shown_s, kIOSurfaceLockReadOnly, NULL);
+	memcpy((char*)ring + RING_HDR + latest * D->ring_slot_bytes, IOSurfaceGetBaseAddress(D->shown_s), (size_t)rs->stride * rs->height);
+	if (!D->shown_synced) IOSurfaceUnlock(D->shown_s, kIOSurfaceLockReadOnly, NULL);
+	pthread_mutex_lock(&gpu_lock);
+	coming = D->last_present != newest;
+	pthread_mutex_unlock(&gpu_lock);
+	if (coming) return;
+	atomic_store_explicit(&rs->seq, D->ring_frames, memory_order_release);
+	atomic_store(&ring->held, 0);
+	ring_wake((void*)&ring->seq);
+	ring_trim_arm(0);
+}
+// A thread of its own while a ring is empty: asleep in the kernel, which costs next to nothing, where a timer on dump_q goes
+// through kevent and darlingserver. Readers since version 4 wake it; one from before only stamps, and waits 250 ms for the frame.
+static void* ring_want_wait(void* p) {
+	struct disp* D = p;
+	struct timespec nap = { 0, 150 * 1000000 };
+	for (;;) {
+		uint64_t want = atomic_load(&D->ring->want_ns);
+		if (host_wall_ns() < want) break;
+		linux_syscall4(202 /* futex */, (long)&D->ring->want_ns, 0 /* FUTEX_WAIT */, (long)(uint32_t)want, (long)&nap);
+	}
+	dispatch_async(dump_q, ^{ ring_refill(D); });
+	return NULL;
+}
+static bool ring_empty(struct disp* D) {
+	struct ring_hdr* ring = D->ring;
+	if (!lazy_ns || lazy_ns == 1 || !D->shown_s) return false;
+	uint64_t seqs[RING_SLOTS];
+	atomic_store(&ring->held, 1);
+	for (uint32_t k = 0; k < RING_SLOTS; k++) seqs[k] = atomic_exchange(&ring->slots[k].seq, 0);
+	// a reader stamps before it looks at a slot: one that came just now is seen here, or sees the 0
+	pthread_t t;
+	if (lazy_wanted(D) || pthread_create(&t, NULL, ring_want_wait, D)) {
+		for (uint32_t k = 0; k < RING_SLOTS; k++) atomic_store(&ring->slots[k].seq, seqs[k]);
+		atomic_store(&ring->held, D->lazy_s != NULL);
+		return false;
+	}
+	pthread_detach(t);
+	atomic_fetch_add(&ring->empties, 1);
+	D->ring_empty = D->ring_trimmed = true;   // (trimmed: only the latest slot is filled again)
+	ring_madvise_remove((char*)ring + RING_HDR, RING_SLOTS * D->ring_slot_bytes);
+	static int logged;
+	if (logged++ < 4) fprintf(stderr, "simfb: display %u: no reader for %llu s, its ring is given back\n", D->id, RING_UNREAD_NS / 1000000000ull);
 	return true;
 }
 
@@ -682,6 +783,11 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 // the frame and IOSurfaceLock's wait for its GPU work (host/iosurfaced, GitHub #309) has nothing to wait for. The
 // lock is then skipped: with the unlock it is two round trips to iosurfaced, 1.45 of the 3.0 ms a copy took on a WSL 2
 // host (#693). A present the watchdog copies before its GPU work is done still locks.
+static void ring_shown(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, bool synced) {
+	CFRetain(s); CFRetain(sc);
+	if (D->shown_s) { CFRelease(D->shown_s); CFRelease(D->shown_sc); }
+	D->shown_s = s; D->shown_sc = sc; D->shown_synced = synced;
+}
 static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced) {   // on dump_q
 	struct disp* D = sc->d ?: &disps[0];
 	if (lazy_hold(D, sc, s, submit_ns, synced)) return;
@@ -696,8 +802,10 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool sy
 	// a new slot: the ring counts as idle and ring_trim_tick gives the other slots back (Vision Pro: 3 x 32 MB). The
 	// latest slot is republished at most once a second (seq and time only) for readers waiting on a newer frame.
 	struct ring_slot* cur = ring && ring->seq ? &ring->slots[atomic_load_explicit(&ring->latest, memory_order_relaxed)] : NULL;
-	if (cur && cur->width == w && cur->height == h && cur->stride == stride && (size_t)stride * h <= ring_slot_bytes &&
+	if (cur && cur->seq && cur->width == w && cur->height == h && cur->stride == stride && (size_t)stride * h <= ring_slot_bytes &&
 	    same_frame((char*)ring + RING_HDR + (size_t)(cur - ring->slots) * ring_slot_bytes, IOSurfaceGetBaseAddress(s), stride, h)) {
+		ring_shown(D, sc, s, synced);
+		atomic_store(&ring->held, 0);
 		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 		if (now_ns() - D->ring_pub_ns >= 1000000000ull) {
 			D->ring_pub_ns = now_ns();
@@ -719,13 +827,15 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool sy
 		rs->time_ns = wall_ns(); rs->width = w; rs->height = h; rs->stride = stride;
 		{ uint64_t age = submit_ns ? (now_ns() - submit_ns) / 1000 : 0; rs->age_us = age > 0xffffffffu ? 0xffffffffu : (uint32_t)age; }
 		ring->width = w; ring->height = h; ring->stride = stride;
+		ring_shown(D, sc, s, synced);
 		D->ring_last_ns = now_ns(); D->ring_trimmed = false;
 		atomic_store_explicit(&rs->seq, ++D->ring_frames, memory_order_release);
 		atomic_store_explicit(&ring->latest, slot, memory_order_release);
 		atomic_store_explicit(&ring->seq, D->ring_frames, memory_order_release);
+		atomic_store(&ring->held, 0);   // (after it: a reader that waits for this frame goes by it)
 		ring_woke(ring_wake((void*)&ring->seq));
 		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
-		ring_trim_arm();
+		ring_trim_arm(0);
 	} else {   // no ring: every frame to the file (display 1)
 		if (D == &disps[0]) file_write(IOSurfaceGetBaseAddress(s), w, h, stride, seq);
 		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);

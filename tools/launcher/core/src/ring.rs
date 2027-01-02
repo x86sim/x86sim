@@ -178,6 +178,10 @@ const WANT_AHEAD: Duration = Duration::from_secs(3);
 /// so a reader that finds it set waits for that frame (at most HELD_WAIT) before reading pixels
 const HELD_AT: usize = 56;
 const HELD_WAIT: Duration = Duration::from_millis(250);
+/// Version 4: nobody read the ring for 30 s, and simfb gave its memory back: the newest slot's seq is 0 and `held` is 1. After a
+/// stamp it puts the same frame back, under the same seq and time (or publishes a newer one). That takes a few ms; this is for
+/// a host under heavy load, and the longest a reader waits for a phone that hangs.
+const EMPTY_WAIT: Duration = Duration::from_secs(3);
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
@@ -196,15 +200,28 @@ fn latest_at(b: &[u8]) -> usize {
     // SAFETY: offset 40 of the 4 KiB header, aligned
     unsafe { (*(b.as_ptr().add(40) as *const std::sync::atomic::AtomicU32)).load(std::sync::atomic::Ordering::Acquire) as usize }
 }
-/// After a slot's pixels were read: its seq now (the reads are ordered before it)
-fn seq_after(b: &[u8], o: usize) -> u64 {
+/// The ring's memory was given back (EMPTY_WAIT): its newest frame has a seq, its slot none, until that frame or a newer one is
+/// there whole
+fn empty(b: &[u8]) -> bool {
+    let (seq, slot) = (seq_at(b, 32), latest_at(b));
+    u32_at(b, 4) >= 4 && seq != 0 && slot < (HDR - 64) / 32 && seq_at(b, 64 + 32 * slot) == 0
+}
+/// How often simfb gave the ring's memory back (header offset 44; 0 in a ring from before version 4)
+fn empties(b: &[u8]) -> u32 {
+    // SAFETY: as latest_at
+    unsafe { (*(b.as_ptr().add(44) as *const std::sync::atomic::AtomicU32)).load(std::sync::atomic::Ordering::Acquire) }
+}
+/// After the pixels of a slot were read: they are the frame `seq` (the slot has it still, and did not lose and get back its
+/// pixels meanwhile, as it can for a reader that was stopped for long)
+fn whole(b: &[u8], o: usize, seq: u64, before: u32) -> bool {
     std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-    seq_at(b, o)
+    seq_at(b, o) == seq && empties(b) == before
 }
 
 /// Slot `i`'s frame, copied; None: it holds none, or it was written again while it was copied
 fn copy_slot(mm: &[u8], i: usize) -> Option<Frame> {
     let (o, slot_bytes) = (64 + 32 * i, u32_at(mm, 12) as usize);
+    let before = empties(mm);
     let seq = seq_at(mm, o);
     let t_ns = u64_at(mm, o + 8);
     let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
@@ -214,7 +231,7 @@ fn copy_slot(mm: &[u8], i: usize) -> Option<Frame> {
     }
     let base = HDR + i * slot_bytes;
     let bgra = mm.get(base..base + len)?.to_vec();
-    (seq_after(mm, o) == seq).then_some(Frame { w, h, stride, seq, t_ns, bgra })
+    whole(mm, o, seq, before).then_some(Frame { w, h, stride, seq, t_ns, bgra })
 }
 
 impl Ring {
@@ -255,13 +272,28 @@ impl Ring {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let until = (now + WANT_AHEAD).as_nanos() as u64;
         let fx = self.fx.as_mut().unwrap();
-        // SAFETY: an aligned u64 inside the mapped 4 KiB header; simfb only reads it
-        unsafe { (*(fx.as_mut_ptr().add(WANT_AT) as *const std::sync::atomic::AtomicU64)).store(until, std::sync::atomic::Ordering::Relaxed) };
+        // SAFETY: an aligned u64 inside the mapped 4 KiB header; simfb only reads it. SeqCst: simfb empties the ring only when it
+        // finds no stamp after it took the slots' seqs, so this reader is seen, or sees them gone
+        let want = unsafe { &*(fx.as_mut_ptr().add(WANT_AT) as *const std::sync::atomic::AtomicU64) };
+        want.store(until, std::sync::atomic::Ordering::SeqCst);
+        if empty(self.mm.as_ref().unwrap()) {
+            // SAFETY: a futex wake on that word (simfb's ring_want_wait)
+            unsafe { libc::syscall(libc::SYS_futex, want.as_ptr(), libc::FUTEX_WAKE, 1, std::ptr::null::<libc::timespec>(), std::ptr::null::<u32>(), 0u32) };
+        }
         self.stamped = Some(Instant::now());
     }
 
-    /// After a stamp: if simfb holds a newer present, wait for it to be published (stamp first: the hold ends on it).
+    /// After a stamp: if simfb holds a newer present, or gave the ring's memory back, wait for the frame (stamp first: both end
+    /// on it).
     fn take_held(&mut self) {
+        let end = Instant::now() + EMPTY_WAIT;
+        while self.mm.as_ref().is_some_and(|mm| empty(mm)) && Instant::now() < end {
+            // (the frame comes back under its own seq, so this does not wait for another; a phone's new ring is another file)
+            let seq = seq_at(self.mm.as_ref().unwrap(), 32);
+            if !self.futex_wait(seq, Duration::from_millis(20)) || !self.open() {
+                return;
+            }
+        }
         let Some(mm) = self.mm.as_ref() else { return };
         if seq_at(mm, HELD_AT) == 1 {
             let seq = seq_at(mm, 32);
@@ -303,7 +335,9 @@ impl Ring {
     fn slots_at(&mut self) -> Vec<(usize, (u64, u64, u32))> {
         let Some(mm) = self.header() else { return vec![] };
         let n = (u32_at(mm, 8) as usize).min((HDR - 64) / 32);
-        let rec = |o: usize| (seq_at(mm, o), u64_at(mm, o + 8), u32_at(mm, o + 28));
+        // (an empty ring still says which frame is its newest)
+        let kept = empty(mm).then(|| (latest_at(mm), seq_at(mm, 32)));
+        let rec = |o: usize| (kept.filter(|k| o == 64 + 32 * k.0).map_or_else(|| seq_at(mm, o), |k| k.1), u64_at(mm, o + 8), u32_at(mm, o + 28));
         (0..n).map(|i| (i, rec(64 + 32 * i))).filter(|(_, s)| s.0 != 0).collect()
     }
 
@@ -351,6 +385,7 @@ impl Ring {
         if self.seq() < seq {
             return self.latest();
         }
+        self.take_held();
         // (a slot written again while it was copied: the oldest is another one now)
         (0..4).find_map(|_| {
             let i = self.slots_at().into_iter().filter(|(_, s)| s.0 > seq).min_by_key(|(_, s)| s.0)?.0;
@@ -378,6 +413,7 @@ impl Ring {
             return None;
         }
         let o = 64 + 32 * latest;
+        let before = empties(mm);
         let sseq = seq_at(mm, o);
         let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
         let base = HDR + latest * slot_bytes;
@@ -387,7 +423,7 @@ impl Ring {
         }
         let fr = Frame { w, h, stride, seq: sseq, t_ns: u64_at(mm, o + 8), bgra: Vec::new() };
         let r = f(&fr, &mm[base..end]);
-        (seq_after(mm, o) == sseq).then_some(r)
+        whole(mm, o, sseq, before).then_some(r)
     }
 
     /// The newest frame, waiting up to `timeout` for one published after `seq0` (a [`Ring::seq`] taken when the
@@ -581,7 +617,7 @@ mod tests {
             let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap();
             f.set_len((4096 + Self::NSLOTS * slot_bytes) as u64).unwrap();
             let mut m = unsafe { memmap2::MmapMut::map_mut(&f).unwrap() };
-            for (o, v) in [(4usize, 3u32), (8, Self::NSLOTS as u32), (12, slot_bytes as u32), (16, w), (20, h), (24, stride)] {
+            for (o, v) in [(4usize, 4u32), (8, Self::NSLOTS as u32), (12, slot_bytes as u32), (16, w), (20, h), (24, stride)] {
                 m[o..o + 4].copy_from_slice(&v.to_le_bytes());
             }
             for i in 0..Self::NSLOTS {
@@ -629,6 +665,104 @@ mod tests {
                 self.m[base..base + self.slot_bytes].fill(0);
             }
         }
+    }
+
+    /// simfb's ring_empty and ring_refill (host/simfb/simfb.c): all slots unreadable, then their pages gone; the newest frame
+    /// back in its slot under its old seq
+    impl Writer {
+        fn empty(&mut self) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.a64(super::HELD_AT).store(1, SeqCst);
+            (0..Self::NSLOTS).for_each(|k| self.a64(64 + 32 * k).store(0, SeqCst));
+            self.a32(44).fetch_add(1, SeqCst);
+            self.m[4096..].fill(0);
+        }
+        fn refill(&mut self) {
+            use std::sync::atomic::Ordering::{Relaxed, Release, SeqCst};
+            let slot = self.a32(40).load(Relaxed) as usize;
+            let base = 4096 + slot * self.slot_bytes;
+            self.m[base..base + self.slot_bytes].fill(fill(self.n));
+            self.a64(64 + 32 * slot).store(self.n, Release);
+            self.a64(super::HELD_AT).store(0, SeqCst);
+            // SAFETY: a futex wake on the header's seq, as ring_wake
+            unsafe { libc::syscall(libc::SYS_futex, self.a32(32).as_ptr(), libc::FUTEX_WAKE, i32::MAX) };
+        }
+    }
+
+    /// A ring nobody read for a while is empty: a reader gets its frame, as the same frame, once simfb saw its stamp
+    #[test]
+    fn an_empty_ring_gives_its_frame_back() {
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("x86sim-ring-empty-{}.ring", std::process::id()));
+        let mut w = Writer::new(&path, 8, 4);
+        w.publish();
+        w.publish();
+        w.empty();
+        let mut r = super::Ring::new(&path);
+        assert_eq!(r.slots().iter().map(|s| s.0).collect::<Vec<_>>(), [2], "it still says what its newest frame is");
+        assert_eq!(w.a64(super::WANT_AT).load(std::sync::atomic::Ordering::Relaxed), 0, "only a reader of frames stamps");
+        let simfb = std::thread::spawn(move || {
+            while w.a64(super::WANT_AT).load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            w.refill();
+        });
+        // longer than a reader waits for a held present, and no newer frame: a still screen is still
+        let f = r.latest_since(2, Duration::from_millis(1)).unwrap();
+        assert!(f.seq == 2 && f.bgra.iter().all(|&b| b == fill(2)));
+        simfb.join().unwrap();
+        assert!(r.next(2).is_none());
+        // the screen changed meanwhile: simfb publishes the newer frame, and a reader that looks before its copy is done waits for it
+        let mut w = Writer::new(&path, 8, 4);
+        w.publish();
+        w.empty();
+        w.a64(super::HELD_AT).store(0, std::sync::atomic::Ordering::SeqCst);
+        let simfb = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            w.publish();
+        });
+        assert!(super::Ring::new(&path).latest().is_some_and(|f| f.seq == 2 && f.bgra.iter().all(|&b| b == fill(2))));
+        simfb.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Readers of a ring that is emptied and filled again all the time get whole frames or none
+    #[test]
+    fn no_blank_frames_from_a_ring_that_empties() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+        let path = std::env::temp_dir().join(format!("x86sim-ring-refill-{}.ring", std::process::id()));
+        let mut w = Writer::new(&path, 64, 16);
+        w.publish();
+        let (stop, got) = (AtomicBool::new(false), AtomicU64::new(0));
+        std::thread::scope(|s| {
+            for copy in [true, false, true] {
+                let (path, stop, got) = (&path, &stop, &got);
+                s.spawn(move || {
+                    let mut r = super::Ring::new(path);
+                    while !stop.load(Relaxed) {
+                        let whole = if copy { r.latest().map(|f| f.bgra.iter().all(|&b| b == fill(f.seq))) } else { r.latest_with(|f, px| px.iter().all(|&b| std::hint::black_box(b) == fill(f.seq))) };
+                        assert_ne!(whole, Some(false));
+                        got.fetch_add(whole.is_some() as u64, Relaxed);
+                    }
+                });
+            }
+            for i in 0..300 {
+                std::thread::sleep(std::time::Duration::from_micros(500));
+                w.empty();
+                if i % 3 == 0 {
+                    // (a newer frame: the mark goes, its copy takes a while, and no reader gives up on it)
+                    w.a64(super::HELD_AT).store(0, SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    w.publish();
+                } else {
+                    w.refill();
+                }
+            }
+            stop.store(true, Relaxed);
+        });
+        assert!(got.load(Relaxed) > 100, "{} frames", got.load(Relaxed));
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// A reader still on a slot that simfb then trims (two publishes and 1.5 s idle later) gets None, not zeros
