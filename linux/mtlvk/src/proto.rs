@@ -24,6 +24,7 @@ pub const RPS_NEW: u32 = 19;
 pub const DSS_NEW: u32 = 20;
 pub const TEX_NEW_BUF: u32 = 21;
 pub const TEX_VIEW: u32 = 22;
+pub const SURF_PARK: u32 = 23;
 
 pub const EV_CB_DONE: u32 = 100;
 
@@ -84,6 +85,7 @@ pub const C_TOUCH: u32 = 60;
 
 /// HELLO's reply ends with a u32 of these: what this mtlvk takes beyond version 1 of the protocol.
 pub const FEATURE_TOUCH: u32 = 1;
+pub const FEATURE_PARK: u32 = 2;
 
 pub const MAX_COLOR: usize = 8;
 

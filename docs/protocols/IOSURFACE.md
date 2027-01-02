@@ -221,7 +221,13 @@ Handler, on every message:
 - **6**: reply `PlaneState` for PlaneIndex. For a non-planar surface at index 0, synthesize it from the surface fields.
 - **9/10/11/12/18**: keep `values` (CFDictionary). 9 merges the deserialized dict. 10 serializes with `IOCFSerialize(...,1)` into `PropertiesDictionary`. 18 returns `Buffer` = bytes of the CFData value and `BufferSize` (or 0xE00002BD if too small).
 - **14**: create a receive right (`mach_port_allocate`), insert a send right, store it in `byPort`, reply `xpc_dictionary_set_mach_send("MachPort", port)`.
-- **15/16/22/23**: adjust useCount. **17/24/25**: reply `IsInUse` = useCount>0. **13**: reply `OldState`=0 (kIOSurfacePurgeableNonVolatile). **8**: `NeedsBindAccelerator`=false. **20/21**: 20 stores the bulk attributes, 21 answers the stored ones. **26**: `YCbCrMatrixIndex`=0. **1**: empty arrays. Anything else: return 0 or 0xE00002C7.
+- **15/16/22/23**: adjust useCount. **17/24/25**: reply `IsInUse` = useCount>0. **13**: see "Volatile surfaces" below. **8**: `NeedsBindAccelerator`=false. **20/21**: 20 stores the bulk attributes, 21 answers the stored ones. **26**: `YCbCrMatrixIndex`=0. **1**: empty arrays. Anything else: return 0 or 0xE00002C7.
+- **Volatile surfaces** (13): the state is kept and answered: 0 non-volatile, 1 volatile, 2 empty (3 only asks). A surface that
+  has been volatile and without a use (count 0) for 10 s is emptied; the next request for non-volatile answers 2 and the program
+  draws it again. mtlvk's imports pin the pages, so metalhostd does it: it sends 1000 (`host/common/iosurfpurge.h`) on its own
+  connection, gets `SurfaceID` and `MemoryObject` of each surface to empty, and answers with 1001 and `Answer`: 0 a command
+  buffer in flight uses it (asked again later), 1 emptied, 2 it stays (something else than a surface's textures uses the
+  memory). While a surface is being emptied, an answer to 13 waits for that. `ClientProvidedShmem` surfaces are never emptied.
 - Never exit: clients `exit()` when they lose the connection.
 - **The table of attachment keys** (`/private/tmp/x86sim-iosurface-keys`, `host/common/iosurfkeys.h`): one u64 per `id % 65536`, 48 bits for the hashes of the keys the surface has values under and 16 for the rest of its id plus 1 (an entry nobody wrote is 0). iosurfaced writes it when 2, 9, 11 or 12 change a surface's values, before the reply, and libsimshim reads it.
 

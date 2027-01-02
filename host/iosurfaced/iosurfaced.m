@@ -27,6 +27,7 @@
 #import <mach/mach_time.h>
 #include "machcompat.h"   // host/common: mach_msg, bootstrap_*
 #include "iosurfkeys.h"   // host/common: the table of each surface's attachment keys
+#include "iosurfpurge.h"  // host/common: how a volatile surface loses its memory
 
 extern xpc_connection_t x86_xpc_connection_create_mach_service(const char* name, dispatch_queue_t q, uint64_t flags)
 	__asm__("_xpc_connection_create_mach_service");
@@ -85,6 +86,10 @@ typedef struct Surf {
 	int refs;           // sum of all connections' references
 	int useCount, catUse[16];
 	uint32_t yuvMatrix;
+	uint8_t purgeable;  // kPurgeable*
+	bool asked;         // metalhostd was asked to empty it and has not answered
+	bool stays;         // it answered that it cannot, until the program marks it again
+	uint64_t since;     // when it was marked volatile or last used (mach_absolute_time)
 } Surf;
 
 static NSMutableDictionary<NSNumber*, NSValue*>* gByID;    // id -> Surf*
@@ -366,11 +371,94 @@ static void lockReplyWhenIdle(xpc_connection_t peer, xpc_object_t reply, uint32_
 	xpc_release(peer);
 }
 
+// x86Sim: a surface its program marked volatile (WebKit's tiles and Maps' in the background: 80 MB with a few apps open) and
+// that nobody uses is emptied after 10 s. metalhostd does it, mtlvk's imports pin the pages (host/common/iosurfpurge.h).
+enum { kPurgeableNonVolatile, kPurgeableVolatile, kPurgeableEmpty, kPurgeableKeepCurrent };
+#define PURGE_AFTER (10 * NSEC_PER_SEC)
+static xpc_connection_t gPurger;  // metalhostd
+static bool gSweep;               // a look at the volatile surfaces is due
+static void purgeSweep(void);
+static void purgeLater(void) {
+	if (gSweep || !gPurger) return;
+	gSweep = true;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, PURGE_AFTER + NSEC_PER_SEC / 2), gQueue, ^{ @autoreleasepool { gSweep = false; purgeSweep(); } });
+}
+static void purgeSweep(void) {
+	mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+	bool more = false;
+	if (gPurger) for (NSNumber* k in gByID) {
+		Surf* s = surfFor(k.unsignedIntValue);
+		if (s->purgeable != kPurgeableVolatile || s->useCount || s->asked || s->stays || s->clientMem) continue;
+		if ((mach_absolute_time() - s->since) * tb.numer / tb.denom < PURGE_AFTER) { more = true; continue; }
+		xpc_object_t shm = xpc_shmem_create(s->mem, s->mapsize);
+		if (!shm) continue;
+		xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+		xpc_dictionary_set_uint64(m, "SurfaceID", s->id);
+		xpc_dictionary_set_value(m, "MemoryObject", shm);
+		s->asked = true;
+		xpc_connection_send_message(gPurger, m);
+		xpc_release(m);
+		xpc_release(shm);
+	}
+	if (more) purgeLater();
+}
+static void purged(Surf* s, uint64_t answer) {
+	if (!s || !s->asked) return;
+	s->asked = false;
+	if (answer == IOSURF_PURGE_GONE) s->purgeable = kPurgeableEmpty;
+	else if (answer == IOSURF_PURGE_BUSY) purgeLater();
+	else s->stays = true;
+	LOG("surface %u: %u bytes: purge answer %llu\n", s->id, s->st.allocSize, answer);
+}
+/// metalhostd is gone, and what it was asked may still happen: those surfaces count as emptied, a second from now
+static void purgerGone(void) {
+	xpc_release(gPurger);
+	gPurger = NULL;
+	for (NSNumber* k in gByID) {
+		if (!surfFor(k.unsignedIntValue)->asked) continue;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), gQueue, ^{ purged(surfFor(k.unsignedIntValue), IOSURF_PURGE_GONE); });
+	}
+}
+/// reply to a SetPurgeable: once metalhostd has answered where it was asked to empty the surface, so a program that wants its
+/// surface back never draws into memory that is about to go
+static void purgeableReply(xpc_connection_t peer, xpc_object_t reply, uint32_t sid, uint64_t new, int polls) {
+	Surf* s = surfFor(sid);
+	if (s && s->asked) {
+		if (polls == 2000) fprintf(stderr, "iosurfaced: surface %u is being emptied for 1 s\n", sid);
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_USEC), gQueue, ^{ purgeableReply(peer, reply, sid, new, polls + 1); });
+		return;
+	}
+	if (s) {
+		LOG("purgeable %u pid %d new %llu old %u size %u refs %d use %d %ux%u\n", s->id, x86_xpc_connection_get_pid(peer), new, s->purgeable,
+		    s->st.allocSize, s->refs, s->useCount, s->st.width, s->st.height);
+		xpc_dictionary_set_uint64(reply, "OldState", s->purgeable);
+		putState(reply, s);
+		if (new == kPurgeableNonVolatile) s->purgeable = kPurgeableNonVolatile;
+		else if (new != kPurgeableKeepCurrent && s->purgeable == kPurgeableNonVolatile) {
+			s->purgeable = kPurgeableVolatile;
+			s->stays = false;
+			s->since = mach_absolute_time();
+			purgeLater();
+		}
+	}
+	xpc_dictionary_set_uint64(reply, "ErrorCode", s ? 0 : kIOReturnNotFound);
+	xpc_connection_send_message(peer, reply);
+	xpc_release(reply);
+	xpc_release(peer);
+}
+
 static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
-	xpc_object_t reply = xpc_dictionary_create_reply(msg);
-	if (!reply) return;
 	uint64_t method = xpc_dictionary_get_uint64(msg, "Method");
 	uint32_t sid = (uint32_t)xpc_dictionary_get_uint64(msg, "SurfaceID");
+	if (method == IOSURF_PURGE_SERVE) {
+		if (gPurger) purgerGone();
+		gPurger = xpc_retain(peer);
+		purgeLater();
+		return;
+	}
+	if (method == IOSURF_PURGED) { purged(surfFor(sid), xpc_dictionary_get_uint64(msg, "Answer")); return; }
+	xpc_object_t reply = xpc_dictionary_create_reply(msg);
+	if (!reply) return;
 	uint32_t kr = 0;
 	Surf* s = NULL;
 	if (method >= 4 && method <= 26) {
@@ -486,10 +574,10 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		break;
 	}
 	case 12: CFDictionaryRemoveAllValues(s->values); publishKeys(s); break;
-	case 13:  // SetPurgeable: always non-volatile
-		LOG("purgeable %u pid %d new %llu size %u refs %d %ux%u\n", s->id, x86_xpc_connection_get_pid(peer),
-		    xpc_dictionary_get_uint64(msg, "NewState"), s->st.allocSize, s->refs, s->st.width, s->st.height);
-		xpc_dictionary_set_uint64(reply, "OldState", 0); break;
+	case 13:  // SetPurgeable
+		xpc_retain(peer);
+		purgeableReply(peer, reply, sid, xpc_dictionary_get_uint64(msg, "NewState"), 0);   // takes the reply
+		return;
 	case 14: {  // CreateMachPort
 		if (!s->port) {
 			mach_port_t p = MACH_PORT_NULL;
@@ -506,7 +594,10 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		break;
 	}
 	case 15: s->useCount++; break;
-	case 16: if (s->useCount > 0) s->useCount--; break;
+	case 16:
+		if (s->useCount > 0 && --s->useCount == 0) s->since = mach_absolute_time();
+		if (s->purgeable == kPurgeableVolatile) purgeLater();
+		break;
 	case 17: xpc_dictionary_set_bool(reply, "IsInUse", s->useCount > 0); break;
 	case 18: {  // CopyDataValueBytes
 		const char* k = xpc_dictionary_get_string(msg, "PropertyKey");
@@ -540,7 +631,10 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		uint64_t c = xpc_dictionary_get_uint64(msg, "Category");
 		if (c >= 16) { kr = kIOReturnBadArgument; break; }
 		if (method == 22) { s->catUse[c]++; s->useCount++; }
-		else if (method == 23) { if (s->catUse[c] > 0) { s->catUse[c]--; s->useCount--; } }
+		else if (method == 23) {
+			if (s->catUse[c] > 0) { s->catUse[c]--; if (--s->useCount == 0) s->since = mach_absolute_time(); }
+			if (s->purgeable == kPurgeableVolatile) purgeLater();
+		}
 		else if (method == 24) xpc_dictionary_set_bool(reply, "IsInUse", s->catUse[c] > 0);
 		else xpc_dictionary_set_bool(reply, "IsInUse", s->useCount - s->catUse[c] > 0);
 		break;
@@ -550,7 +644,7 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		kr = kIOReturnUnsupported;
 	}
 	if (s && method >= 4) putState(reply, s);
-	if (method != 4 && method != 5 && method != 6) LOG("method %llu surface %u -> %#x\n", method, sid, kr);
+	if (method != 4 && method != 5 && method != 6) LOG("method %llu surface %u pid %d use %d -> %#x\n", method, sid, x86_xpc_connection_get_pid(peer), s ? s->useCount : 0, kr);
 	xpc_dictionary_set_uint64(reply, "ErrorCode", kr);
 	xpc_connection_send_message(peer, reply);
 	xpc_release(reply);
@@ -574,6 +668,7 @@ int main(int argc, char** argv) {
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
 			if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) { @autoreleasepool { handle(peer, refs, m); } return; }
 			if (m == XPC_ERROR_CONNECTION_INVALID) {
+				if (peer == gPurger) purgerGone();
 				// the peer is gone: drop its references
 				int n = 0;
 				for (NSNumber* k in refs.allKeys) {
