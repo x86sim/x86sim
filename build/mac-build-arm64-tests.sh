@@ -65,6 +65,7 @@ $SIM -Wall -o "$O/dyldscan.sim" "$S/dyldscan.c"
 $SIM -Wall -o "$O/dyldfuncs.sim" "$S/dyldfuncs.c"
 # and its install race: a memory entry of a 16K unit holding 4K pages of other mappings leaves those alone
 $SIM -Wall -o "$O/memshare.sim" "$S/memshare.c"
+$SIM -Wall -o "$O/readmap.sim" "$S/readmap.c"
 # GitHub issue #439: a memory entry over a ring whose data pages are remapped onto a mirror shares the data pages
 $SIM -Wall -o "$O/ringshare.sim" "$S/ringshare.c"
 # GitHub issue #375: the message of a deleted mach port knote's last event is still readable by its receiver

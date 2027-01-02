@@ -484,6 +484,7 @@ void jitcache_prepare(const std::string &cache_path, const std::string &exe);  /
 // Speed 14: fixed placement of non-cache Mach-Os (dylibs, bundles, app executables) in the free top of the cache
 // window, from <jitcache dir>/placement.txt, so their translations can be persisted by address like the cache's.
 struct Placement { u64 addr, slot, fsize, mtime; std::string_view key; size_t index; };
+bool is_runtime_file(int fd);
 std::optional<Placement> placement_find(const char *path);  // entry whose key ends `path`
 bool placement_claim(const Placement &p, int fd);           // file matches (size, mtime) and the slot is unused here
 void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &sp);

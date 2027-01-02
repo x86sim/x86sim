@@ -330,6 +330,18 @@ bool placement_claim(const Placement &p, int fd) {
     return true;
 }
 
+// Whether fd is a file of the runtime. They never change while a phone runs: every process maps the dyld cache in there.
+bool is_runtime_file(int fd) {
+    static const std::string root = [] {
+        char real[PATH_MAX];
+        return !g_runtime_root.empty() && realpath(g_runtime_root.c_str(), real) ? std::string(real) + "/" : std::string();
+    }();
+    char link[40], path[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    const ssize_t n = root.empty() ? -1 : readlink(link, path, sizeof path);
+    return n > (ssize_t)root.size() && !memcmp(path, root.data(), root.size());
+}
+
 // The hash in the file at `path`; if there is none yet, `mine`, written there (unless it is 0). 0: neither could be done
 static unsigned long long recorded_hash(const std::string &path, unsigned long long mine) {
     auto read = [&] {

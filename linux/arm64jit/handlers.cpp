@@ -2,6 +2,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <mutex>
@@ -671,6 +672,39 @@ static void h_mmap(GuestThread &t, u32 i) {
     }
     a64_ncall(g_thunks[i].native, ints, fps, &r);
     t.set_x(0, r.rax);
+}
+// Whether [a, a + len) is all in one private anonymous mapping that can be written. (A kernel without PROCMAP_QUERY: no.)
+static bool is_private_memory(u64 a, u64 len) {
+    const int f = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (f < 0) return false;
+    ProcmapQuery q{};
+    q.query_addr = a;
+    const bool ok = procmap_query(f, q) == 0;
+    close(f);
+    return ok && a + len <= q.vma_end && !q.inode && q.vma_flags == (kProcmapVmaReadable | kProcmapVmaWritable);
+}
+// read(fd, buf, len) and pread(fd, buf, len, offset). Metal and CoreImage read whole shader libraries of the runtime into heap
+// blocks: 13 MB in Maps, the same bytes in every process that does. So the whole pages of a big read of a runtime file become the
+// file's, mapped over the buffer; a page that is written is the process's own again. No other file: if it changed later, so would the buffer.
+template <bool At> static void h_read(GuestThread &t, u32 i) {
+    constexpr u64 kLeast = 256 << 10, kPart = 0xfff;
+    const int fd = (int)t.x(0);
+    const u64 a = t.x(1), len = t.x(2);
+    const auto mapped = [&]() -> u64 {  // bytes read, 0: not done
+        if (len < kLeast || (a & kPart) || a < kGuestRangeLo || a >= kLowEnd || !is_runtime_file(fd)) return 0;
+        struct stat st;
+        const off_t at = At ? (off_t)t.x(3) : lseek(fd, 0, SEEK_CUR);
+        if (at < 0 || (at & kPart) || fstat(fd, &st) || !S_ISREG(st.st_mode) || at >= st.st_size) return 0;
+        const u64 n = std::min<u64>(len, st.st_size - at), whole = n & ~kPart, rest = n - whole;
+        std::shared_lock g(g_cache_prot_mu);
+        if (whole < kLeast || !is_private_memory(a, n)) return 0;
+        if (rest && pread(fd, (void *)(a + whole), rest, at + whole) != (ssize_t)rest) return 0;
+        if (mmap((void *)a, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, at) != (void *)a) return 0;
+        if (!At) lseek(fd, at + n, SEEK_SET);
+        return n;
+    };
+    if (const u64 n = mapped()) t.set_x(0, n);
+    else h_generic(t, i);
 }
 // mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg | uint rcv_limit)
 static void h_msg_overwrite(GuestThread &t, u32 i) {
@@ -1418,6 +1452,8 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
         {"_vm_remap_new", h_cachelock<h_vm_remap>}, {"_mach_vm_allocate", h_cachelock<h_vm_allocate>},
         {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_munmap}, {"___munmap", h_munmap},
         {"_madvise", h_madvise}, {"___madvise", h_madvise}, {"_mincore", h_mincore},
+        {"_read", h_read<false>}, {"_read$NOCANCEL", h_read<false>}, {"___read_nocancel", h_read<false>},
+        {"_pread", h_read<true>}, {"_pread$NOCANCEL", h_read<true>}, {"___pread_nocancel", h_read<true>},
         {"_mach_vm_behavior_set", h_behavior_set}, {"_vm_behavior_set", h_behavior_set},
         {"_mach_vm_deallocate", h_vm_deallocate}, {"_vm_deallocate", h_vm_deallocate}, {"___mmap", h_cachelock<h_mmap>},
         {"_mprotect", h_cachelock<h_generic>}, {"___mprotect", h_cachelock<h_generic>},
