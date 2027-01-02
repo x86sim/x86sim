@@ -1,9 +1,10 @@
-// libarm64jit: the pages that are the same in every process of a phone once it is set up, as one copy.
+// libarm64jit: the pages that are the same in every process of a runtime's phones once it is set up, as one copy.
 //
 // No process has address space randomization, so each loads Darling's loader and libraries, libarm64jit and the C library
 // at the same addresses, and binds and initializes them to the same bytes: about 0.5 MB in each. The first process
-// writes those pages to a file in the phone's prefix (/private/var/run/x86sim-same-pages.*); each maps it over its own where the
-// bytes are equal. Mapped private, a page that is written later becomes the process's own again.
+// writes those pages to a file beside the runtime's translation image (<JIT cache>/same), which all its phones use; each maps it over
+// its own where the bytes are equal. Mapped private, a page that is written later becomes the process's own again. The launcher empties
+// the folder when a phone starts and no other one runs (core aot.rs drop_same_pages).
 // So is what they and we keep in memory without a name: Darling's tables, the commpages, our entry points (boundary.cpp).
 // A second pass before the program's main does the same with the pages that are read-only by then: dyld_sim has fixed up the shared
 // cache's constants, which is the same work in every process again. And with the cache's code that we changed (malloc.cpp, objc.cpp),
@@ -45,11 +46,11 @@ int other_threads() {
 }
 
 // The data of the process's libraries: private file mappings without code. `key`: which
-// loader and translator, and where (every page is compared, so this need not tell more). `prefix`: the phone's, from the loader's path.
+// loader and translator, and where (every page is compared, so this need not tell more).
 // `constants`: what is read-only, and the shared cache's code; with `cache_data` its writable pages too, with `all_data` every library's.
 // Without `constants` memory without a name too. That is only right before there is a translator: it and the guest's heap count on
 // zeros where they gave pages back (MADV_DONTNEED), and would find the file's bytes there.
-std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants, bool cache_data = false, bool all_data = false) {
+std::vector<Mapping> library_data(u64 *key, bool constants, bool cache_data = false, bool all_data = false) {
     std::vector<Mapping> v;
     FILE *f = fopen("/proc/self/maps", "re");
     if (!f) return v;
@@ -58,6 +59,8 @@ std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants,
     const u64 stack = (u64)__builtin_frame_address(0), thread = (u64)__builtin_thread_pointer();
     const auto holds = [](u64 a, u64 b, u64 x) { return a <= x && x < b; };
     *key = 0xcbf29ce484222325ull;
+    std::string last;
+    u64 size = 0;
     while (fgets(l, sizeof l, f)) {
         unsigned long a, b, off, ino;
         char r[5];
@@ -67,10 +70,14 @@ std::vector<Mapping> library_data(u64 *key, std::string *prefix, bool constants,
         const char *name = l + path;
         const char *loader = path ? strstr(name, "/usr/lib/dyld") : nullptr;
         if (loader && loader[13]) loader = nullptr;
-        if (loader) prefix->assign(name, loader);
         if (loader || (path && strstr(name, "/libarm64jit.so")))
             for (u64 x : {(u64)a, (u64)ino}) *key = (*key ^ x) * 0x100000001b3ull;
         const bool file = ino && path && name[0] == '/' && strncmp(name, "/dev/", 5) && strncmp(name, "/memfd:", 7) && !strstr(name, ".aot.");
+        if (file) {  // (a page past the file's end is a bus error; the path may be another file's by now: its length says nothing)
+            struct stat st;
+            if (last != name) size = stat(name, &st) == 0 && st.st_ino == ino ? (u64)st.st_size : 0, last = name;
+            b = std::min<u64>(b, a + (size > off ? (size - off + kPage - 1) & ~(kPage - 1) : 0));
+        }
         const bool write = r[1] == 'w', code = r[2] == 'x', cache = file && strstr(name, "dyld_sim_shared_cache");
         const bool unnamed = !constants && !ino && (!path || !name[0]) && b - a < (32u << 20) && !holds(a, b, stack) && !holds(a, b, thread);
         if ((!file && !unnamed) || r[0] != 'r' || r[3] != 'p' || (code && !(constants && cache))) continue;
@@ -137,7 +144,7 @@ void drop_empty_pages(const std::vector<Mapping> &v) {
 // A new file at `path`, whole from the moment it is there. `write`: fills it, false if that failed.
 template <class F>
 void publish(const std::string &path, F write) {
-    const std::string tmp = path + ".tmp" + std::to_string(getpid());
+    const std::string tmp = unique_tmp_path(path);
     const int fd = open(tmp.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return;
     const bool ok = write(fd);
@@ -190,44 +197,38 @@ struct SignalsBlocked {
     ~SignalsBlocked() { pthread_sigmask(SIG_SETMASK, &before, nullptr); }
 };
 
-bool same_pages_off() {
-    const char *e = getenv("X86SIM_A64_SAME_PAGES");
-    return e && atoi(e) == 0;
+// The folder of the files. None ("") with address space randomization, as the image builders have it: nothing would be equal to what such a
+// process writes. And none if the folder is a link, or not this user's alone.
+const std::string &shared_dir() {
+    static const std::string dir = [] {
+        const char *e = getenv("X86SIM_A64_SAME_PAGES");
+        if ((e && atoi(e) == 0) || !(personality(0xffffffff) & ADDR_NO_RANDOMIZE)) return std::string();
+        const std::string d = jitcache_dir() + "/same";
+        struct stat st;
+        mkdir(d.c_str(), 0700);
+        return lstat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 022) ? d + "/" : std::string();
+    }();
+    return dir;
 }
-
-std::string run_dir(const std::string &prefix) { return prefix + "/private/var/run/"; }  // (emptied when the phone starts)
 }  // namespace
 
-// The phone's prefix; empty: nothing is shared here
-static const std::string &phone_prefix() {
-    static const std::string prefix = [] {
-        u64 key;
-        std::string p;
-        if (!same_pages_off() && (personality(0xffffffff) & ADDR_NO_RANDOMIZE)) library_data(&key, &p, false);  // (else its addresses are its own)
-        return p;
-    }();
-    return prefix;
-}
+bool shares_files() { return !shared_dir().empty(); }
 
-bool phone_files() { return !phone_prefix().empty(); }
+int open_shared(const std::string &name) { return shares_files() ? open((shared_dir() + name).c_str(), O_RDONLY | O_CLOEXEC) : -1; }
 
-int phone_file(const std::string &name) {
-    return phone_files() ? open((run_dir(phone_prefix()) + name).c_str(), O_RDONLY | O_CLOEXEC) : -1;
-}
-
-void publish_phone_file(const std::string &name, const void *bytes, size_t size) {
-    if (phone_files()) publish(run_dir(phone_prefix()) + name, [&](int fd) { return pwrite(fd, bytes, size, 0) == (ssize_t)size; });
+void publish_shared(const std::string &name, const void *bytes, size_t size) {
+    if (shares_files()) publish(shared_dir() + name, [&](int fd) { return pwrite(fd, bytes, size, 0) == (ssize_t)size; });
 }
 
 int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
-    if (!phone_files()) return -1;
+    if (!shares_files()) return -1;
     // launchd_sim and a few processes that load something more have other addresses in it: room for some versions, and an end to them
     for (int k = 0; k < 8; k++) {
-        const std::string file = "x86sim-" + name + "." + std::to_string(k);
-        int fd = phone_file(file);
+        const std::string file = name + "." + std::to_string(k);
+        int fd = open_shared(file);
         if (fd < 0) {
-            publish_phone_file(file, bytes.data(), bytes.size());
-            if ((fd = phone_file(file)) < 0) return -1;
+            publish_shared(file, bytes.data(), bytes.size());
+            if ((fd = open_shared(file)) < 0) return -1;
         }
         struct stat st;
         if (fstat(fd, &st) == 0 && (size_t)st.st_size == bytes.size()) {
@@ -249,14 +250,12 @@ void share_same_pages(bool constants) {
     // kernel's list says that none is left. And if the count changed meanwhile, a thread of the guest's may have taken the place of ours.
     const int ours = g_native_threads, others = other_threads();
     const bool alone = others == ours && g_native_threads == ours, quiet = others == 0;
-    if (same_pages_off() || (!constants && !alone)) return;
+    if (shared_dir().empty() || (!constants && !alone)) return;
     std::unique_lock l(g_cache_prot_mu, std::defer_lock);  // a guest's changes of protection hold it shared
     std::unique_lock text(g_text_patch_mu, std::defer_lock);
     if (constants) std::lock(l, text);
     u64 key;
-    std::string prefix;
-    std::vector<Mapping> maps = library_data(&key, &prefix, constants, alone, quiet);
-    if (prefix.empty()) return;
+    std::vector<Mapping> maps = library_data(&key, constants, alone, quiet);
     // Before the first page is shared, never after: where a file is mapped by then, a page given back comes back with the file's bytes
     if (!constants && quiet) drop_empty_pages(maps);
     const auto records = constants ? dyld_records() : std::pair<u64, u64>{};  // (also if they are not shared here: the first process writes their table)
@@ -270,7 +269,7 @@ void share_same_pages(bool constants) {
     snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
     // The first process may be one with other libraries than most. So what a file did not have goes into a next one; some versions, and an end
     for (int k = 0; k < 3; k++) {
-        const std::string path = run_dir(prefix) + "x86sim-same-pages." + hex + "." + std::to_string(k);
+        const std::string path = shared_dir() + "pages." + hex + "." + std::to_string(k);
         int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
             const std::vector<u64> pages = own_pages(maps);

@@ -156,8 +156,8 @@ code a process translated itself (such a link made the image page private). The 
 libarm64jit ends up the same in every process, as nothing is randomized: once set up, a process maps one copy of it over its own
 where the bytes are equal (`samepages.cpp`, `X86SIM_A64_SAME_PAGES=0`: not), 0.7 MB each. So do
 dyld_sim's records of the 460 libraries that CoreFoundation needs, 0.4 MB each: `dyldsim.cpp` gives them the same addresses in every
-process, from a table that the device's first process writes. The stub dylibs (`stubdylib.cpp`) are one file
-per device for the same reason.
+process, from a table that the first of them writes. The stub dylibs (`stubdylib.cpp`) are one file for the same reason. The files lie in
+`same/` in the runtime's cache dir, for all its devices, and go when a device starts while no other runs.
 
 ### Pre-translation (tools/launcher x86sim aot)
 

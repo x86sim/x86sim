@@ -432,7 +432,7 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 // cache's libraries, so every process has 0.4 MB of the same records, each at addresses of its own, and they point to each other. Here they
 // have the same addresses in every process, and share_same_pages() finds most pages equal (but for which libraries are initialized): 17 MB
 // in 52 programs of a phone at rest, for 1 ms at each start.
-// The phone's first process writes the table of them: CoreFoundation's record and all that it leads to. dyld_sim never frees a cache
+// The first process to find none writes the table of them, for all phones of the runtime: CoreFoundation's record and all that it leads to. dyld_sim never frees a cache
 // library's record, nor those of the stub dylibs, which libSystem needs. A library that is not in the table gets its record from
 // dyld_sim's allocator as before: the "bl malloc" in JustInTimeLoader::make reads as "svc #kDyldRecordSvc".
 // A dlopen handle is a record's address, and dyld_sim takes it only if its allocator owns that memory (APIs::validLoader, the one caller of
@@ -440,7 +440,7 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 bool g_place_records = false;
 namespace {
 constexpr u64 kRecordsMax = 1u << 20;
-constexpr char kRecordTable[] = "x86sim-loader-records.1";  // (another number with every change of RecordAt or of where the records are)
+constexpr char kRecordTable[] = "loader-records.1";  // (another number with every change of RecordAt or of where the records are)
 struct RecordAt { u64 mh; uint32_t size, off; };
 u64 g_record_call = 0, g_record_owned = 0, g_records = 0;
 bool g_placing = false;                 // new records may still get a place
@@ -471,14 +471,14 @@ void find_record_call(u64 slide) {
 }
 
 void open_records() {
-    if (!phone_files()) return;
+    if (!shares_files()) return;
     void *at = (void *)((u64)&fixed_data() - kRecordsMax);  // (free, between the host call stubs and that)
     void *p = mmap(at, kRecordsMax, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) return;
     if (p != at) { munmap(p, kRecordsMax); return; }
     prctl(0x53564d41 /* PR_SET_VMA */, 0 /* ANON_NAME */, (unsigned long)p, kRecordsMax, (unsigned long)"a64:records");
     g_records = (u64)p, g_placing = true;
-    const int fd = phone_file(kRecordTable);
+    const int fd = open_shared(kRecordTable);
     struct stat st;
     if (fd < 0) return;
     if (fstat(fd, &st) == 0) g_record_table.resize(st.st_size / sizeof(RecordAt));
@@ -524,7 +524,7 @@ void write_record_table() {
     uint32_t off = 0;
     for (RecordAt &r : found) r.off = off, off = (off + r.size + 15) & ~15u;
     std::sort(found.begin(), found.end(), [](const RecordAt &a, const RecordAt &b) { return a.mh < b.mh; });
-    if (!found.empty()) publish_phone_file(kRecordTable, found.data(), found.size() * sizeof(RecordAt));
+    if (!found.empty()) publish_shared(kRecordTable, found.data(), found.size() * sizeof(RecordAt));
 }
 }  // namespace
 
