@@ -226,6 +226,8 @@ static NSDictionary* location(NSDictionary* q) {
 	return @{ @"ok": @YES, @"points": @(pts.count) };
 }
 
+static NSDictionary* terminate(NSString* bid) { return ownParts() ? ownTerminate(bid) : bridgeTerminate(bid); }
+
 // x86Sim: simctl privacy, as CoreSimulatorBridge's privacy.m does it. q: {action: grant|revoke|reset, service, bundle}.
 // location / location-always: +[CLLocationManager setAuthorizationStatusByType:forBundleIdentifier:] (locationd keeps
 // it in clients.plist; entitlement com.apple.locationd.authorizeapplications); the TCC services (calendar, contacts,
@@ -272,6 +274,21 @@ static NSDictionary* privacy(NSDictionary* q) {
 			int (*resetAll)(CFStringRef) = h ? dlsym(h, "TCCAccessReset") : NULL;
 			if ((!setf && !setOpts) || !resetf || !resetAll) return @{ @"ok": @NO, @"error": @"no TCC SPI (TCCAccessSetForBundleId)" };
 			CFStringRef k = (__bridge CFStringRef)tcc[s];
+#if !TARGET_OS_OSX
+			// tccd ends the apps whose access changes: the one it sets, on a reset those with a record (not for Siri; macOS's
+			// ends none). A launch right behind came while FrontBoard still ended the app and started nothing. Ended here as
+			// simctl terminate does it, they are gone when this answers.
+			NSArray* ends = bid ? @[ bid ] : @[];
+			if (reset) {
+				NSMutableArray* known = [NSMutableArray array];   // (allowed, then denied)
+				for (NSString* f in @[ @"TCCAccessCopyBundleIdentifiersForService", @"TCCAccessCopyBundleIdentifiersDisabledForService" ]) {
+					CFArrayRef (*ids)(CFStringRef) = dlsym(h, f.UTF8String);
+					[known addObjectsFromArray:CFBridgingRelease(ids ? ids(k) : NULL) ?: @[]];
+				}
+				ends = !bid ? known : [known containsObject:bid] ? ends : @[];
+			}
+			if (![s isEqual:@"siri"]) for (NSString* b in ends) terminate(b);
+#endif
 			int ok;
 			if (reset) {
 				ok = bid ? resetf(k, (__bridge CFStringRef)bid) : resetAll(k);
@@ -363,7 +380,7 @@ static void request(NSString* rest) {
 		answer(rid, r);
 	};
 	// (location and devctl.m's settings keep objects that belong to the loop's thread)
-	NSArray* waits = @[ @"launch", @"terminate", @"container", @"listapps", @"push", @"openurl", @"addmedia", @"bridge" ];
+	NSArray* waits = @[ @"launch", @"terminate", @"container", @"listapps", @"push", @"openurl", @"addmedia", @"bridge", @"privacy" ];
 	if ([waits containsObject:q[@"cmd"] ?: @""]) offLoop(handle); else handle();
 }
 
@@ -372,7 +389,7 @@ static NSDictionary* dispatchRequest(NSDictionary* q) {
 	NSDictionary* r;
 	BOOL own = ownParts();
 	if ([c isEqual:@"launch"]) r = own ? ownLaunch(q) : bridgeLaunch(q);
-	else if ([c isEqual:@"terminate"]) r = own ? ownTerminate(q[@"bundle"]) : bridgeTerminate(q[@"bundle"]);
+	else if ([c isEqual:@"terminate"]) r = terminate(q[@"bundle"]);
 	else if ([c isEqual:@"container"]) r = own ? ownContainer(q[@"bundle"]) : bridgeContainer(q[@"bundle"]);
 	else if ([c isEqual:@"listapps"]) r = own ? ownListApps() : bridgeListApps();
 	else if ([c isEqual:@"push"]) r = own ? ownPush(q[@"bundle"], q[@"payload"]) : bridgePush(q[@"bundle"], q[@"payload"]);
