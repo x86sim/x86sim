@@ -3,7 +3,7 @@
   "features": [
     {"id": "wallpaper", "title": "Wallpaper", "default": false,
      "desc": "The live lock and home screen wallpaper (PosterBoard; also StandBy's blurred widget backdrop). Off by default: a still picture instead.",
-     "tech": "PosterBoard and the MercuryPoster extension (the live lock and home wallpaper). Off: SpringBoard shows its last saved wallpaper snapshot (static; black on a new device).",
+     "tech": "PosterBoard and the MercuryPoster extension (the live lock and home wallpaper). Off: the Home Screen shows a still of it, made anew after a wake, a rotation and a light / dark change, and the extension runs only for those.",
      "jobs": ["com.apple.PosterBoard"],
      "chunks": ["PosterBoard", "MercuryPoster"], "cost_mb": 207, "when": "boot"},
     {"id": "spotlight", "title": "Search", "default": true,

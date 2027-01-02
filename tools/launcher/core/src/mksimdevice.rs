@@ -938,6 +938,10 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // a boot without PosterBoard, the live wallpaper's feature: the Home Screen's still instead (libsimshim's simshim_wallpaper.c)
+    if !jobs.iter().any(|j| j == "com.apple.PosterBoard") {
+        child.put("X86SIM_WALLPAPER_STILL", "1".into());
+    }
     // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
     // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
     if crate::features::load(&dev).enabled("haptics") {
