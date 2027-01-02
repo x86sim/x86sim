@@ -4,8 +4,10 @@
 // SetConfiguration posts an error. There is no capture daemon to stand in for (no mediaserverd / cameracaptured in the
 // runtime): AVFoundation's capture classes talk to these two in-process Fig objects only, through notifications on the
 // local CMNotificationCenter. So this replaces the two at that boundary and leaves AVFoundation as Apple ships it:
-//   - -[FigCaptureSourceManager copySourcesWithType:] returns a back and a front camera (Fig sources of our own class,
-//     with FigCaptureSourceAttributes and FigCaptureSourceVideoFormats built from dictionaries as on a device);
+//   - -[FigCaptureSourceManager copySourcesWithType:] (iOS 27+) or +[AVCaptureFigVideoDevice _newFigCaptureSources]
+//     (iOS 26.5) returns a back and a front camera (Fig sources of our own class, with attributes and
+//     FigCaptureSourceVideoFormats built from dictionaries as on a device), with AVCaptureDevice /
+//     AVCaptureDeviceDiscoverySession fallbacks when AVFCapture filters them out;
 //   - the simulator session's vtable (one object class, found through FigCaptureSessionCreate) gets our SetConfiguration,
 //     StartRunning, StopRunning, still image and section property entries, which run a session whose configuration names
 //     our sources (any other configuration still goes to Apple's), and post what AVFCapture waits for: configuration
@@ -445,11 +447,15 @@ static CFTypeRef make_source(int position)
 		@"FocalLength" : @6.86f,
 		@"LensAperture" : @1.78f,
 		@"AvailableNonObjectDetectionMetadataIdentifiers" : @[@"mdta/com.apple.quicktime.detected-machine-readable-code.QR"],
+		@"AvailableMetadataKeyGroups" : @{@"MetadataGroup-MRC" : @[@"mdta/com.apple.quicktime.detected-machine-readable-code.QR"]},
 	};
 	X86SimCamSource* s = [X86SimCamSource new];
 	s.position = position;
 	s.uniqueID = uid;
-	s.attributes = ((id (*)(id, SEL, id)) objc_msgSend)([objc_getClass("FigCaptureSourceAttributes") alloc], sel_registerName("initWithAttributesDictionary:"), attrs);
+	Class attrCls = objc_getClass("FigCaptureSourceAttributes");
+	s.attributes = attrCls
+		? ((id (*)(id, SEL, id)) objc_msgSend)([attrCls alloc], sel_registerName("initWithAttributesDictionary:"), attrs)
+		: attrs;
 	s.formats = make_formats(position);
 	s.props = [NSMutableDictionary dictionary];
 	CFTypeRef obj = NULL;
@@ -471,27 +477,44 @@ static X86SimCamSource* our_source(id src)
 	return nil;
 }
 
+static NSArray* virtual_sources(void)
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSMutableArray* a = [NSMutableArray array];
+		for (int pos = 1; pos <= 2; pos++) {
+			CFTypeRef s = make_source(pos);
+			if (s)
+				[a addObject:CFBridgingRelease(s)];
+		}
+		g_sources = a;
+	});
+	return g_sources;
+}
+
 typedef id (*CopySourcesFn)(id, SEL, int) NS_RETURNS_RETAINED;
 static CopySourcesFn orig_copySources;
 // copySourcesWithType: hands its caller a retained array (the copy family)
 static id hook_copySources(id self, SEL sel, int type) NS_RETURNS_RETAINED;
 static id hook_copySources(id self, SEL sel, int type)
 {
-	static dispatch_once_t once;
 	if (type == 1 && cam_on()) {
-		dispatch_once(&once, ^{
-			NSMutableArray* a = [NSMutableArray array];
-			for (int pos = 1; pos <= 2; pos++) {
-				CFTypeRef s = make_source(pos);
-				if (s)
-					[a addObject:CFBridgingRelease(s)];
-			}
-			g_sources = a;
-		});
 		// copy: the caller owns the result
-		return [g_sources copy];
+		return [virtual_sources() copy];
 	}
 	return orig_copySources(self, sel, type);
+}
+
+typedef id (*NewSourcesFn)(id, SEL) NS_RETURNS_RETAINED;
+static NewSourcesFn orig_newSources;
+// iOS 26.5 (before FigCaptureSourceManager): +[AVCaptureFigVideoDevice _newFigCaptureSources] calls
+// FigCaptureSourceCopySources(1) and returns a retained array (the new family)
+static id hook_newSources(id self, SEL sel) NS_RETURNS_RETAINED;
+static id hook_newSources(id self, SEL sel)
+{
+	if (cam_on())
+		return [virtual_sources() copy];
+	return orig_newSources(self, sel);
 }
 
 // ---- frames from the host
@@ -1717,6 +1740,104 @@ static void patch_picker(void)
 	swizzle(k, "availableCaptureModesForCameraDevice:", (IMP) hook_captureModes, YES);
 }
 
+// ---- AVCaptureDevice / AVCaptureDeviceDiscoverySession fallback (iOS 26.5 + expo-camera):
+// When AVFoundation's built-in discovery (AVGestalt / legacy device filtering) still returns nil/empty for video
+// while a virtual camera source is active, return the genuine AVCaptureFigVideoDevice instances backed by our
+// FigCaptureSources. Pure pass-through whenever AVFoundation already returned a device or the camera is off.
+
+static NSArray* virtual_video_devices(NSInteger position)
+{
+	Class figDev = objc_getClass("AVCaptureFigVideoDevice");
+	SEL sDevs = sel_registerName("_devices");
+	NSArray* all = figDev && [figDev respondsToSelector:sDevs] ? ((id (*)(id, SEL)) objc_msgSend)(figDev, sDevs) : nil;
+	if (!all.count)
+		return @[];
+	if (position == 0) // AVCaptureDevicePositionUnspecified
+		return all;
+	NSMutableArray* out = [NSMutableArray array];
+	for (id dev in all) {
+		if (msg_ll(dev, "position") == position)
+			[out addObject:dev];
+	}
+	return out;
+}
+
+static BOOL is_video_media_type(id mediaType)
+{
+	return [mediaType isKindOfClass:[NSString class]] && [(NSString*) mediaType isEqualToString:@"vide"];
+}
+
+static BOOL is_wide_device_type(id deviceType)
+{
+	return [deviceType isKindOfClass:[NSString class]] && [(NSString*) deviceType isEqualToString:@"AVCaptureDeviceTypeBuiltInWideAngleCamera"];
+}
+
+static id (*orig_defaultDevice)(id, SEL, id);
+static id hook_defaultDevice(id self, SEL sel, id mediaType)
+{
+	id d = orig_defaultDevice(self, sel, mediaType);
+	if (d || !is_video_media_type(mediaType) || !cam_on())
+		return d;
+	return [virtual_video_devices(1) firstObject] ?: [virtual_video_devices(0) firstObject];
+}
+
+static id (*orig_defaultDeviceForType)(id, SEL, id, id, NSInteger);
+static id hook_defaultDeviceForType(id self, SEL sel, id deviceType, id mediaType, NSInteger position)
+{
+	id d = orig_defaultDeviceForType(self, sel, deviceType, mediaType, position);
+	if (d || !cam_on())
+		return d;
+	if (mediaType && !is_video_media_type(mediaType))
+		return nil;
+	if (deviceType && !is_wide_device_type(deviceType))
+		return nil;
+	return [virtual_video_devices(position) firstObject];
+}
+
+static NSArray* (*orig_discoveryDevices)(id, SEL);
+static NSArray* hook_discoveryDevices(id self, SEL sel)
+{
+	NSArray* d = orig_discoveryDevices(self, sel);
+	if (d.count || !cam_on())
+		return d;
+	Class cls = object_getClass(self);
+	Ivar typesIv = class_getInstanceVariable(cls, "_deviceTypes");
+	Ivar mediaIv = class_getInstanceVariable(cls, "_mediaType");
+	Ivar posIv = class_getInstanceVariable(cls, "_position");
+	if (!typesIv || !mediaIv)
+		return d;
+	id mediaType = object_getIvar(self, mediaIv);
+	if (mediaType && !is_video_media_type(mediaType))
+		return d;
+	NSArray* types = object_getIvar(self, typesIv);
+	BOOL wantsWide = NO;
+	for (id t in types) {
+		if (is_wide_device_type(t)) {
+			wantsWide = YES;
+			break;
+		}
+	}
+	if (!wantsWide)
+		return d;
+	NSInteger pos = posIv ? *(const NSInteger*) ((const char*) (__bridge const void*) self + ivar_getOffset(posIv)) : 0;
+	NSArray* v = virtual_video_devices(pos);
+	return v.count ? v : d;
+}
+
+static void patch_device_discovery(void)
+{
+	Class dev = objc_getClass("AVCaptureDevice");
+	if (dev) {
+		if (class_getClassMethod(dev, sel_registerName("defaultDeviceWithMediaType:")))
+			orig_defaultDevice = (id (*)(id, SEL, id)) swizzle(dev, "defaultDeviceWithMediaType:", (IMP) hook_defaultDevice, YES);
+		if (class_getClassMethod(dev, sel_registerName("defaultDeviceWithDeviceType:mediaType:position:")))
+			orig_defaultDeviceForType = (id (*)(id, SEL, id, id, NSInteger)) swizzle(dev, "defaultDeviceWithDeviceType:mediaType:position:", (IMP) hook_defaultDeviceForType, YES);
+	}
+	Class disc = objc_getClass("AVCaptureDeviceDiscoverySession");
+	if (disc && class_getInstanceMethod(disc, sel_registerName("devices")))
+		orig_discoveryDevices = (NSArray* (*)(id, SEL)) swizzle(disc, "devices", (IMP) hook_discoveryDevices, NO);
+}
+
 __attribute__((constructor)) static void simcam_init(void)
 {
 	const char* l = getenv("X86SIM_CAMERA_LOG");
@@ -1729,9 +1850,21 @@ __attribute__((constructor)) static void simcam_init(void)
 	g_lock = [NSObject new];
 	g_sessions = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
 	Class mgr = objc_getClass("FigCaptureSourceManager");
-	if (!mgr || !patch_session_class())
+	Class figDev = mgr ? Nil : objc_getClass("AVCaptureFigVideoDevice");
+	if (!mgr && !figDev) {
+		dlopen("/System/Library/PrivateFrameworks/AVFCapture.framework/AVFCapture", RTLD_NOW);
+		figDev = objc_getClass("AVCaptureFigVideoDevice");
+	}
+	if ((!mgr && !figDev) || !patch_session_class())
 		return;
-	orig_copySources = (CopySourcesFn) swizzle(mgr, "copySourcesWithType:", (IMP) hook_copySources, NO);
+	if (mgr) {
+		orig_copySources = (CopySourcesFn) swizzle(mgr, "copySourcesWithType:", (IMP) hook_copySources, NO);
+	} else {
+		orig_newSources = (NewSourcesFn) swizzle(figDev, "_newFigCaptureSources", (IMP) hook_newSources, YES);
+		if (!orig_newSources)
+			return;
+	}
+	patch_device_discovery();
 	Class photo = objc_getClass("AVCapturePhoto");
 	if (photo) {
 		orig_fileData = (id (*)(id, SEL)) swizzle(photo, "fileDataRepresentation", (IMP) hook_fileData, NO);
@@ -1743,5 +1876,5 @@ __attribute__((constructor)) static void simcam_init(void)
 	if (mrc)
 		orig_mrc = (id (*)(id, SEL, id, id)) swizzle(mrc, "machineReadableCodeObjectWithFigEmbeddedCaptureDeviceMachineReadableCodeDictionary:input:", (IMP) hook_mrc, YES);
 	patch_picker();
-	LOG("ready (frames from %s)", g_socket);
+	LOG("ready (frames from %s, discovery via %s)", g_socket, mgr ? "FigCaptureSourceManager" : "AVCaptureFigVideoDevice");
 }

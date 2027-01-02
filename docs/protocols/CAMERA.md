@@ -31,7 +31,12 @@ simulator behaviour. iOS only (iPhone and iPad).
 With the feature on, the boot also starts the frame server, `x86sim ctl simcam SOCKET DEVICE` (`simcam.sock` in the
 phone's sockets dir, `rundir::sockets`; its log `<state>/simcam.log`); it is idle until a capture session runs.
 libsimcam checks the session class it patches (`FigCaptureSession`'s base class version 2 or later, its own version 1)
-and leaves CMCapture alone, with a line on stderr, when the runtime's differs (iOS 26.5's does: no virtual camera there).
+and leaves CMCapture alone, with a line on stderr, when the runtime's differs. On iOS 27+ it hooks
+`-[FigCaptureSourceManager copySourcesWithType:]` (with `FigCaptureSourceAttributes`); on iOS 26.5, where
+`FigCaptureSourceManager` and `FigCaptureSourceAttributes` do not exist, it hooks
+`+[AVCaptureFigVideoDevice _newFigCaptureSources]` with plain dictionary attributes and installs pass-through fallbacks
+on `AVCaptureDevice` (`defaultDeviceWithMediaType:`, `defaultDeviceWithDeviceType:mediaType:position:`) and
+`-[AVCaptureDeviceDiscoverySession devices]` so apps such as `expo-camera` discover the virtual cameras seamlessly.
 
 ## The source
 
@@ -51,8 +56,9 @@ its extension); anything else ffmpeg reads is a video, looped.
 One connection per request. The guest writes one line:
 
 - `x86C 1 info`: the answer is `on DESCRIPTION` or `off`. libsimcam asks at each device discovery
-  (`-[FigCaptureSourceManager copySourcesWithType:]`); `off` lists no camera. An app lists cameras once, so one started
-  while the camera was off needs a relaunch.
+  (`-[FigCaptureSourceManager copySourcesWithType:]` on iOS 27+ or `+[AVCaptureFigVideoDevice _newFigCaptureSources]`
+  on iOS 26.5); `off` lists no camera. An app lists cameras once, so one started while the camera was off needs a
+  relaunch.
 - `x86C 1 stream W H FOURCC FPS back|front ROT MIRROR`: the answer is `ok W H FOURCC FPS`, `off` or `err MESSAGE`.
   FOURCC is `420v`, `420f` or `BGRA`; ROT the buffers' turn from the sensor's, degrees clockwise (the video data
   output connection's `videoRotationAngle`), MIRROR 0 or 1. W and H are made even and kept within 16-4096, FPS
