@@ -1536,8 +1536,15 @@ fn settle_last_build(p: &Paths, man: &mut Manifest) -> Result<()> {
     if std::fs::read_to_string(&mark)? == host_boot() {
         sync_fs(&std::fs::File::open(&mark)?)?;
     } else {
+        // the files go, not only the new records: a library built again under its key has the file name it had, and the manifest may
+        // still have its old record
+        for e in std::fs::read_dir(p.chunks()).into_iter().flatten().flatten() {
+            if crate::fsx::mtime_secs(&e.path()).is_some_and(|t| t + 1.0 >= since) {
+                std::fs::remove_file(e.path())?;
+            }
+        }
         let mut lost = 0;
-        for r in man.chunks.values_mut().filter(|r| r.file.is_some() && r.built_at as f64 + 1.0 >= since) {
+        for r in man.chunks.values_mut().filter(|r| r.file.as_ref().is_some_and(|f| !p.chunks().join(f).exists())) {
             r.key.clear();
             lost += 1;
         }
@@ -2754,15 +2761,23 @@ mod tests {
     fn chunks_of_a_build_the_host_went_down_in_are_built_again() {
         let t = crate::dev::testutil::tmp("host-went-down");
         let p = Paths::new(&t.join("jc"));
-        std::fs::create_dir_all(&p.aot).unwrap();
-        let rec = |built_at| ChunkRec { key: "k".into(), file: Some("f".into()), built_at, ..Default::default() };
-        let built = |now| Manifest { chunks: [("old".to_string(), rec(now - 1000)), ("new".to_string(), rec(now))].into(), ..Default::default() };
-        let keys = |m: &Manifest| [m.chunks["old"].key.clone(), m.chunks["new"].key.clone()];
-        for (boot, want) in [(host_boot(), ["k", "k"]), ("another boot".into(), ["k", ""])] {
+        std::fs::create_dir_all(p.chunks()).unwrap();
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        // "again": built again under its key, and the host went down before the manifest had the new record
+        for (boot, want) in [(host_boot(), [true; 3]), ("another boot".into(), [true, false, false])] {
             std::fs::write(build_mark(&p), boot).unwrap();
-            let mut man = built(crate::now_s()); // (after the mark, as a build's chunks are)
+            let mut man = Manifest::default();
+            for (name, old_record, old_file) in [("old", true, true), ("new", false, false), ("again", true, false)] {
+                let f = std::fs::File::create(p.chunks().join(name)).unwrap();
+                if old_file {
+                    f.set_modified(before).unwrap();
+                }
+                let built_at = crate::now_s() - if old_record { 1000 } else { 0 };
+                man.chunks.insert(name.into(), ChunkRec { key: "k".into(), file: Some(name.into()), built_at, ..Default::default() });
+            }
             settle_last_build(&p, &mut man).unwrap();
-            assert_eq!(keys(&man), want);
+            assert_eq!(["old", "new", "again"].map(|n| man.chunks[n].key == "k"), want);
+            assert_eq!(["old", "new", "again"].map(|n| p.chunks().join(n).exists()), want);
             assert!(!build_mark(&p).exists());
         }
     }
