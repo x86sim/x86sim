@@ -606,7 +606,8 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
   descriptor pools to trim; NVIDIA's command memory stayed at 21 MB through a boot and nine apps).
 - **x86Sim's runtime addition**: `Device::forget_idle_contents`, called by mtlvk's trim thread every
   `MTLVK_TRIM_EVERY` s for contents unused `MTLVK_PIPELINE_IDLE` s (default 300) that no live state holds (an ended
-  app's pipelines).
+  app's pipelines). `Device::forget_idle_pipeline_cache`: the same thread takes the full parts of the pipeline cache
+  (up to 256 MB) out of memory once no pipeline was made from them for a minute; the next that needs one reads its file.
 - **Gaps**: kernels past the runtime's stage bound need a helper process (`serve_stage`) mtlvk does not run yet: such
   a compute pipeline fails and its dispatches are skipped (none met on the Duo's boot and nine apps). `MTLVK_MEMSTATS`
   prints the runtime's `Gauges` in place of the old spare counts and pipeline census.
