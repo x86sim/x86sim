@@ -355,9 +355,8 @@ static unsigned long long recorded_hash(const std::string &path, unsigned long l
 }
 
 void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
-    // Speed 7: FastDispatch table per process: 256K entries (4 MB) for apps and backboardd, whose hot sets need it;
-    // 64K (1 MB) for daemons. With 16K a phone's first minute took 1.7 s more CPU (32 instead of 30), and held as much after
-    // it, as idle processes give their tables back. X86SIM_A64_FD_ENTRIES=n overrides.
+    // Speed 7: the most that a process's FastDispatch table grows to (it starts with one page): 256K entries (4 MB) for apps and
+    // backboardd, whose hot sets need it; 64K (1 MB) for daemons. X86SIM_A64_FD_ENTRIES=n overrides.
     {
         const char *b = strrchr(exe.c_str(), '/');
         size_t n = exe.find(".app/") != std::string::npos || (b && !strcmp(b + 1, "backboardd")) ? 0x40000 : 0x10000;

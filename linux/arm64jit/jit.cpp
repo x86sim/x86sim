@@ -1265,6 +1265,11 @@ void drop_interpreted_counts() {
     if (shared_translations() && g_shared_code) Dynarmic::A64::Jit::DropInterpretedCounts(*g_shared_code);
 }
 
+// An idle process: the fast dispatch table is a cache of block lookups, what runs next fills it again.
+void drop_fast_dispatch() {
+    if (shared_translations() && g_shared_code) Dynarmic::A64::Jit::DropFastDispatch(*g_shared_code);
+}
+
 // Called from host.cpp memlog_once (the periodic MEMLOG thread; with_save: the SIGUSR1 thread). Any thread.
 void memlog_shared_stats(bool with_save) {
     // g_shared_code is set when the first GuestThread's Jit is made, so a thread with a GuestThread always has it
