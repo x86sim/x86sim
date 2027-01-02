@@ -53,7 +53,7 @@ pub(super) struct Parked {
     /// the indices of the textures that are away
     pub(super) kept: HashMap<u64, (IndexClass, u32)>,
     /// the memories of the objects that a command named while they were away
-    missed: RefCell<HashSet<File>>,
+    pub(super) missed: RefCell<HashSet<File>>,
     /// the buffers behind the VRAM textures the command buffer being committed looked up
     pub(super) used: RefCell<HashSet<u64>>,
 }
@@ -125,6 +125,20 @@ impl State {
         }
     }
 
+    /// Notes every surface away that the command buffer `p` names: its encoding stopped at the first one.
+    pub(super) fn miss_all(&self, p: &[u8]) {
+        for w in p.windows(8).step_by(4) {
+            self.missed(u64::from_le_bytes(w.try_into().unwrap()));
+        }
+    }
+
+    /// A new buffer comes over a memory that is away: what was over it is made again first, so they share one VRAM texture.
+    pub(super) fn bring_back_file(&mut self, fd: RawFd) {
+        if let Some(st) = stat_of(fd).filter(|_| !self.parked.away.is_empty()) {
+            self.unpark((st.st_dev as u64, st.st_ino as u64));
+        }
+    }
+
     /// Makes the surfaces again that a request other than a command buffer names: in its first two words.
     pub(super) fn bring_back_named(&mut self, p: &[u8]) {
         if self.parked.of.is_empty() {
@@ -138,13 +152,20 @@ impl State {
 
     /// An object is deleted: whether it was away, and is now forgotten.
     pub(super) fn forget_parked(&mut self, id: u64) -> bool {
-        self.parked.made.remove(&id);
+        let made = self.parked.made.remove(&id);
         let Some(file) = self.parked.of.remove(&id) else { return false };
-        if let Some((class, i)) = self.parked.kept.remove(&id) {
-            release_index(class, i);
-        }
+        let kept = self.parked.kept.remove(&id);
         if let Some(away) = self.parked.away.get_mut(&file) {
             away.texs.remove(&id);
+            // textures over one surface share its VRAM texture, and so its index: the next one of them keeps it
+            let heir = away.texs.iter().find(|t| made.as_ref().is_some_and(|m| self.parked.made[t].resource == m.resource));
+            match (kept, heir) {
+                (Some(index), Some(&heir)) => {
+                    self.parked.kept.insert(heir, index);
+                }
+                (Some((class, i)), None) => release_index(class, i),
+                (None, _) => {}
+            }
             away.bufs.retain(|b| b.0 != id);
             if away.texs.is_empty() && away.bufs.is_empty() {
                 self.parked.away.remove(&file);
@@ -187,24 +208,13 @@ impl State {
             let known = |id: &u64| texs.contains(id);
             let only_surfaces = bufs.iter().all(|b| texs.iter().any(|t| self.parked.made[t].parent == b.0))
                 && texs.iter().all(|t| over(self.parked.made[t].parent) || known(&self.parked.made[t].parent))
-                && self.over.iter().filter(|(_, &b)| over(b)).all(|(id, _)| known(id))
+                && self.over.iter().filter(|(_, o)| over(o.buf)).all(|(id, _)| known(id))
                 && self.proxies.iter().filter(|(_, p)| over(p.buf_id)).all(|(id, _)| known(id))
                 && self.proxy_views.iter().filter(|(_, root)| known(root)).all(|(id, _)| known(id));
             if !only_surfaces {
                 return Park::Used;
             }
-            for &id in &texs {
-                let shared = self.proxies.get(&id).and_then(|p| p.key).and_then(|k| self.shared_vram.get_mut(&k)).and_then(|v| v.index.take());
-                if let Some(index) = shared.or_else(|| self.idx.remove(&id)) {
-                    self.parked.kept.insert(id, index);
-                }
-            }
-            for &id in texs.iter().rev() {
-                self.drop_object(id);
-            }
-            for &(id, ..) in &bufs {
-                self.drop_object(id);
-            }
+            self.let_go(&bufs, &texs);
             self.parked.of.extend(texs.iter().copied().chain(bufs.iter().map(|b| b.0)).map(|id| (id, file)));
             // (some of it can be away already: another program opened the surface since)
             let away = self.parked.away.entry(file).or_insert_with(|| Away { fd, bufs: Vec::new(), texs: Default::default() });
@@ -231,30 +241,65 @@ impl State {
         parked
     }
 
-    /// Makes everything over a surface's memory again, from the messages that made it.
+    /// Drops what there is of these buffers and textures; an index a texture has is kept for it.
+    fn let_go(&mut self, bufs: &[(u64, u64, u64)], texs: &std::collections::BTreeSet<u64>) {
+        for &id in texs {
+            let shared = self.proxies.get(&id).and_then(|p| p.key).and_then(|k| self.shared_vram.get_mut(&k)).and_then(|v| v.index.take());
+            if let Some(index) = shared.or_else(|| self.idx.remove(&id)) {
+                self.parked.kept.insert(id, index);
+            }
+        }
+        for &id in texs.iter().rev() {
+            self.drop_object(id);
+        }
+        for &(id, ..) in bufs {
+            self.drop_object(id);
+        }
+    }
+
+    /// Makes everything over a surface's memory again. If that fails it stays away, all of it: the next use tries again.
     fn unpark(&mut self, file: File) {
         let Some(away) = self.parked.away.remove(&file) else { return };
-        for (id, length, off) in away.bufs {
-            self.parked.of.remove(&id);
-            let made = away.fd.try_clone().map_err(err("the surface's memory")).and_then(|fd| self.buf_new(id, length, 0, off, Some(fd), true));
-            if let Err(e) = made {
-                eprintln!("mtlvk: buffer {id:#x} of a surface, again: {e}");
+        let t = std::time::Instant::now();
+        let ids: Vec<u64> = away.texs.iter().copied().chain(away.bufs.iter().map(|b| b.0)).collect();
+        for id in &ids {
+            self.parked.of.remove(id);
+        }
+        match self.make_again(&away) {
+            Ok(()) if *TIMING || self.log => {
+                let kb = away.bufs.iter().map(|b| b.1).sum::<u64>() >> 10;
+                eprintln!("mtlvk: a surface made again: {} buffer(s), {kb} KB, {} texture(s), {:.1} ms", away.bufs.len(), away.texs.len(), t.elapsed().as_secs_f64() * 1000.0);
             }
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("mtlvk: a surface is away and could not be made again: {e}");
+                self.let_go(&away.bufs, &away.texs);
+                self.parked.of.extend(ids.iter().map(|&id| (id, file)));
+                self.parked.away.insert(file, away);
+            }
+        }
+    }
+
+    /// The buffers, then the textures from the messages that made them.
+    fn make_again(&mut self, away: &Away) -> Res<()> {
+        for &(id, length, off) in &away.bufs {
+            let fd = away.fd.try_clone().map_err(err("the surface's memory"))?;
+            self.buf_new(id, length, 0, off, Some(fd), true).map_err(|e| format!("buffer {id:#x}: {e}"))?;
             self.gpu_written.borrow_mut().insert(id);
         }
-        for id in away.texs {
-            self.parked.of.remove(&id);
+        for &id in &away.texs {
             let Some(m) = self.parked.made.remove(&id) else { continue };
             let mut r = Rd::new(&m.message);
             r.bytes(16);
             let made = if m.op == TEX_VIEW { self.tex_view(id, m.parent, &mut r) } else { self.tex_new_buf(id, m.parent, &mut r) };
-            match made {
-                Ok(resource) if resource == m.resource => {}
-                Ok(resource) => eprintln!("mtlvk: texture {id:#x} of a surface, again: resource id {resource:#x}, not {:#x}", m.resource),
-                Err(e) => eprintln!("mtlvk: texture {id:#x} of a surface, again: {e}"),
-            }
+            let before = m.resource;
             self.parked.made.insert(id, m);
+            let resource = made.map_err(|e| format!("texture {id:#x}: {e}"))?;
+            if resource != before {
+                eprintln!("mtlvk: texture {id:#x} of a surface, again: resource id {resource:#x}, not {before:#x}");
+            }
         }
+        Ok(())
     }
 }
 
@@ -435,4 +480,163 @@ pub(super) fn selftest(device: &Device) -> Res<()> {
     unsafe { libc::munmap(guest.cast(), LEN) };
     println!("parked surfaces: free after {gone:.1} ms; a frame {warm:.1} ms, the one that makes the surface again {again:.1} ms, the next {next:.1} ms");
     Ok(())
+}
+
+/// More than one surface away, and what can happen to a surface's textures while it is: each of these went wrong once.
+pub(super) fn selftest_several(device: &Device) -> Res<()> {
+    const N: u64 = 1024;
+    const ROW: u64 = N * 4;
+    const LEN: u64 = ROW * N;
+    const RED: u32 = 0xffff0000;
+    const GREEN: u32 = 0xff00ff00;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let tx = Mutex::new(tx);
+    let mut s = State::new(
+        device.clone(),
+        Arc::new(move |_, _, p| {
+            let _ = tx.lock().unwrap().send(p);
+        }),
+    )?;
+    s.handle(HELLO, &2u32.to_le_bytes(), None);
+    s.handle(QUEUE_NEW, &1u64.to_le_bytes(), None);
+    let memory = || -> Res<OwnedFd> {
+        // SAFETY: plain syscalls on a descriptor of our own.
+        unsafe {
+            let fd = libc::memfd_create(c"park".as_ptr(), libc::MFD_ALLOW_SEALING);
+            if fd < 0 || libc::ftruncate(fd, LEN as i64) != 0 {
+                return Err("several parked surfaces: no memory".into());
+            }
+            libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK);
+            Ok(OwnedFd::from_raw_fd(fd))
+        }
+    };
+    let buffer = |s: &mut State, id: u64, fd: Option<&OwnedFd>| {
+        let mut w = Wr::default();
+        w.u64(id).u64(LEN).u64(0).u64(0).u32(fd.is_some() as u32).u32(fd.is_some() as u32);
+        s.handle(BUF_NEW, &w.0, fd.and_then(|f| f.try_clone().ok()));
+    };
+    // a texture over the surface, with a buffer of its own: its resource id
+    let texture = |s: &mut State, id: u64, fd: &OwnedFd| -> u64 {
+        buffer(s, id + 0x1000, Some(fd));
+        let mut w = Wr::default();
+        w.u64(id).u64(id + 0x1000).u32(2).u32(80).u64(N).u64(N).u64(1).u32(1).u32(1).u64(1).u64(0).u64(5).u32(0x05040302).u32(1);
+        w.u64(0).u64(ROW).u32(1).u32(0);
+        s.handle(TEX_NEW_BUF, &w.0, None).map_or(0, |a| Rd::new(&a[8..]).u64())
+    };
+    // the command buffer's status: 4 completed
+    let commit = |s: &mut State, cmds: &[(u32, Vec<u8>)]| -> u32 {
+        let mut w = Wr::default();
+        w.u64(1).u64(9).u32(cmds.len() as u32).u32(0);
+        for (k, d) in cmds {
+            w.u32(*k).u32(d.len() as u32).bytes(d);
+        }
+        s.handle(CB_COMMIT, &w.0, None);
+        rx.recv_timeout(std::time::Duration::from_secs(30)).map_or(0, |p| Rd::new(&p[8..]).u32())
+    };
+    let clear = |t: u64, color: u32| -> Vec<(u32, Vec<u8>)> {
+        let c = [16, 8, 0, 24].map(|shift| f64::from((color >> shift) & 255) / 255.0);
+        let mut p = Wr::default();
+        for i in 0..MAX_COLOR + 2 {
+            let (t, load, store) = if i == 0 { (t, 2, 1) } else { (0, 0, 0) };
+            p.u64(t).u32(0).u32(0).u32(0).u32(load).u32(store).u32(0).f64(c[0]).f64(c[1]).f64(c[2]).f64(c[3]).u64(0).u32(0).u32(0);
+        }
+        p.u64(N).u64(N).u64(0).u64(1);
+        vec![(C_RENDER_PASS, p.0), (C_RE_END, vec![])]
+    };
+    let copy = |t: u64, to: u64| -> (u32, Vec<u8>) {
+        let mut c = Wr::default();
+        c.u64(t).u32(0).u32(0).u64(0).u64(0).u64(0).u64(N).u64(N).u64(1).u64(to).u64(0).u64(ROW).u64(LEN);
+        (C_COPY_TB, c.0)
+    };
+    let texel = |s: &State, b: u64| match s.objs.get(&b) {
+        // SAFETY: the buffer's first texel, after the command buffer that wrote it.
+        Some(Obj::Buf(b)) => b.contents().map_or(1, |c| unsafe { std::ptr::read_unaligned(c.as_ptr() as *const u32) }),
+        _ => 1,
+    };
+    let purge = |s: &mut State, fd: &OwnedFd| -> Res<()> {
+        let mut w = Wr::default();
+        w.u64(0).u64(LEN);
+        for _ in 0..5000 {
+            match s.handle(SURF_PARK, &w.0, fd.try_clone().ok()).map_or(9, |a| Rd::new(&a).u32()) {
+                0 => std::thread::sleep(std::time::Duration::from_millis(1)),
+                1 => return Ok(()),
+                a => return Err(format!("several parked surfaces: answer {a}")),
+            }
+        }
+        Err("several parked surfaces: busy for 5 s".into())
+    };
+    let del = |s: &mut State, ids: &[u64]| ids.iter().for_each(|id| drop(s.handle(OBJ_DEL, &id.to_le_bytes(), None)));
+    let rid = |s: &State, id: u64| match s.objs.get(&id) {
+        Some(Obj::Tex(t)) => t.gpu_resource_id().to_bits(),
+        _ => 0,
+    };
+    let check = |what: &str, ok: bool| if ok { Ok(()) } else { Err(format!("several parked surfaces: {what}")) };
+    const OUT: [u64; 3] = [0x50, 0x51, 0x52];
+    OUT.iter().for_each(|&id| buffer(&mut s, id, None));
+    let before = index_use().texture_used;
+
+    // one command buffer names several that are away
+    let fds = [memory()?, memory()?, memory()?];
+    for (i, fd) in fds.iter().enumerate() {
+        texture(&mut s, 0x100 + i as u64, fd);
+    }
+    for n in 1..=3 {
+        for id in 0x100..0x103 {
+            commit(&mut s, &clear(id, RED));
+        }
+        for fd in &fds[..n] {
+            purge(&mut s, fd)?;
+        }
+        let status = commit(&mut s, &[copy(0x100, OUT[0]), copy(0x101, OUT[1]), copy(0x102, OUT[2])]);
+        let seen = OUT.map(|b| texel(&s, b));
+        check(&format!("{n} away, one command buffer: status {status}, {seen:08x?}"), status == 4 && (0..3).all(|i| seen[i] == if i < n { 0 } else { RED }))?;
+    }
+    del(&mut s, &[0x100, 0x101, 0x102, 0x1100, 0x1101, 0x1102]);
+
+    // the texture whose index two share is deleted while both are away
+    let fd = memory()?;
+    texture(&mut s, 0x200, &fd);
+    let second = texture(&mut s, 0x201, &fd);
+    commit(&mut s, &clear(0x200, RED));
+    purge(&mut s, &fd)?;
+    del(&mut s, &[0x200, 0x1200]);
+    let status = commit(&mut s, &clear(0x201, RED));
+    check("another resource id after the other texture was deleted", status == 4 && rid(&s, 0x201) == second)?;
+    del(&mut s, &[0x201, 0x1201]);
+
+    // a new texture over a surface that is away
+    texture(&mut s, 0x300, &fd);
+    commit(&mut s, &clear(0x300, RED));
+    let first = rid(&s, 0x300);
+    purge(&mut s, &fd)?;
+    texture(&mut s, 0x301, &fd);
+    commit(&mut s, &clear(0x301, GREEN));
+    let status = commit(&mut s, &[copy(0x300, OUT[0])]);
+    check("another resource id or other pixels after a new texture", status == 4 && rid(&s, 0x300) == first && texel(&s, OUT[0]) == GREEN)?;
+    del(&mut s, &[0x300, 0x301, 0x1300, 0x1301]);
+
+    // it cannot be made again: no descriptor for the buffer, then a texture the device refuses
+    let first = texture(&mut s, 0x400, &fd);
+    commit(&mut s, &clear(0x400, RED));
+    purge(&mut s, &fd)?;
+    // SAFETY: plain syscalls; the limit is back before anything else of the test runs.
+    let status = unsafe {
+        let mut old: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_NOFILE, &mut old);
+        libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: 3, rlim_max: old.rlim_max });
+        let status = commit(&mut s, &clear(0x400, RED));
+        libc::setrlimit(libc::RLIMIT_NOFILE, &old);
+        status
+    };
+    let later = commit(&mut s, &clear(0x400, RED));
+    check(&format!("a buffer that failed once: status {status}, then {later}"), status == 5 && later == 4 && rid(&s, 0x400) == first)?;
+    purge(&mut s, &fd)?;
+    let format = |s: &mut State, pf: u8| s.parked.made.get_mut(&0x400).map(|m| std::mem::replace(&mut m.message[20], pf));
+    let right = format(&mut s, 3).ok_or("several parked surfaces: no message")?;
+    let status = commit(&mut s, &clear(0x400, RED));
+    format(&mut s, right);
+    let later = commit(&mut s, &clear(0x400, RED));
+    check(&format!("a texture that failed once: status {status}, then {later}"), status == 5 && later == 4 && rid(&s, 0x400) == first)?;
+    del(&mut s, &[0x400, 0x1400]);
+    check("an index left over", index_use().texture_used == before && s.parked.kept.is_empty() && s.parked.of.is_empty())
 }

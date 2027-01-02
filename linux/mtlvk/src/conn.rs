@@ -563,6 +563,15 @@ impl Mirror {
         done
     }
 
+    /// The first `to_gpu` of host memory that has no pages yet, a new or an emptied surface: zeros, without reading it (which
+    /// would fill it with pages of zeros). What the guest writes meanwhile differs from `sent`, and goes with the next one.
+    fn to_gpu_empty(&self) {
+        let Some(c) = self.buffer.contents().filter(|_| *MIRROR_CHANGED) else { return self.to_gpu() };
+        // SAFETY: the GPU buffer's `len` bytes, which nothing uses yet.
+        unsafe { std::ptr::write_bytes(c.as_ptr(), 0, self.len) };
+        self.sent().bytes = vec![0; self.len];
+    }
+
     fn to_gpu(&self) {
         let Some(c) = self.buffer.contents() else { return };
         if !*MIRROR_CHANGED {
@@ -1451,6 +1460,9 @@ impl State {
                 Some(w.0)
             }
             BUF_NEW => {
+                if let Some(fd) = &fd {
+                    self.bring_back_file(fd.as_raw_fd());
+                }
                 let (id, length, options, off, has_fd, shared) = (r.u64(), r.u64(), r.u64(), r.u64(), r.u32(), r.u32());
                 let (status, copied) = match self.buf_new(id, length, options, off, if has_fd != 0 { fd } else { None }, shared != 0) {
                     Ok(c) => (0, c as u32),
@@ -1515,6 +1527,7 @@ impl State {
                 let (queue, cb) = (r.u64(), r.u64());
                 let mut done = self.cb_commit(queue, cb, &mut r);
                 if self.any_missed() {
+                    self.miss_all(&p[16..]);
                     self.bring_back();
                     done = self.cb_commit(queue, cb, &mut Rd::new(&p[16..]));
                 }
@@ -1776,7 +1789,7 @@ impl State {
         let ptr = unsafe { map.base.add(delta as usize) };
         // Do the writable mmap even for an existing import. Each fd must allow this access.
         self.give_buffer_key(id);
-        let mut pages = None;
+        let (mut pages, mut empty) = (None, false);
         if self.vram_targets || (shared && !self.no_import) {
             // SAFETY: fstat of the fd we were given.
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -1786,6 +1799,7 @@ impl State {
                 if st.st_mode & libc::S_IFMT == libc::S_IFREG {
                     pages = Some((dev, ino, map_off, map_len));
                     self.note_mapping((dev, ino), &map);
+                    empty = st.st_blocks == 0;
                 }
             }
         }
@@ -1865,7 +1879,11 @@ impl State {
         }
         let b = own_buffer(&self.device, length)?;
         let m = Mirror::new(b.clone(), map, ptr as usize, length as usize);
-        m.to_gpu();
+        if empty {
+            m.to_gpu_empty();
+        } else {
+            m.to_gpu();
+        }
         self.objs.insert(id, Obj::Buf(b));
         self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
         if shared {
@@ -1977,7 +1995,8 @@ impl State {
     /// Makes a texture through `make` with an index taken where shaders reach a texture of `pf` and `usage`; the
     /// index goes back if the make fails.
     fn indexed<T>(&mut self, id: u64, pf: PixelFormat, usage: TextureUsage, make: impl FnOnce(&Self, Option<u32>) -> Res<T>) -> Res<T> {
-        let index = match self.parked.kept.remove(&id) {
+        let kept = self.parked.kept.remove(&id);
+        let index = match kept {
             Some((_, i)) => Some(i),
             None if texture_reached(pf, usage) => Some(take_index(IndexClass::Texture)?),
             None => None,
@@ -1988,7 +2007,9 @@ impl State {
                 Ok(t)
             }
             Err(e) => {
-                if let Some(i) = index {
+                if let Some(k) = kept {
+                    self.parked.kept.insert(id, k);
+                } else if let Some(i) = index {
                     release_index(IndexClass::Texture, i);
                 }
                 Err(e)
@@ -2453,7 +2474,8 @@ impl State {
         self.encoding.set(queue);
         self.touched.borrow_mut().clear();
         self.read_proxies.borrow_mut().clear();
-        self.parked.used.borrow_mut().clear();
+        self.parked.used.get_mut().clear();
+        self.parked.missed.get_mut().clear();
         let count = r.u32();
         r.u32();
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
@@ -4056,6 +4078,7 @@ pub fn selftest(device: &Device) -> Res<()> {
     selftest_idle_targets(device)?;
     selftest_kept_targets(device)?;
     park::selftest(device)?;
+    park::selftest_several(device)?;
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
     let mut s = State::new(

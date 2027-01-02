@@ -89,7 +89,7 @@ typedef struct Surf {
 	uint8_t purgeable;  // kPurgeable*
 	bool asked;         // metalhostd was asked to empty it and has not answered
 	bool stays;         // it answered that it cannot, until the program marks it again
-	uint64_t since;     // when it was marked volatile (mach_absolute_time)
+	uint64_t since;     // when it was marked volatile or last used (mach_absolute_time)
 } Surf;
 
 static NSMutableDictionary<NSNumber*, NSValue*>* gByID;    // id -> Surf*
@@ -595,7 +595,7 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 	}
 	case 15: s->useCount++; break;
 	case 16:
-		if (s->useCount > 0) s->useCount--;
+		if (s->useCount > 0 && --s->useCount == 0) s->since = mach_absolute_time();
 		if (s->purgeable == kPurgeableVolatile) purgeLater();
 		break;
 	case 17: xpc_dictionary_set_bool(reply, "IsInUse", s->useCount > 0); break;
@@ -632,7 +632,7 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		if (c >= 16) { kr = kIOReturnBadArgument; break; }
 		if (method == 22) { s->catUse[c]++; s->useCount++; }
 		else if (method == 23) {
-			if (s->catUse[c] > 0) { s->catUse[c]--; s->useCount--; }
+			if (s->catUse[c] > 0) { s->catUse[c]--; if (--s->useCount == 0) s->since = mach_absolute_time(); }
 			if (s->purgeable == kPurgeableVolatile) purgeLater();
 		}
 		else if (method == 24) xpc_dictionary_set_bool(reply, "IsInUse", s->catUse[c] > 0);
@@ -644,7 +644,7 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		kr = kIOReturnUnsupported;
 	}
 	if (s && method >= 4) putState(reply, s);
-	if (method != 4 && method != 5 && method != 6) LOG("method %llu surface %u -> %#x\n", method, sid, kr);
+	if (method != 4 && method != 5 && method != 6) LOG("method %llu surface %u pid %d use %d -> %#x\n", method, sid, x86_xpc_connection_get_pid(peer), s ? s->useCount : 0, kr);
 	xpc_dictionary_set_uint64(reply, "ErrorCode", kr);
 	xpc_connection_send_message(peer, reply);
 	xpc_release(reply);
