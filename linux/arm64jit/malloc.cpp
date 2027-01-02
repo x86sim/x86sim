@@ -209,12 +209,13 @@ void h_zone_check(GuestThread &t, u32) { t.set_x(0, 1); }
 void h_malloc_init(GuestThread &t, u32) { t.set_x(0, 0); }
 // x86Sim (2026-11-13): libSystem's fork() calls these around the syscall: the heap's locks (and malloc.cpp's zone
 // lock) are held across it, then released in parent and child (gheap.cpp gheap_fork_lock). They were no-ops.
-// The translation lock first (a translating thread finishes), then the heap's, then that of the ASTC decoders (astc.cpp).
+// That of purgeable memory first (purgeable.cpp: its job ends its pass), then the translation lock (a translating thread finishes), then the
+// heap's, then that of the ASTC decoders (astc.cpp).
 // X86SIM_A64_MALLOC_FORK=0: no-ops as before (bisecting).
 const bool g_fork_hooks = [] { const char *e = getenv("X86SIM_A64_MALLOC_FORK"); return !(e && *e == '0'); }();
-void h_fork_prepare(GuestThread &, u32) { if (g_fork_hooks) { jit_fork_lock(); g_mu.lock(); gheap_fork_lock(); astc_fork_lock(); } }
-void h_fork_parent(GuestThread &, u32) { if (g_fork_hooks) { astc_fork_unlock(); gheap_fork_unlock(); g_mu.unlock(); jit_fork_unlock(); } }
-void h_fork_child(GuestThread &, u32) { if (g_fork_hooks) { astc_fork_unlock(); gheap_fork_unlock(); g_mu.unlock(); jit_fork_child(); } }
+void h_fork_prepare(GuestThread &, u32) { purgeable_fork_lock(); if (g_fork_hooks) { jit_fork_lock(); g_mu.lock(); gheap_fork_lock(); astc_fork_lock(); } }
+void h_fork_parent(GuestThread &, u32) { if (g_fork_hooks) { astc_fork_unlock(); gheap_fork_unlock(); g_mu.unlock(); jit_fork_unlock(); } purgeable_fork_unlock(false); }
+void h_fork_child(GuestThread &, u32) { if (g_fork_hooks) { astc_fork_unlock(); gheap_fork_unlock(); g_mu.unlock(); jit_fork_child(); } purgeable_fork_unlock(true); }
 void h_unknown(GuestThread &t, u32 i) {
     static std::mutex mu; static std::set<u32> seen;
     { std::lock_guard l(mu); if (seen.insert(i).second) logf("native malloc: %s not implemented (returns 0)", g_thunks[i].name.c_str()); }
