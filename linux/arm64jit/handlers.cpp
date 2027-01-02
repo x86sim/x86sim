@@ -99,11 +99,12 @@ static void h_key_init_np(GuestThread &t, u32 i) {  // int pthread_key_init_np(i
 }
 static void h_key_delete(GuestThread &t, u32 i) {
     const u64 key = t.x(0);
+    // (all before libpthread has the key back, and gives it to another thread)
+    if (key >= 256 && key < kLibraryKeys) forget_guest_key(key);
+    else if (key >= kLibraryKeys && key < kLibraryKeysEnd && g_key_owner[key - kLibraryKeys] == kProgram) forget_guest_key(key), g_key_owner[key - kLibraryKeys] = 0;
     u64 ints[16] = {key};
     u64 fps[8] = {}; NRet r;
     a64_ncall(g_thunks[i].native, ints, fps, &r);
-    if ((int)r.rax == 0) set_guest_key_destructor(key, 0);
-    if (u64 mine = kProgram; (int)r.rax == 0 && key >= kLibraryKeys && key < kLibraryKeysEnd) g_key_owner[key - kLibraryKeys].compare_exchange_strong(mine, 0);
     t.set_x(0, r.rax);
 }
 
