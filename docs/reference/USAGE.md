@@ -563,7 +563,7 @@ does the same).
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
   | Mail, Calendar and Contacts (contactsd, calaccessd, remindd) | on | on | off | CNContactStore and EventKit fail |
 
-  **Auto** (iPhones and iPads; the other kinds of simulator have these on; a retail one:
+  **Auto** (every kind of simulator; widgets: iPhones and iPads; a retail device:
   [RETAIL.md](RETAIL.md#switching-parts-of-ios-off)): the services are not started with the
   device but when an app first asks for one of them, which takes it about 0.1 s longer (0.3 s on a busy machine), once. From then on they are
   there until the device stops. Apple's own daemons ask for them too, at every boot and without any use: those don't count.
