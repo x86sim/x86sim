@@ -168,7 +168,7 @@ software rendering), `MTLVK_DEVICE_ID=auto|cpu|<id>` (the GPU, [METAL.md](METAL.
 of its own), `X86SIM_A64_JITCACHE=0` / `X86SIM_A64_AOT=0` (no
 translation cache / no image), `A64_JOBS=min|slim|std|full`, `A64_DROP="label ..."`, `X86SIM_NODT=all,-<label>` (os_log
 text for one job), `X86SIM_INSERT=host/simshim/diag/...` (diagnostic shims, built with `make mac-diag`),
-`X86SIM_MDNS=0`, `X86SIM_JETSAM=0`, `X86SIM_MEM_MAX`. Retail devices: `X86SIM_RETAIL_GPU=0`, `X86SIM_RETAIL_VIDEO=0`,
+`X86SIM_MDNS=0`, `X86SIM_JETSAM=0`, `X86SIM_MEM_MAX`. Retail devices: `X86SIM_RETAIL_GPU=0`, `X86SIM_RETAIL_VIDEO=0`, `X86SIM_GPU_COPY_CODE=1`,
 `X86SIM_RETAIL_JITCACHE=0`, `X86SIM_RETAIL_JETSAM=0`, `X86SIM_RETAIL_ARGS`, `X86SIM_RETAIL_ENV` ([RETAIL.md](RETAIL.md)).
 Debugging: `tools/debug/` (`lastcrash.sh`, `stuck.sh <process>`, `allstacks.sh`, `sigctx.py`).
 
