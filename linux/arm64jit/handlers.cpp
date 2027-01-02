@@ -673,10 +673,16 @@ static void h_vm_remap(GuestThread &t, u32 i) {
     static std::atomic<int> n{0};
     if (n++ < 4) logf("vm_remap shared %#lx+%#lx (frozen, %s)", (unsigned long)src, (unsigned long)len, ok ? "ok" : "failed");
 }
+static bool own_task(u64 task) {
+    static auto *self = (unsigned *)dsym("mach_task_self_");
+    return self && (u32)task == *self;
+}
 // (mach_)vm_allocate(task, addr*, size, flags)
 static void h_vm_allocate(GuestThread &t, u32 i) {
     u64 ints[16]; load_regs(t, ints);
+    const bool purgeable = (ints[3] & 0x2) && own_task(ints[0]);  // VM_FLAGS_PURGABLE
     vm_map_like(t, i, ints, 1, 2, -1, 3);
+    if (purgeable && !(u32)t.x(0) && ints[1]) purgeable_mapped(*(u64 *)ints[1], (ints[2] + 0xfff) & ~0xfffull, false);
 }
 // Darwin has no commit accounting: an anonymous private mapping costs nothing until it is touched, and programs
 // reserve large regions that way (WebKit's web content process maps its 16 GB Gigacage read-write at startup). Linux
@@ -703,7 +709,7 @@ static void h_mmap(GuestThread &t, u32 i) {
             a64_ncall(g_thunks[i].native, ints, fps, &r);
             if (r.rax == a) {
                 constexpr u64 kSharedAnon = 0x1001, kPurgable = 0x2;  // (a VM_FLAGS_* bit beside the tag, in place of a descriptor)
-                if ((save3 & kSharedAnon) == kSharedAnon && (int)ints[4] > 0 && (ints[4] & kPurgable)) purgeable_mapped(a, len4);
+                if ((save3 & kSharedAnon) == kSharedAnon && (int)ints[4] > 0 && (ints[4] & kPurgable)) purgeable_mapped(a, len4, true);
                 t.set_x(0, a);
                 return;
             }
@@ -722,8 +728,7 @@ static void h_mmap(GuestThread &t, u32 i) {
 }
 // (mach_)vm_purgable_control(task, addr, control, state*), and its trap
 static void h_purgable_control(GuestThread &t, u32 i) {
-    static auto *task_self = (unsigned *)dsym("mach_task_self_");
-    if (task_self && (u32)t.x(0) == *task_self && purgeable_control(t.x(1), (int)t.x(2), (int *)t.x(3))) t.set_x(0, 0);
+    if (own_task(t.x(0)) && purgeable_control(t.x(1), (int)t.x(2), (int *)t.x(3))) t.set_x(0, 0);
     else h_generic(t, i);
 }
 // mach_make_memory_entry[_64](task, size*, addr, prot, handle*, parent)

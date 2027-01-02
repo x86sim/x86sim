@@ -2,8 +2,9 @@
 // program wants the memory back (the old state is VM_PURGABLE_EMPTY). Darling keeps everything and answers "nonvolatile".
 // ImageIO maps each picture it unpacks this way (mmap with VM_FLAGS_PURGABLE in the descriptor argument) and marks it volatile when nobody uses
 // it any more: 22 MB on an idle home screen (the wallpaper's original beside CoreAnimation's converted copy, the widgets' pictures).
+// SQLite does the same with its page cache (mach_vm_allocate), around every transaction: 10 MB on an idle home screen, 25 with a few apps.
 // XNU takes volatile memory when it needs room. Here it goes after kKeep seconds, so that a picture in use is not unpacked again and again.
-// Only such shared mappings are followed, as long as nobody else can have their pages: a memory entry or a remap of one ends it (the GPU keeps
+// Only such memory is followed, as long as nobody else can have its pages: a memory entry or a remap of one ends it (the GPU keeps
 // the pages it was given). Everything else has Darling's answer.
 #include "a64.h"
 #include <atomic>
@@ -21,7 +22,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::chrono::seconds kKeep{10};
 enum State { kNonvolatile = 0, kVolatile = 1, kEmpty = 2 };  // VM_PURGABLE_*
-struct Region { u64 end, inode; State state; Clock::time_point since; bool shared = false; };  // shared: not emptied (again); kept until the program was told
+struct Region { u64 end, inode; State state; Clock::time_point since; bool shared = false; };  // inode 0: private memory. shared: not emptied (again); kept until the program was told
 struct Regions {
     std::mutex mu;
     std::map<u64, Region> at;
@@ -62,7 +63,16 @@ void purge_old() {
     for (auto i = r.at.begin(); i != r.at.end(); ++i)
         if (i->second.state == kVolatile && Clock::now() - i->second.since >= kKeep) due.push_back(i);
     if (due.empty()) return;
-    for (const auto &i : due) i->second.since = Clock::now();  // (one whose pages stay is looked at again later)
+    std::erase_if(due, [](const auto &i) {
+        Region &g = i->second;
+        g.since = Clock::now();  // (one whose pages stay is looked at again later)
+        if (g.inode) return false;
+        // No look at the mappings: unmapped memory was forgotten, and a part that became a shared file's keeps its bytes
+        madvise((void *)i->first, g.end - i->first, MADV_DONTNEED);
+        g.state = kEmpty;
+        return true;
+    });
+    if (due.empty()) return;
     size_t n = 0;  // both are in the order of their addresses: one look at the mappings for all
     mappings(due.front()->first, due.back()->second.end, [&](u64 lo, u64 hi, u64 inode) {
         while (n < due.size() && due[n]->second.end <= lo) n++;
@@ -74,13 +84,13 @@ void purge_old() {
 }
 }  // namespace
 
-void purgeable_mapped(u64 a, u64 len) {
+void purgeable_mapped(u64 a, u64 len, bool shared) {
     if (!own()) return;
     Regions &r = regions();
     u64 inode = 0;
-    mappings(a, a + len, [&](u64 lo, u64, u64 ino) { if (lo == a) inode = ino; });
+    if (shared) mappings(a, a + len, [&](u64 lo, u64, u64 ino) { if (lo == a) inode = ino; });
     std::lock_guard l(r.mu);
-    if (!inode) return;
+    if (shared && !inode) return;
     r.at[a] = {a + len, inode, kNonvolatile, {}};
     r.any = true;
 }
@@ -122,7 +132,11 @@ void purgeable_fork_lock() {
     if (!own()) return;
     r.mu.lock();
     r.forking = true;
-    mark_shared(r, 0, ~0ull);
+    // (private memory is each one's own after a fork: it goes on as it was)
+    for (auto i = r.at.begin(); i != r.at.end();) {
+        const auto [a, g] = *i++;
+        if (g.inode) mark_shared(r, a, 1);
+    }
 }
 
 // The child goes on with the same table: what was emptied before the fork is told to both
