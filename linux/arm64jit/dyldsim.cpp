@@ -428,7 +428,7 @@ const Index &index_for(u64 vec, u64 count, uint32_t gen) {  // g_seg_mu held
 
 // Forgets what the scans and the search by address keep of each loader (names, segments, their indexes): 0.25 MB in a daemon
 // of 450 libraries. The next one reads it again from the loaders and their headers.
-// dyld_sim's records of the libraries it loaded (JustInTimeLoader: 0.8 KB each, half of it the path). CoreFoundation alone needs 460 of the
+// dyld_sim's records of the libraries it loaded (JustInTimeLoader: 0.8 KB each, a third of it the path). CoreFoundation alone needs 460 of the
 // cache's libraries, so every process has 0.4 MB of the same records, each at addresses of its own, and they point to each other. Here they
 // have the same addresses in every process, and share_same_pages() finds most pages equal (but for which libraries are initialized): 17 MB
 // in 52 programs of a phone at rest, for 1 ms at each start.
