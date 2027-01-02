@@ -78,6 +78,7 @@ pub fn command_acts(c: &str, a: &[String]) -> bool {
         "fold" => !a.is_empty(),
         "open" => a.first().is_some_and(|u| u.contains(':')),
         "location" | "privacy" | "ui" | "status_bar" | "statusbar" | "pbcopy" | "pbsync" | "keychain" | "locale" | "timezone" | "fidelity" | "env" => !looks,
+        "audio" => a.first().map(String::as_str) == Some("inject"),
         "keyboard" | "biometric" | "motion" | "clock" | "bgtask" | "documents" | "docs" | "bluetooth" | "haptics" | "camera" | "arkit" | "nfc" => !looks,
         _ => false,
     }
@@ -103,10 +104,10 @@ mod tests {
     #[test]
     fn looking_is_not_acting() {
         let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        for (c, a) in [("tap", "General"), ("stop", ""), ("ui", "appearance dark"), ("open", "https://example.com"), ("camera", "webcam"), ("launch", "com.foo")] {
+        for (c, a) in [("tap", "General"), ("stop", ""), ("ui", "appearance dark"), ("open", "https://example.com"), ("camera", "webcam"), ("audio", "inject speech.wav"), ("launch", "com.foo")] {
             assert!(command_acts(c, &v(a)), "{c} {a}");
         }
-        for (c, a) in [("snapshot", ""), ("screenshot", "a.png"), ("wait-for", "General"), ("logs", "app"), ("open", "settings"), ("camera", "status"), ("env", "show"), ("start", ""), ("listapps", "")] {
+        for (c, a) in [("snapshot", ""), ("screenshot", "a.png"), ("wait-for", "General"), ("logs", "app"), ("open", "settings"), ("camera", "status"), ("audio", "record out.wav"), ("env", "show"), ("start", ""), ("listapps", "")] {
             assert!(!command_acts(c, &v(a)), "{c} {a}");
         }
     }

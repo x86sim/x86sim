@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -519,6 +519,319 @@ fn write_wav(path: &std::path::Path, mix: &[f32]) -> std::io::Result<()> {
     f.flush()
 }
 
+/// samples per microphone tap chunk (20 ms at 48 kHz mono float32le = 3840 bytes)
+pub const MIC_FRAME_SAMPLES: usize = 960;
+/// maximum leading or trailing silence padding for `x86sim audio inject` (60 s)
+pub const MAX_PAD_MS: u64 = 60_000;
+/// default leading silence before injected microphone audio (300 ms)
+pub const DEFAULT_LEAD_MS: u64 = 300;
+/// default trailing silence after injected microphone audio (600 ms)
+pub const DEFAULT_TAIL_MS: u64 = 600;
+
+/// `ms` when it is a valid lead/tail padding duration for `x86sim audio inject`
+pub fn valid_pad_ms(ms: u64) -> Option<u64> {
+    (ms <= MAX_PAD_MS).then_some(ms)
+}
+
+/// Summary of an audio file injected into the simulator's virtual microphone (`x86sim audio inject`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Injected {
+    pub phone: String,
+    pub path: PathBuf,
+    /// total 20 ms frames sent (lead silence + audio + tail silence)
+    pub frames: u64,
+    /// total injected duration in milliseconds (`frames * 20`)
+    pub duration_ms: u64,
+    pub lead_ms: u64,
+    pub tail_ms: u64,
+    /// output tap bytes drained concurrently so simaudio's tap writer never stalls
+    pub drained_bytes: u64,
+    /// true when interrupted early by Ctrl-C / SIGTERM
+    pub stopped_early: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InjectStats {
+    frames: u64,
+    drained_bytes: u64,
+    stopped_early: bool,
+}
+
+const GUID_SUBTYPE_PCM: [u8; 16] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+const GUID_SUBTYPE_IEEE_FLOAT: [u8; 16] = [0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WavEncoding {
+    Pcm,
+    IeeeFloat,
+}
+
+fn resample_mono(src: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+    if src_rate == dst_rate || src.is_empty() {
+        return src.to_vec();
+    }
+    let out_len = ((src.len() as f64 * dst_rate as f64) / src_rate as f64).round().max(1.0) as usize;
+    let step = src_rate as f64 / dst_rate as f64;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * step;
+        let idx = pos.floor() as usize;
+        let frac = (pos - idx as f64) as f32;
+        let a = src[idx.min(src.len() - 1)];
+        let b = src[(idx + 1).min(src.len() - 1)];
+        out.push(a + (b - a) * frac);
+    }
+    out
+}
+
+/// Decodes a RIFF/WAVE buffer (PCM 8/16/24/32-bit, IEEE float 32/64-bit, or WAVE_FORMAT_EXTENSIBLE 0xFFFE wrapping
+/// either) into 48 kHz mono f32 samples. Returns `Ok(None)` when the input is not a RIFF/WAVE file or uses a codec
+/// that requires ffmpeg fallback.
+pub fn parse_wav_mono_48k(raw: &[u8]) -> anyhow::Result<Option<Vec<f32>>> {
+    if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+        return Ok(None);
+    }
+    let mut fmt: Option<(WavEncoding, usize, u32, u16)> = None;
+    let mut data: Option<&[u8]> = None;
+    let mut pos = 12usize;
+    while pos + 8 <= raw.len() {
+        let cid = &raw[pos..pos + 4];
+        let csize = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        pos += 8;
+        let end = pos.saturating_add(csize).min(raw.len());
+        let body = &raw[pos..end];
+        if cid == b"fmt " {
+            if body.len() < 16 {
+                anyhow::bail!("truncated WAV fmt chunk");
+            }
+            let tag = u16::from_le_bytes([body[0], body[1]]);
+            let channels = u16::from_le_bytes([body[2], body[3]]) as usize;
+            let sample_rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            let bits = u16::from_le_bytes([body[14], body[15]]);
+            let enc = match tag {
+                1 => WavEncoding::Pcm,
+                3 => WavEncoding::IeeeFloat,
+                0xFFFE => {
+                    if body.len() < 40 {
+                        anyhow::bail!("truncated WAVE_FORMAT_EXTENSIBLE fmt chunk");
+                    }
+                    let guid = &body[24..40];
+                    if guid == GUID_SUBTYPE_PCM {
+                        WavEncoding::Pcm
+                    } else if guid == GUID_SUBTYPE_IEEE_FLOAT {
+                        WavEncoding::IeeeFloat
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                _ => return Ok(None),
+            };
+            if channels == 0 || sample_rate == 0 {
+                anyhow::bail!("invalid WAV format ({channels} ch, {sample_rate} Hz)");
+            }
+            fmt = Some((enc, channels, sample_rate, bits));
+        } else if cid == b"data" {
+            data = Some(body);
+        }
+        if fmt.is_some() && data.is_some() {
+            break;
+        }
+        pos = pos.saturating_add(csize).saturating_add(csize & 1);
+    }
+    let (Some((enc, channels, sample_rate, bits)), Some(pcm)) = (fmt, data) else {
+        anyhow::bail!("WAV file is missing fmt or data chunk");
+    };
+    let sample_bytes = match (enc, bits) {
+        (WavEncoding::Pcm, 8) => 1usize,
+        (WavEncoding::Pcm, 16) => 2,
+        (WavEncoding::Pcm, 24) => 3,
+        (WavEncoding::Pcm, 32) | (WavEncoding::IeeeFloat, 32) => 4,
+        (WavEncoding::IeeeFloat, 64) => 8,
+        _ => return Ok(None),
+    };
+    let frame_bytes = sample_bytes * channels;
+    let frame_count = pcm.len() / frame_bytes;
+    let mut mono = Vec::with_capacity(frame_count);
+    for frame in pcm.chunks_exact(frame_bytes) {
+        let mut acc = 0.0f32;
+        for ch in 0..channels {
+            let s = &frame[ch * sample_bytes..(ch + 1) * sample_bytes];
+            let v = match (enc, bits) {
+                (WavEncoding::Pcm, 8) => (s[0] as f32 - 128.0) / 128.0,
+                (WavEncoding::Pcm, 16) => i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0,
+                (WavEncoding::Pcm, 24) => {
+                    let raw24 = (s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16);
+                    ((raw24 << 8) >> 8) as f32 / 8_388_608.0
+                }
+                (WavEncoding::Pcm, 32) => (i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64 / 2_147_483_648.0) as f32,
+                (WavEncoding::IeeeFloat, 32) => {
+                    let f = f32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                    if f.is_finite() { f } else { 0.0 }
+                }
+                (WavEncoding::IeeeFloat, 64) => {
+                    let f = f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]) as f32;
+                    if f.is_finite() { f } else { 0.0 }
+                }
+                _ => 0.0,
+            };
+            acc += v;
+        }
+        mono.push((acc / channels as f32).clamp(-1.0, 1.0));
+    }
+    Ok(Some(resample_mono(&mono, sample_rate, RATE)))
+}
+
+fn decode_via_ffmpeg(path: &std::path::Path) -> anyhow::Result<Vec<f32>> {
+    use anyhow::Context;
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", "48000", "pipe:1"])
+        .output()
+        .with_context(|| crate::hosttools::missing("ffmpeg").unwrap_or_else(|| "ffmpeg".into()))?;
+    if !out.status.success() {
+        anyhow::bail!(crate::exit::fail(
+            1,
+            format!("{}: ffmpeg could not decode audio: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()),
+        ));
+    }
+    Ok(out
+        .stdout
+        .chunks_exact(4)
+        .map(|c| {
+            let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+        })
+        .collect())
+}
+
+/// Loads `path` as 48 kHz mono f32 PCM (natively for WAV including WAVE_FORMAT_EXTENSIBLE, else via ffmpeg for
+/// MP3/M4A/OGG/FLAC/etc.).
+pub fn load_mic_pcm(path: &std::path::Path) -> anyhow::Result<Vec<f32>> {
+    use anyhow::Context;
+    if !path.is_file() {
+        anyhow::bail!(crate::exit::fail(1, format!("{}: no such file", path.display())));
+    }
+    let raw = std::fs::read(path).with_context(|| format!("{}", path.display()))?;
+    if let Some(samples) = parse_wav_mono_48k(&raw).with_context(|| format!("{}", path.display()))? {
+        return Ok(samples);
+    }
+    decode_via_ffmpeg(path)
+}
+
+/// Streams 48 kHz mono f32 `samples` into a connected `simaudio-tap.sock` as 20 ms `OP_MIC` frames, with `lead_ms`
+/// and `tail_ms` of silence, draining output tap bytes concurrently so `simaudio` never stalls, pacing frames with a
+/// monotonic clock, and always sending `OP_MIC_OFF` on completion or early stop.
+fn inject_to(mut s: UnixStream, samples: &[f32], lead_ms: u64, tail_ms: u64, stop: &dyn Fn() -> bool) -> std::io::Result<InjectStats> {
+    let drained = Arc::new(AtomicU64::new(0));
+    let drain_reader = {
+        let mut r = s.try_clone()?;
+        let drained = drained.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                drained.fetch_add(n as u64, Ordering::Relaxed);
+            }
+        })
+    };
+
+    let frame_dur = Duration::from_millis(20);
+    let silence = vec![0u8; MIC_FRAME_SAMPLES * 4];
+    let lead_frames = (lead_ms + 10) / 20;
+    let tail_frames = (tail_ms + 10) / 20;
+    let t0 = Instant::now();
+    let mut sent = 0u64;
+    let mut stopped_early = false;
+    let mut cancelled = false;
+    let mut io_err: Option<std::io::Error> = None;
+
+    let mut send_frame = |payload: &[u8]| -> bool {
+        if crate::cancel::requested() {
+            cancelled = true;
+            return false;
+        }
+        if stop() {
+            stopped_early = true;
+            return false;
+        }
+        if let Err(e) = s.write_all(&tap_msg(OP_MIC, payload)) {
+            io_err = Some(e);
+            return false;
+        }
+        sent += 1;
+        let target = t0 + frame_dur * (sent as u32);
+        if let Some(wait) = target.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        true
+    };
+
+    'send: {
+        for _ in 0..lead_frames {
+            if !send_frame(&silence) {
+                break 'send;
+            }
+        }
+        let mut chunk_bytes = Vec::with_capacity(MIC_FRAME_SAMPLES * 4);
+        for chunk in samples.chunks(MIC_FRAME_SAMPLES) {
+            chunk_bytes.clear();
+            for &v in chunk {
+                chunk_bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            chunk_bytes.resize(MIC_FRAME_SAMPLES * 4, 0);
+            if !send_frame(&chunk_bytes) {
+                break 'send;
+            }
+        }
+        for _ in 0..tail_frames {
+            if !send_frame(&silence) {
+                break 'send;
+            }
+        }
+    }
+
+    // Always notify simaudio that the virtual microphone stopped, even on Ctrl-C / cancel.
+    let _ = s.write_all(&tap_msg(OP_MIC_OFF, &[]));
+    let _ = s.flush();
+    // Brief settle so simaudio reads OP_MIC_OFF before EOF tears down the tap connection.
+    if io_err.is_none() && !cancelled {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    let _ = drain_reader.join();
+
+    if cancelled {
+        return Err(std::io::Error::other("cancelled"));
+    }
+    if let Some(e) = io_err {
+        return Err(e);
+    }
+    Ok(InjectStats { frames: sent, drained_bytes: drained.load(Ordering::Relaxed), stopped_early })
+}
+
+/// Injects an audio file into a running device's microphone via `simaudio-tap.sock` (`x86sim audio inject`).
+pub fn inject_file(inst: &Instance, path: &std::path::Path, lead_ms: u64, tail_ms: u64, stop: &dyn Fn() -> bool) -> anyhow::Result<Injected> {
+    use anyhow::Context;
+    anyhow::ensure!(valid_pad_ms(lead_ms).is_some(), "lead_ms {lead_ms}: at most {MAX_PAD_MS}");
+    anyhow::ensure!(valid_pad_ms(tail_ms).is_some(), "tail_ms {tail_ms}: at most {MAX_PAD_MS}");
+    let samples = load_mic_pcm(path)?;
+    let sock = UnixStream::connect(tap(inst)).with_context(|| format!("{}'s sound (is the phone running?)", inst.name))?;
+    let stats = inject_to(sock, &samples, lead_ms, tail_ms, stop).with_context(|| format!("{}'s microphone", inst.name))?;
+    Ok(Injected {
+        phone: inst.name.clone(),
+        path: path.to_path_buf(),
+        frames: stats.frames,
+        duration_ms: stats.frames * 20,
+        lead_ms,
+        tail_ms,
+        drained_bytes: stats.drained_bytes,
+        stopped_early: stats.stopped_early,
+    })
+}
+
 fn record_from(s: UnixStream, secs: f64, stop: &dyn Fn() -> bool) -> std::io::Result<Recording> {
     let total = (secs.max(0.0) * RATE as f64) as usize;
     let mut mix = vec![0f32; total * 2];
@@ -734,5 +1047,129 @@ mod tests {
         let mut v = tap_msg(op, p);
         v[1..5].copy_from_slice(&sid.to_le_bytes());
         v
+    }
+
+    fn make_wav(fmt_tag: u16, channels: u16, rate: u32, bits: u16, sub_guid: Option<[u8; 16]>, data: &[u8], extra_junk: bool) -> Vec<u8> {
+        let mut fmt_body = Vec::new();
+        let byte_rate = rate * channels as u32 * (bits as u32 / 8);
+        let block_align = channels * (bits / 8);
+        fmt_body.extend_from_slice(&fmt_tag.to_le_bytes());
+        fmt_body.extend_from_slice(&channels.to_le_bytes());
+        fmt_body.extend_from_slice(&rate.to_le_bytes());
+        fmt_body.extend_from_slice(&byte_rate.to_le_bytes());
+        fmt_body.extend_from_slice(&block_align.to_le_bytes());
+        fmt_body.extend_from_slice(&bits.to_le_bytes());
+        if let Some(guid) = sub_guid {
+            fmt_body.extend_from_slice(&22u16.to_le_bytes()); // cbSize
+            fmt_body.extend_from_slice(&bits.to_le_bytes()); // wValidBitsPerSample
+            fmt_body.extend_from_slice(&0u32.to_le_bytes()); // dwChannelMask
+            fmt_body.extend_from_slice(&guid);
+        }
+        let mut chunks = Vec::new();
+        if extra_junk {
+            // odd-sized JUNK chunk tests RIFF 2-byte word alignment
+            chunks.extend_from_slice(b"JUNK");
+            chunks.extend_from_slice(&3u32.to_le_bytes());
+            chunks.extend_from_slice(&[1, 2, 3, 0]);
+        }
+        chunks.extend_from_slice(b"fmt ");
+        chunks.extend_from_slice(&(fmt_body.len() as u32).to_le_bytes());
+        chunks.extend_from_slice(&fmt_body);
+        chunks.extend_from_slice(b"data");
+        chunks.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        chunks.extend_from_slice(data);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((4 + chunks.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(&chunks);
+        out
+    }
+
+    #[test]
+    fn parse_wav_pcm_float_and_extensible() {
+        // 16-bit PCM mono 48 kHz
+        let pcm16: Vec<u8> = [0i16, 16384, -16384, 32767].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let s = parse_wav_mono_48k(&make_wav(1, 1, 48000, 16, None, &pcm16, false)).unwrap().unwrap();
+        assert_eq!(s.len(), 4);
+        assert!((s[0]).abs() < 1e-6 && (s[1] - 0.5).abs() < 1e-4 && (s[2] + 0.5).abs() < 1e-4 && (s[3] - 1.0).abs() < 1e-3);
+
+        // IEEE float32 (fmt=3) and WAVE_FORMAT_EXTENSIBLE float32 (fmt=65534) with odd-sized JUNK chunk
+        let f32_bytes = pcm(&[0.25, -0.75, 0.5]);
+        let s_f32 = parse_wav_mono_48k(&make_wav(3, 1, 48000, 32, None, &f32_bytes, false)).unwrap().unwrap();
+        let s_ext = parse_wav_mono_48k(&make_wav(0xFFFE, 1, 48000, 32, Some(GUID_SUBTYPE_IEEE_FLOAT), &f32_bytes, true)).unwrap().unwrap();
+        assert_eq!(s_f32, vec![0.25, -0.75, 0.5]);
+        assert_eq!(s_ext, vec![0.25, -0.75, 0.5]);
+
+        // WAVE_FORMAT_EXTENSIBLE PCM16 stereo 24 kHz -> mono downmix + 2x resample to 48 kHz
+        let stereo: Vec<u8> = [16384i16, 0, 16384, 0, 16384, 0, 16384, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let res = parse_wav_mono_48k(&make_wav(0xFFFE, 2, 24000, 16, Some(GUID_SUBTYPE_PCM), &stereo, false)).unwrap().unwrap();
+        assert_eq!(res.len(), 8);
+        assert!(res.iter().all(|v| (*v - 0.25).abs() < 1e-4), "{res:?}");
+
+        // Non-WAV returns Ok(None) so callers fall back to ffmpeg
+        assert_eq!(parse_wav_mono_48k(b"ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00").unwrap(), None);
+    }
+
+    #[test]
+    fn inject_streams_frames_drains_output_and_sends_mic_off() {
+        let (mut srv, cli) = UnixStream::pair().unwrap();
+        // Server simultaneously writes output-tap packets (proving concurrent drain) and reads injected mic packets
+        let mut srv_w = srv.try_clone().unwrap();
+        let writer = std::thread::spawn(move || {
+            let pkt = tap_msg_sid(OP_DATA, 1, &vec![0u8; 4096]);
+            for _ in 0..8 {
+                if srv_w.write_all(&pkt).is_err() {
+                    break;
+                }
+            }
+        });
+        let reader = std::thread::spawn(move || {
+            let mut msgs = Vec::new();
+            while let Ok(m) = read_msg(&mut srv) {
+                msgs.push(m);
+            }
+            msgs
+        });
+
+        // 1000 samples = 2 audio frames (960 + 40 zero-padded), plus 1 lead (20 ms) and 1 tail (20 ms) = 4 OP_MIC + 1 OP_MIC_OFF
+        let samples = vec![0.5f32; 1000];
+        let stats = inject_to(cli, &samples, 20, 20, &|| false).unwrap();
+        let _ = writer.join();
+        let msgs = reader.join().unwrap();
+
+        assert_eq!(stats.frames, 4);
+        assert!(!stats.stopped_early);
+        assert!(stats.drained_bytes > 0, "expected concurrent drain of output tap");
+        assert_eq!(msgs.len(), 5);
+        for (i, (op, sid, p)) in msgs[..4].iter().enumerate() {
+            assert_eq!((*op, *sid, p.len()), (OP_MIC, 0, MIC_FRAME_SAMPLES * 4), "frame {i}");
+        }
+        // frame 0: lead silence; frame 1: 0.5; frame 2: 40 samples of 0.5 then zero-padded; frame 3: tail silence
+        assert!(msgs[0].2.iter().all(|&b| b == 0));
+        assert_eq!(f32::from_le_bytes(msgs[1].2[0..4].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(msgs[2].2[39 * 4..40 * 4].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(msgs[2].2[40 * 4..41 * 4].try_into().unwrap()), 0.0);
+        assert!(msgs[3].2.iter().all(|&b| b == 0));
+        assert_eq!(msgs[4], (OP_MIC_OFF, 0, vec![]));
+    }
+
+    #[test]
+    fn inject_stop_early_still_sends_mic_off() {
+        let (mut srv, cli) = UnixStream::pair().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut ops = Vec::new();
+            while let Ok((op, _, _)) = read_msg(&mut srv) {
+                ops.push(op);
+            }
+            ops
+        });
+        let t0 = Instant::now();
+        let samples = vec![0.25f32; 48000 * 5]; // 5 seconds
+        let stats = inject_to(cli, &samples, 0, 0, &|| t0.elapsed() > Duration::from_millis(60)).unwrap();
+        let ops = reader.join().unwrap();
+        assert!(stats.stopped_early);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(ops.last(), Some(&OP_MIC_OFF));
     }
 }

@@ -166,6 +166,7 @@ x86sim io recordVideo --crf 18 --secs 5 detail.mp4  # optional software H.264 qu
 x86sim record start out.mp4                   # also accepts --crf N, in the background; record stop finishes the file
 x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: peak, RMS, where there was sound
 x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
+x86sim audio inject speech.wav                # stream a WAV/MP3/M4A file into the device's virtual microphone
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
@@ -221,6 +222,13 @@ To record while you make the sound, as `x86sim record` does for the screen: `x86
 S]` returns at once (it stops by itself after S seconds, default 300), then play the sound, then `x86sim audio record
 stop` finishes the WAV and answers the same object (`audio record status`: is it recording, for how long). Apple's
 simulator has no audio recording.
+
+`x86sim audio [PHONE] inject FILE [--lead-ms N] [--tail-ms N]` streams an audio file into a running device's
+virtual microphone over `simaudio-tap.sock` (as 20 ms 48 kHz mono float32 frames, paced monotonically with concurrent
+output-tap draining and a clean `MIC_OFF` on completion or Ctrl-C / SIGTERM). WAV files (8/16/24/32-bit PCM, 32/64-bit
+IEEE float, and `WAVE_FORMAT_EXTENSIBLE` / `fmt=65534`, any sample rate or channel count) are decoded natively; other
+formats such as MP3 and M4A fall back to `ffmpeg`. `--lead-ms` (default 300) and `--tail-ms` (default 600) pad silence
+before and after the audio so speech / voice-activity detectors open and close cleanly.
 
 ### Bluetooth
 
