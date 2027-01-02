@@ -25,16 +25,16 @@
 #include <sys/personality.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace a64 {
 namespace {
 constexpr u64 kPage = 4096;
 struct Mapping { u64 a, b; int prot; bool unnamed = false; };  // unnamed: no file behind it
-struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, ascending, and from the next page on their bytes
-constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '1'};
-u64 data_at(u64 pages) { return (sizeof(Header) + pages * 8 + kPage - 1) & ~(kPage - 1); }
+struct Header { char magic[8]; u64 pages; };  // then the pages' addresses, ascending, a hash of each, and from the next page on their bytes
+constexpr char kMagic[8] = {'A', '6', '4', 'S', 'A', 'M', 'E', '2'};
+u64 data_at(u64 pages) { return (sizeof(Header) + pages * 16 + kPage - 1) & ~(kPage - 1); }
 
 // How many threads there are beside this one, as the kernel lists them; -1: no telling
 int other_threads() {
@@ -154,39 +154,72 @@ void publish(const std::string &path, F write) {
     unlink(tmp.c_str());
 }
 
+// Tells most pages apart without a look at the file's: the bytes are compared all the same before one is mapped
+u64 page_hash(const void *page) {
+    const auto *w = (const u64 *)page;
+    u64 h[4] = {1, 2, 3, 4};
+    for (size_t i = 0; i < kPage / 8; i += 4)
+        for (int k = 0; k < 4; k++) h[k] = (h[k] ^ w[i + k]) * 0x9E3779B97F4A7C15ull, h[k] ^= h[k] >> 32;
+    return h[0] ^ h[1] * 3 ^ h[2] * 5 ^ h[3] * 7;
+}
+
 bool write_pages(int fd, const std::vector<u64> &pages) {
     const u64 at = data_at(pages.size());
     Header h{};
     memcpy(h.magic, kMagic, sizeof h.magic);
     h.pages = pages.size();
-    bool ok = pwrite(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && pwrite(fd, pages.data(), pages.size() * 8, sizeof h) == (ssize_t)(pages.size() * 8);
-    for (size_t i = 0; ok && i < pages.size(); i++) ok = pwrite(fd, (void *)pages[i], kPage, (off_t)(at + i * kPage)) == (ssize_t)kPage;
-    return ok;
+    std::vector<u64> head(pages), bytes(kPage / 8);
+    head.resize(2 * pages.size());
+    bool ok = true;
+    // (each page is copied first: its hash has to be that of the bytes in the file)
+    for (size_t i = 0; ok && i < pages.size(); i++) {
+        memcpy(bytes.data(), (void *)pages[i], kPage);
+        head[pages.size() + i] = page_hash(bytes.data());
+        ok = pwrite(fd, bytes.data(), kPage, (off_t)(at + i * kPage)) == (ssize_t)kPage;
+    }
+    return ok && pwrite(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && pwrite(fd, head.data(), head.size() * 8, sizeof h) == (ssize_t)(head.size() * 8);
 }
 
-// Maps the file's pages over those of `maps` (ascending) that are equal; `done`: the pages that a file before it has given already
-void map_equal_pages(int fd, const std::vector<Mapping> &maps, std::unordered_set<u64> &done) {
+// A page of ours that is in some file. done: it has its copy. hash: 0 until it was not equal once (most pages of the first file are equal)
+struct Own { u64 hash; bool done; };
+
+// Maps the file's pages over those of `maps` (ascending) that are equal
+void map_equal_pages(int fd, const std::vector<Mapping> &maps, std::unordered_map<u64, Own> &own) {
     struct stat st;
     const size_t size = fstat(fd, &st) == 0 ? (size_t)st.st_size : 0;
-    auto *file = size > kPage ? (const uint8_t *)mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : (const uint8_t *)MAP_FAILED;
-    if (file == MAP_FAILED) return;
-    const auto &h = *(const Header *)file;
-    const u64 *at = (const u64 *)(file + sizeof h), data = data_at(h.pages);
-    const bool whole = !memcmp(h.magic, kMagic, sizeof h.magic) && h.pages < (1u << 20) && data + h.pages * kPage == size;
+    Header h;
+    if (size <= kPage || pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || memcmp(h.magic, kMagic, sizeof h.magic) || h.pages >= (1u << 20) || data_at(h.pages) + h.pages * kPage != size) return;
+    std::vector<u64> head(2 * h.pages);
+    if (pread(fd, head.data(), head.size() * 8, sizeof h) != (ssize_t)(head.size() * 8)) return;
+    const u64 *at = head.data(), *hash = at + h.pages, data = data_at(h.pages);
+    struct Run { u64 i, n; int prot; };
+    std::vector<Run> runs;  // pages that are neighbours in the file, in one mapping here, and look equal
     size_t m = 0;
-    for (u64 i = 0; whole && i < h.pages;) {
+    for (u64 i = 0; i < h.pages; i++) {
         while (m < maps.size() && maps[m].b <= at[i]) m++;
         if (m == maps.size()) break;
-        // a run of pages that are neighbours in the file, in one mapping here, and equal
-        u64 n = 0;
-        while (i + n < h.pages && at[i + n] == at[i] + n * kPage && at[i] >= maps[m].a && at[i + n] < maps[m].b &&
-               !done.contains(at[i + n]) && !memcmp((void *)at[i + n], file + data + (i + n) * kPage, kPage))
-            n++;
-        if (n) mmap((void *)at[i], n * kPage, maps[m].prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)(data + i * kPage));
-        // (only now: an allocation writes to the C library's data, which may be one of the pages just compared)
-        for (u64 k = 0; k < n; k++) done.insert(at[i + k]);
-        i += n ? n : 1;
+        if (at[i] < maps[m].a || at[i] % kPage) continue;
+        const auto [o, fresh] = own.try_emplace(at[i], Own{0, false});
+        if (o->second.done) continue;
+        if (!fresh) {
+            if (!o->second.hash) o->second.hash = page_hash((void *)at[i]);
+            if (o->second.hash != hash[i]) continue;
+        }
+        if (!runs.empty() && runs.back().i + runs.back().n == i && at[i] == at[i - 1] + kPage && at[runs.back().i] >= maps[m].a) runs.back().n++;
+        else runs.push_back({i, 1, maps[m].prot});
     }
+    if (runs.empty()) return;
+    auto *file = (const uint8_t *)mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (file == MAP_FAILED) return;
+    // From here on nothing may allocate: malloc's state lies in a page that may be one of those compared
+    for (const Run &r : runs)
+        for (u64 i = r.i; i < r.i + r.n;) {
+            u64 n = 0;
+            while (i + n < r.i + r.n && !memcmp((void *)at[i + n], file + data + (i + n) * kPage, kPage)) n++;
+            if (n && mmap((void *)at[i], n * kPage, r.prot, MAP_PRIVATE | MAP_FIXED, fd, (off_t)(data + i * kPage)) != MAP_FAILED)
+                for (u64 k = 0; k < n; k++) own.find(at[i + k])->second.done = true;
+            i += n ? n : 1;
+        }
     munmap((void *)file, size);
 }
 
@@ -272,7 +305,7 @@ void share_same_pages(bool constants) {
     snprintf(hex, sizeof hex, "%016lx%s", (unsigned long)key, constants ? "c" : "");
     // The first process may be one with other libraries than most. So what a file did not have goes into a next one. With three, the
     // early small services used them up: most pages with the keys of thread variables were the same in all and in no file
-    std::unordered_set<u64> done;
+    std::unordered_map<u64, Own> own;
     for (int k = 0; k < 8; k++) {
         const std::string path = shared_dir() + "pages." + hex + "." + std::to_string(k);
         int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -282,7 +315,7 @@ void share_same_pages(bool constants) {
             publish(path, [&](int f) { return write_pages(f, pages); });
             if ((fd = open(path.c_str(), O_RDONLY | O_CLOEXEC)) < 0) return;
         }
-        map_equal_pages(fd, maps, done);  // (the one that wrote it too)
+        map_equal_pages(fd, maps, own);  // (the one that wrote it too)
         close(fd);
     }
 }
