@@ -10,7 +10,8 @@
 //! - while the host has memory to spare (`World::roomy`), background apps only after IDLE_HOT s and clean daemons after
 //!   LAST s, but OPENS as HOT ones (all kept as long as apps, a simulator's boot left 220 MB of them for ten minutes);
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
-//!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
+//!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s;
+//!   Darling's aslmanager as a clean one.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
 //! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end), and
@@ -75,6 +76,10 @@ const RESIDENT: &str = "UserFontManager,fontservicesd,nsurlsessiond,axassetsd,as
 const RETAIL_RESIDENT: &str = "com.apple.datamigrator,idroid-location,openurl";
 /// reclaimed even while dirty (an XPC transaction nobody ends; RAM 4, RAM 10)
 const DIRTY_OK: &str = "siriactionsd,corespeechd";
+/// Darling's own log trimmer (its argv[0]; an iOS daemon's is a path). syslogd asks for it at its start and when system.log
+/// is full; it works for a few seconds, then waits for good (1.8 MB). macOS ends it under memory pressure
+/// (EnablePressuredExit), and launchd starts it again for the next request. It reports no dirty state, so it has no mark
+const ASLMANAGER: &str = "aslmanager";
 /// system apps and UI angels: never reclaimed, never "the app in front" (Platforms 1/2, RAM 14: visionOS shell apps,
 /// watch / TV home, the iPad widget renderer). WidgetRenderer_Activities draws every Live Activity (Lock Screen, Dynamic
 /// Island) in scenes SpringBoard hosts; while none shows (its app in front, or a scene not made yet) it looked like a
@@ -1144,7 +1149,8 @@ impl Jetsam {
                 }
                 continue;
             }
-            let Some(jm) = r.jm.as_ref().filter(|j| j.1.len() >= 2) else { continue };
+            let unmarked = (r.exe == ASLMANAGER).then(|| (r.start, vec![0, 3]));
+            let Some(jm) = r.jm.as_ref().or(unmarked.as_ref()).filter(|j| j.1.len() >= 2) else { continue };
             let (dirty, name) = (jm.1[1], name_of(&r.exe));
             let idle_exit = dirty & 2 != 0 || self.cfg.demand.contains(name) || (self.cfg.xpc_idle && r.exe.contains(".xpc/"));
             if self.cfg.is_app(&r.exe) || !self.cfg.daemons || self.cfg.resident.contains(name) || dirty & 1 == 0 || !idle_exit {
@@ -1579,6 +1585,26 @@ mod tests {
             assert!(sweep(&mut j, t, true).is_empty());
         }
         assert_eq!(sweep(&mut j, 1101.0, true), [101]);
+    }
+
+    /// Darling's has no mark and goes once it did its work; other processes without one stay
+    #[test]
+    fn darlings_aslmanager_goes_once_idle() {
+        let cfg = Config { knobs: KNOBS.into_iter().collect(), daemons: true, ..Default::default() };
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        let mut sweep = |now: f64, cpu: f64| {
+            let procs = ["aslmanager", "/usr/sbin/aslmanager", "/usr/sbin/iokitd"].iter().zip(1..).map(|(n, pid)| (pid, 100 + pid, n.to_string(), 990.0, cpu)).collect();
+            let s = Sweep {
+                now, procs, jetsam: Some(vec![]), susp: Some(vec![]), front: None, fresh: None, start_of: HashMap::new(),
+                roomy: false, status: false, verbose: false,
+            };
+            j.sweep(&mut Simulated { cfg: cfg.clone(), s, killed: vec![] }, false, false)
+        };
+        // at work until 1010
+        for (t, cpu) in [(1000.0, 0.0), (1005.0, 1.0), (1010.0, 2.0), (1030.0, 2.0), (1050.0, 2.0)] {
+            assert!(sweep(t, cpu).is_empty(), "{t}");
+        }
+        assert_eq!(sweep(1070.0, 2.0), [101]);
     }
 
     #[test]
