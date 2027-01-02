@@ -4,8 +4,8 @@ Goal: download one file, run it, and get a booted phone with as little work as p
 Full releases are tagged `v<version>` (first: `v0.1.0`, 2026-11-11); pre-releases
 `v<version>-pre<N>`. The repository and its releases are public (`x86sim/x86sim`).
 
-What a release is: one AppImage built by `.github/workflows/release.yml` from a tag, with its `.zsync` and
-`SHA256SUMS`. It carries Darling, the simulator translator (`libarm64jit`), `mtlvk`, the retail stack (`ikernel`,
+What a release is: one AppImage built by `.github/workflows/release.yml` from a tag, with its `.zsync`, the same files
+as distribution packages (`.deb`, `.rpm`, Arch's `.pkg.tar.zst`; [section 6](#6-build-and-ci)) and `SHA256SUMS`. It carries Darling, the simulator translator (`libarm64jit`), `mtlvk`, the retail stack (`ikernel`,
 `fwprep`, `gpu-host` / `reims-vgpu` and guest drivers/daemons for retail iOS/iPadOS/macOS/watchOS/tvOS/HomeView),
 the hub (`x86sim serve`) and command-line tools, and our guest-side binaries; nothing from Apple. The hub's Setup
 page (or `x86sim.AppImage aot setup ...`) checks the computer, makes Darling usable (no root in userns or nonroot
@@ -287,6 +287,14 @@ for the result and any phones to restart.
   `guest-mac/`), pinned tools (ipsw, 7-Zip, rcodesign; sha256 checked), the Web Inspector frontend
   (`build/webinspector.sh`: needs `zstd` and glib's `gresource`, in deps-ubuntu.sh), licenses, Apple-content check,
   appimagetool (pinned, sha256 checked) with our AppImage runtime → `x86sim-<version>-x86_64.AppImage` + `.zsync` + `SHA256SUMS`.
+- **Distribution packages:** `appimage.sh` then makes `x86sim-<version>-x86_64.deb`, `.rpm` and `.pkg.tar.zst` from the same
+  AppDir with nfpm (pinned, sha256 checked; `build/release/nfpm.yaml`): `/usr/lib/x86sim` (AppRun and its files, unpacked: no FUSE),
+  `/usr/bin/x86sim` (a link to AppRun), the menu entry and icon, and the host programs and libraries as dependencies.
+  Nothing in them is setuid: Darling is installed by Setup as from the AppImage (`/opt/x86sim`, or the home folder), and
+  removing the package leaves both (`sudo sh /usr/lib/x86sim/usr/share/x86sim/install-helper.sh uninstall` before it removes `/opt/x86sim`).
+  They have no self-update and are not signed. Arch needs `openssl-3` beside its OpenSSL 4 (darlingserver links
+  `libcrypto.so.3`). `build.yml` installs each on its distributions and starts x86sim
+  (`tests/cli/package-install.sh`).
 - `build/release/docker-build.sh`: the same in an `ubuntu:24.04` container with the checkout mounted read-only (local
   check of the CI build).
 - `.github/workflows/build.yml` (reusable): builds only what changed. `build/release/ci.sh keys` gives each component
@@ -301,7 +309,7 @@ for the result and any phones to restart.
   packs the AppImage (zstd 9) on main and manual runs, on a PR only with the `appimage` label (adding it starts a run);
   a manual run (`gh workflow run ci --ref <branch> [-f appimage=false] [-f fresh=true]`) can skip packing or rebuild
   everything. `release.yml`: tag `v<version>` → GitHub release (marked latest), `v<version>-pre<N>` → pre-release (or a
-  manual run naming a tag); each with AppImage, zsync, SHA256SUMS.
+  manual run naming a tag); each with AppImage, zsync, packages, SHA256SUMS.
 
 Build times, measured locally in November 2026 (Ryzen 7 9800X3D, `-j8`, a phone running alongside): Darling 26k targets
 ≈ 8.5 min wall, 50 CPU-min summed over jobs; arm64jit + arm64host < 1 min; mtlvk ≈ 1.5 min; launcher < 30 s; packing ≈ 1

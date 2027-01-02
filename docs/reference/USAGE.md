@@ -101,7 +101,7 @@ xcrun devicectl device process launch --device work --terminate-existing com.exa
 ```
 
 ```sh
-x86sim update --check --json                  # AppImage only: exit 3 when a newer release is available
+x86sim update --check --json                  # AppImage only (not a distribution package): exit 3 when a newer release is available
 x86sim update                                 # install it; lists the phones to restart and the images to build
 x86sim aot setup check                        # Setup's check: CPU, kernel, memory, disk, GPU, host programs
 x86sim aot setup install-missing --dry-run    # the install of the host programs it misses (pkexec; without --dry-run: runs it)

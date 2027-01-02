@@ -50,6 +50,16 @@ chmod +x x86sim-*-x86_64.AppImage
 ./x86sim-*-x86_64.AppImage
 ```
 
+**As a package:** the [latest release](https://github.com/x86sim/x86sim/releases/latest) also has one for each of these.
+It brings what x86Sim needs and doesn't update itself: install the newer package instead.
+
+| System | Install the downloaded file |
+|---|---|
+| Ubuntu, Debian | `sudo apt install ./x86sim-*-x86_64.deb` |
+| Fedora | `sudo dnf install ./x86sim-*-x86_64.rpm` |
+| openSUSE Tumbleweed | `sudo zypper install --allow-unsigned-rpm ./x86sim-*-x86_64.rpm` |
+| Arch | `sudo pacman -U x86sim-*-x86_64.pkg.tar.zst` |
+
 Nearly everything goes into your home folder. If your system blocks the sandboxing x86Sim uses (Ubuntu does by default),
 Setup asks for your password once.
 
