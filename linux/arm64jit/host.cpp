@@ -2071,6 +2071,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     if (const char *e = getenv("X86SIM_A64_PROXY_INSERT"); exe.ends_with("/xpcproxy_sim") && !(e && atoi(e) == 1))
         for (char *v : genv)
             if (v && !strncmp(v, "DYLD_INSERT_LIBRARIES=", 22)) insert = v, *insert = '_';
+    g_place_records = !insert;
     Mapped dyld = map_macho(root + "/usr/lib/dyld_sim", true);
     g_dyld_path = root + "/usr/lib/dyld_sim";
     dyld_sim_patches(dyld.slide);

@@ -7,8 +7,8 @@
 // So is what they and we keep in memory without a name: Darling's tables, the commpages, our entry points (boundary.cpp).
 // A second pass before the program's main does the same with the pages that are read-only by then: dyld_sim has fixed up the shared
 // cache's constants, which is the same work in every process again. And with the cache's code that we changed (malloc.cpp, objc.cpp),
-// and its data, if no other thread of the guest's runs that could write it. And, if none of ours runs either, with the libraries'
-// data again: much of it was written since, with the same in every process.
+// its data and dyld_sim's records of the libraries (dyldsim.cpp), if no other thread of the guest's runs that could write them. And,
+// if none of ours runs either, with the libraries' data again: much of it was written since, with the same in every process.
 // shared_file does it for a file every process makes: the stub dylibs (stubdylib.cpp), 138 KB in each.
 // X86SIM_A64_SAME_PAGES=0 turns it off.
 #include "a64.h"
@@ -198,22 +198,36 @@ bool same_pages_off() {
 std::string run_dir(const std::string &prefix) { return prefix + "/private/var/run/"; }  // (emptied when the phone starts)
 }  // namespace
 
-int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
-    if (same_pages_off() || !(personality(0xffffffff) & ADDR_NO_RANDOMIZE)) return -1;  // (its addresses are its own)
+// The phone's prefix; empty: nothing is shared here
+static const std::string &phone_prefix() {
     static const std::string prefix = [] {
         u64 key;
         std::string p;
-        library_data(&key, &p, false);
+        if (!same_pages_off() && (personality(0xffffffff) & ADDR_NO_RANDOMIZE)) library_data(&key, &p, false);  // (else its addresses are its own)
         return p;
     }();
-    if (prefix.empty()) return -1;
+    return prefix;
+}
+
+bool phone_files() { return !phone_prefix().empty(); }
+
+int phone_file(const std::string &name) {
+    return phone_files() ? open((run_dir(phone_prefix()) + name).c_str(), O_RDONLY | O_CLOEXEC) : -1;
+}
+
+void publish_phone_file(const std::string &name, const void *bytes, size_t size) {
+    if (phone_files()) publish(run_dir(phone_prefix()) + name, [&](int fd) { return pwrite(fd, bytes, size, 0) == (ssize_t)size; });
+}
+
+int shared_file(const std::string &name, const std::vector<uint8_t> &bytes) {
+    if (!phone_files()) return -1;
     // launchd_sim and a few processes that load something more have other addresses in it: room for some versions, and an end to them
     for (int k = 0; k < 8; k++) {
-        const std::string path = run_dir(prefix) + "x86sim-" + name + "." + std::to_string(k);
-        int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        const std::string file = "x86sim-" + name + "." + std::to_string(k);
+        int fd = phone_file(file);
         if (fd < 0) {
-            publish(path, [&](int f) { return pwrite(f, bytes.data(), bytes.size(), 0) == (ssize_t)bytes.size(); });
-            if ((fd = open(path.c_str(), O_RDONLY | O_CLOEXEC)) < 0) return -1;
+            publish_phone_file(file, bytes.data(), bytes.size());
+            if ((fd = phone_file(file)) < 0) return -1;
         }
         struct stat st;
         if (fstat(fd, &st) == 0 && (size_t)st.st_size == bytes.size()) {
@@ -245,7 +259,9 @@ void share_same_pages(bool constants) {
     if (prefix.empty()) return;
     // Before the first page is shared, never after: where a file is mapped by then, a page given back comes back with the file's bytes
     if (!constants && quiet) drop_empty_pages(maps);
+    const auto records = constants ? dyld_records() : std::pair<u64, u64>{};  // (also if they are not shared here: the first process writes their table)
     if (constants && alone) {  // what was added since
+        if (records.first) maps.push_back({records.first, records.second, PROT_READ | PROT_WRITE});
         maps.push_back({(u64)&fixed_data(), (u64)&fixed_data() + kPage, PROT_READ | PROT_WRITE});
         for (const auto &[a, b] : setup_memory()) maps.push_back({a & ~(kPage - 1), (b + kPage - 1) & ~(kPage - 1), PROT_READ | PROT_WRITE});
         std::sort(maps.begin(), maps.end(), [](const Mapping &x, const Mapping &y) { return x.a < y.a; });

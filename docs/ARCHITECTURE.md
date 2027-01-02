@@ -154,7 +154,9 @@ minute after its file RSS grew. An idle process that wakes regularly maps the sa
 follow each other closely back off, up to a minute apart; a burst (64 MB: a launch) is trimmed at once. Pages of the AOT image stay shared between processes: image code is never linked to
 code a process translated itself (such a link made the image page private). The data of Darling's libraries, the loaders and
 libarm64jit ends up the same in every process, as nothing is randomized: once set up, a process maps one copy of it over its own
-where the bytes are equal (`samepages.cpp`, `X86SIM_A64_SAME_PAGES=0`: not), 0.7 MB each. The stub dylibs (`stubdylib.cpp`) are one file
+where the bytes are equal (`samepages.cpp`, `X86SIM_A64_SAME_PAGES=0`: not), 0.7 MB each. So do
+dyld_sim's records of the 460 libraries that CoreFoundation needs, 0.4 MB each: `dyldsim.cpp` gives them the same addresses in every
+process, from a table that the device's first process writes. The stub dylibs (`stubdylib.cpp`) are one file
 per device for the same reason.
 
 ### Pre-translation (tools/launcher x86sim aot)

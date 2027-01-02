@@ -1290,6 +1290,8 @@ void GuestThread::CallSVC(uint32_t swi) {
     if (swi == kSwiftConfVerifySvc) { swiftconf_verify(*this); return; }
     if (swi == kDyldScanSvcA || swi == kDyldScanSvcB) { dyld_scan_step(*this, swi == kDyldScanSvcB); return; }
     if (swi == kDyldFindSvc) { dyld_find_step(*this); return; }
+    if (swi == kDyldRecordSvc) { dyld_record_step(*this); return; }
+    if (swi == kDyldOwnedSvc) { dyld_owned_step(*this); return; }
     if (swi == kObjcHfaSvc) { objc_hfa_step(*this); return; }
     if (swi == kAudioEntrySvc) { audio_entry_step(*this, pc0 - 4); return; }
     if (swi == kAudioRegSvc) { audio_register_step(*this); return; }

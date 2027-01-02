@@ -243,6 +243,14 @@ constexpr u32 kDyldScanSvcA = 0xfffb, kDyldScanSvcB = 0xfffa;
 std::optional<u32> dyld_scan_read_code(u64 a);
 // "svc #0xfff8": dyld_sim's findImageMappedAt loader scan (dyldsim.cpp), substituted by MemoryReadCode.
 constexpr u32 kDyldFindSvc = 0xfff8;
+// "svc #0xffcd": dyld_sim's allocation of its record of a library (dyldsim.cpp), substituted by MemoryReadCode. 0xffcc: the end of its
+// allocator's check whether memory is its own.
+constexpr u32 kDyldRecordSvc = 0xffcd, kDyldOwnedSvc = 0xffcc;
+extern bool g_place_records;  // off in a process that loads few libraries; before dyld_sim runs
+void dyld_record_step(GuestThread &t);
+void dyld_owned_step(GuestThread &t);
+// Before main: the memory of the records that have the same address in every process; {0, 0}: none here. For share_same_pages
+std::pair<u64, u64> dyld_records();
 // "svc #0xffe9": libobjc's _headerForAddress entry (objc.cpp), substituted by MemoryReadCode.
 constexpr u32 kObjcHfaSvc = 0xffe9;
 std::optional<u32> objc_hfa_read_code(u64 a);
@@ -487,7 +495,11 @@ void native_objc_stats();  // hits/misses into the process log
 std::string unique_tmp_path(const std::string &base);  // collision-free across Linux PID namespaces
 // samepages.cpp: once the process is set up, before any guest code and other thread; `constants`: once its libraries are loaded
 void share_same_pages(bool constants);
-// A file of the phone's with these bytes, the same for every process that asks (samepages.cpp), open for reading; -1: none
+// A file in the phone's run folder, which is emptied when it starts (samepages.cpp): open for reading, or -1; a new one, if there is none yet
+bool phone_files();  // whether there can be any: not if sharing is turned off, or this process's addresses are its own
+int phone_file(const std::string &name);
+void publish_phone_file(const std::string &name, const void *bytes, size_t size);
+// One with these bytes, the same for every process that asks, open for reading; -1: none
 int shared_file(const std::string &name, const std::vector<uint8_t> &bytes);
 void jitcache_prepare(const std::string &cache_path, const std::string &exe);  // read UUID; call before first Jit
 // Speed 14: fixed placement of non-cache Mach-Os (dylibs, bundles, app executables) in the free top of the cache
