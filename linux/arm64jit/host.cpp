@@ -459,7 +459,7 @@ static void h_helper_vlog(GuestThread &t, u32) {
 static u64 g_all_image_infos[512];
 static u64 g_main_mh;
 static u64 g_dyld_mh;
-static std::string g_dyld_path;  // dyld_sim's file (x86sim profile: not in its own image list)
+std::string g_dyld_path;  // dyld_sim's file (x86sim profile: not in its own image list)
 // dyld_all_image_infos.notification for lldb (it breaks there to learn of image list changes, and only at an address
 // inside a module it knows): a "ret" in dyld_sim's header padding, supplied by the code fetch (gdbstub.cpp), never in
 // memory. h_helper_image_list_changes calls it as dyld calls notification(mode, count, dyld_image_info[]).
