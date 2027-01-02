@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sat, 2 Jan 2027 01:28:25 -0800
+Subject: [PATCH] code: only the pages in use are kept in memory
+
+The library's code and constants and the GPU driver's were copied whole into
+memory of the process's own, so that no thread waits for the disk where Linux
+drops pages of files. Just after the start 14 of the library's 28.5 MB of code
+are mapped (counted without the copy, no guest yet).
+
+What a compile used of other libraries was kept page by page already: the
+pages in use are written back in place. The library and the driver are now
+kept the same way from the start, and what they use later follows the next
+compile. The rest of their files is read ahead once and stays pages of the
+files, so code that runs for the first time may wait for the disk once.
+
+X86SIM_GPU_COPY_CODE=1 copies everything as before, to compare.
+
+Upstream-Status: Inappropriate [x86Sim's choice of memory over the first run of cold code]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/reims-vgpu-vulkan/src/os/linux/code.rs | 89 +++++++++++++++++--
+ 1 file changed, 80 insertions(+), 9 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux/code.rs b/crates/reims-vgpu-vulkan/src/os/linux/code.rs
+index 28d702a..809f03a 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux/code.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/code.rs
+@@ -175,12 +175,20 @@ pub fn keep_code_in_memory(driver: usize) {
+     STARTED.call_once(|| {
+         let body = move || {
+             super::hints::drop_inherited_floor();
+-            keep("the program's code and constants", || {
+-                copy_segments(&object_of(copy as *const () as usize))
+-            });
+-            keep("the GPU driver's code and constants", || {
+-                keep_library(driver)
+-            });
++            let program = copy as *const () as usize;
++            if std::env::var_os("X86SIM_GPU_COPY_CODE").is_none() {
++                keep(
++                    "the program's and the GPU driver's code and constants",
++                    || keep_in_use(&[program, driver]),
++                );
++            } else {
++                keep("the program's code and constants", || {
++                    copy_segments(&object_of(program))
++                });
++                keep("the GPU driver's code and constants", || {
++                    keep_library(driver)
++                });
++            }
+             // From here on a pass follows a compile ([`compile_ended`]).
+             let at_first = in_use().map(|libraries| libraries.into_values().flatten().collect());
+             if let Ok(at_first) = at_first {
+@@ -239,8 +247,31 @@ fn keep_used(before: &str, at_first: &BTreeSet<usize>) -> Result<usize> {
+     libraries.retain(|path, pages| {
+         before.contains(path.as_str()) && pages.iter().any(|page| !at_first.contains(page))
+     });
++    write_back_in_use(libraries.into_keys())
++}
++
++/// Writes back in place the pages in use of the libraries that hold `functions`, and has the rest of
++/// their files read ahead (x86Sim; X86SIM_GPU_COPY_CODE keeps copies of all their pages instead).
++/// What they use from then on follows the next compile, as any library's does ([`keep_used`]).
++fn keep_in_use(functions: &[usize]) -> Result<usize> {
++    let maps = std::fs::read_to_string("/proc/self/maps")?;
++    let files: BTreeSet<&str> = (functions.iter())
++        .flat_map(|&at| libraries(&maps, at))
++        .collect();
++    for m in maps.lines().filter_map(mapped) {
++        if files.contains(m.path) && m.is_unwritable(CODE_AND_CONSTANTS) {
++            let start = std::ptr::with_exposed_provenance_mut(m.pages.start);
++            // SAFETY: advice, which changes no byte of the pages, mapped or not.
++            unsafe { libc::madvise(start, m.pages.len(), libc::MADV_WILLNEED) };
++        }
++    }
++    write_back_in_use(files.into_iter().map(str::to_owned))
++}
++
++/// Writes back in place the pages in use of the libraries at `paths`; their bytes.
++fn write_back_in_use(paths: impl Iterator<Item = String>) -> Result<usize> {
+     // Each is held loaded, so its pages lie where they did, or it is left.
+-    let held: BTreeMap<String, Held> = (libraries.into_keys())
++    let held: BTreeMap<String, Held> = paths
+         .filter_map(|path| hold(&path).map(|held| (path, held)))
+         .collect();
+     let memory = own_memory()?;
+@@ -403,8 +434,15 @@ impl Drop for Held {
+ /// Holds the library of the file at `path` loaded; `None` where it is not.
+ fn hold(path: &str) -> Option<Held> {
+     let name = CString::new(path).ok()?;
+-    // SAFETY: a file's name: the call holds the library where it is loaded, and loads none.
+-    let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
++    // The program itself has no name the loader knows: it is asked for by none.
++    let program = std::fs::read_link("/proc/self/exe").is_ok_and(|exe| exe.as_os_str() == path);
++    let name = if program {
++        std::ptr::null()
++    } else {
++        name.as_ptr()
++    };
++    // SAFETY: a file's name, or none: the call holds the library where it is loaded, and loads none.
++    let library = unsafe { libc::dlopen(name, libc::RTLD_NOLOAD | libc::RTLD_NOW) };
+     NonNull::new(library).map(Held)
+ }
+ 
+@@ -1182,6 +1220,39 @@ mod tests {
+         );
+     }
+ 
++    /// Of a library kept by its use, the pages in use are the process's own and the others stay its
++    /// file's; the code runs on.
++    #[test]
++    fn a_library_s_pages_in_use_alone_are_kept() {
++        if std::env::var_os(CHILD).is_none() {
++            let (passed, stderr) = in_a_child("a_library_s_pages_in_use_alone_are_kept");
++            return assert!(passed && stderr.contains("kept by use"), "{stderr}");
++        }
++        // SAFETY: the C library's mathematics, whose `j0` takes and returns a double.
++        let run = unsafe {
++            let library = libc::dlopen(c"libm.so.6".as_ptr(), libc::RTLD_NOW);
++            let function = libc::dlsym(library, c"j0".as_ptr());
++            assert!(!function.is_null());
++            std::mem::transmute::<*mut c_void, extern "C" fn(f64) -> f64>(function)
++        };
++        let (at, value) = (run as *const () as usize, run(1.0).to_bits());
++        let path = mapping_of(at).1.expect("a file's");
++        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++        for pages in unwritable(&maps, &path, CODE) {
++            let start = std::ptr::with_exposed_provenance_mut(pages.start);
++            // SAFETY: clean pages of a file, which are read again where they are used.
++            unsafe { libc::madvise(start, pages.len(), libc::MADV_DONTNEED) };
++        }
++        assert_eq!(run(1.0).to_bits(), value);
++        let used = in_use().unwrap()[&path].len() * page_size() as usize;
++        assert!(keep_in_use(&[at]).unwrap() >= used);
++        let [size, _, own] = kib_of(&path, "r-x");
++        assert!(0 < own && own < size, "{own} of {size} KiB");
++        assert!(own_pages(&path).contains(&(at & !(page_size() as usize - 1))));
++        assert_eq!(run(1.0).to_bits(), value);
++        eprintln!("kept by use");
++    }
++
+     /// The bytes that became writable, or went, are those no unwritable mapping holds any more.
+     #[test]
+     fn the_code_that_changed_meanwhile_is_counted() {
+-- 
+2.53.0
+

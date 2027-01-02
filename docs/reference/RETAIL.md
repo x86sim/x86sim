@@ -489,8 +489,12 @@ What each does:
 
 Not changed:
 
-- **gpu-host keeps its code and the GPU driver's in private memory** (72 MB on NVIDIA): reims-vgpu does so on purpose, as a
-  frame otherwise waits for the disk where another program keeps it busy (1.2 s against 25 ms, by its own measurements).
+- **gpu-host keeps its code and the GPU driver's in private memory**: reims-vgpu does so on purpose, as a frame otherwise
+  waits for the disk where another program keeps it busy (1.2 s against 25 ms, by its own measurements). It copied all of both
+  (72 MB on NVIDIA); now only the pages in use are kept
+  (`build/retail-patches/reims-vgpu/code-only-the-pages-in-use-are-kept.patch`; not measured on a device yet).
+  `X86SIM_GPU_COPY_CODE=1` copies everything, to compare. Locking the files' pages instead (`mlock`) would share them with
+  the host's programs, but a user may lock 8 MB on many distributions.
 - **gpu-host's glibc heap**: 58-70 MB at 10 min, 126-194 MB after use. It is Mesa's and the driver's, and gpu-host
   trims it only after a heavy pipeline compile (reims-vgpu `heap_trim.rs`). Trimming it when the GPU goes idle too
   would need a change to the GPU sources.
