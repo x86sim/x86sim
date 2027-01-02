@@ -265,6 +265,8 @@ constexpr u32 kLzfseSvcInit = 0xffed, kLzfseSvcReinit = 0xffec, kLzfseSvcProc = 
 void lzfse_prepare(const std::string &cache_path);
 std::optional<u32> lzfse_read_code(u64 a);
 void astc_prepare(const std::string &cache_path);
+void astc_fork_lock();  // around fork(), as gheap_fork_lock
+void astc_fork_unlock();
 std::optional<u32> astc_read_code(u64 a);
 extern u64 g_exit_stub;  // "svc #0xffff": LR of every native->guest call
 

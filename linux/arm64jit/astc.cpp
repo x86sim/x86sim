@@ -14,11 +14,12 @@
 // buffer, lets libate decode, and compares the two at the next call (logs mismatching bytes).
 #include "a64.h"
 #include "third_party/astcenc/astcenc.h"
+#include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace a64 {
@@ -37,24 +38,45 @@ int mode() {  // 0 off, 1 native, 2 verify
     return m;
 }
 
-struct Ctx {
-    astcenc_context *c = nullptr;
-    ~Ctx() { if (c) astcenc_context_free(c); }
-};
-// per thread and block size (astcenc contexts take one thread index; SpringBoard decodes on several threads)
-astcenc_context *ctx_for(unsigned bx, unsigned by) {
-    thread_local std::map<u32, std::unique_ptr<Ctx>> m;
-    auto &p = m[bx << 8 | by];
-    if (!p) {
-        p = std::make_unique<Ctx>();
-        astcenc_config cfg;
-        if (astcenc_config_init(ASTCENC_PRF_LDR, bx, by, 1, ASTCENC_PRE_FASTEST, ASTCENC_FLG_DECOMPRESS_ONLY, &cfg) != ASTCENC_SUCCESS ||
-            astcenc_context_alloc(&cfg, 1, &p->c) != ASTCENC_SUCCESS) {
-            p->c = nullptr;
-            logf("astc: no astcenc context for %ux%u", bx, by);
+// astcenc contexts nobody decodes with, by block size (one takes one thread at a time; SpringBoard decodes on several). Each has 3.5 MB of tables
+// that take 2 to 9 ms to make: they go when nothing was decoded for half a minute.
+struct FreeContext { void operator()(astcenc_context *c) const { astcenc_context_free(c); } };
+using Context = std::unique_ptr<astcenc_context, FreeContext>;
+std::mutex g_ctx_mu;
+auto &g_ctx_idle = *new std::vector<std::pair<u32, Context>>;  // (never destroyed: every()'s thread runs until the process has ended)
+bool g_ctx_used;  // since the last look
+
+Context take_context(unsigned bx, unsigned by) {
+    {
+        std::lock_guard l(g_ctx_mu);
+        const auto it = std::find_if(g_ctx_idle.begin(), g_ctx_idle.end(), [&](const auto &i) { return i.first == (bx << 8 | by); });
+        if (it != g_ctx_idle.end()) {
+            Context c = std::move(it->second);
+            g_ctx_idle.erase(it);
+            return c;
         }
     }
-    return p->c;
+    astcenc_config cfg;
+    astcenc_context *c = nullptr;
+    if (astcenc_config_init(ASTCENC_PRF_LDR, bx, by, 1, ASTCENC_PRE_FASTEST, ASTCENC_FLG_DECOMPRESS_ONLY, &cfg) != ASTCENC_SUCCESS ||
+        astcenc_context_alloc(&cfg, 1, &c) != ASTCENC_SUCCESS) {
+        logf("astc: no astcenc context for %ux%u", bx, by);
+        return nullptr;
+    }
+    return Context(c);
+}
+void give_context(unsigned bx, unsigned by, Context c) {
+    std::lock_guard l(g_ctx_mu);
+    static bool watched = false;
+    if (!std::exchange(watched, true)) {
+        every(30, [] {
+            std::vector<std::pair<u32, Context>> unused;  // (freed after the lock)
+            std::lock_guard l(g_ctx_mu);
+            if (!std::exchange(g_ctx_used, false)) unused.swap(g_ctx_idle);
+        });
+    }
+    g_ctx_used = true;
+    g_ctx_idle.emplace_back(bx << 8 | by, std::move(c));
 }
 
 // at_block_format_t 1..14: LDR ASTC footprints
@@ -98,7 +120,7 @@ bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<ui
     if (!blocks || !w || !h || z > 1 || w > 16384 || h > 16384) return false;
     const unsigned nbx = (w + bx - 1) / bx, nby = (h + by - 1) / by;
     if (brow < (u64)nbx * 16) return false;
-    astcenc_context *c = ctx_for(bx, by);
+    Context c = take_context(bx, by);
     if (!c) return false;
     std::vector<uint8_t> packed;
     const uint8_t *data = (const uint8_t *)(blocks & GuestThread::kTbi);
@@ -112,8 +134,9 @@ bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<ui
     astcenc_image img{w, h, 1, ASTCENC_TYPE_U8, slices};
     const astcenc_swizzle sw = tf == 6 ? astcenc_swizzle{ASTCENC_SWZ_B, ASTCENC_SWZ_G, ASTCENC_SWZ_R, ASTCENC_SWZ_A}
                                        : astcenc_swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
-    const astcenc_error e = astcenc_decompress_image(c, data, (size_t)nbx * nby * 16, &img, &sw, 0);
-    astcenc_decompress_reset(c);
+    const astcenc_error e = astcenc_decompress_image(c.get(), data, (size_t)nbx * nby * 16, &img, &sw, 0);
+    astcenc_decompress_reset(c.get());
+    give_context(bx, by, std::move(c));
     if (e != ASTCENC_SUCCESS) {
         logf("astc: astcenc_decompress_image %s", astcenc_get_error_string(e));
         return false;
@@ -122,6 +145,9 @@ bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<ui
     return true;
 }
 }  // namespace
+
+void astc_fork_lock() { g_ctx_mu.lock(); }
+void astc_fork_unlock() { g_ctx_mu.unlock(); }
 
 void astc_prepare(const std::string &cache_path) {
     std::vector<u64> addrs;

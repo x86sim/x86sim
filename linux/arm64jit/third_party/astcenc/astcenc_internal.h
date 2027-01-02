@@ -22,6 +22,7 @@
 #ifndef ASTCENC_INTERNAL_INCLUDED
 #define ASTCENC_INTERNAL_INCLUDED
 
+#include <sys/mman.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -2192,7 +2193,16 @@ T* aligned_malloc(size_t size, size_t align)
 #if defined(_WIN32)
 	ptr = _aligned_malloc(size, real_align);
 #else
-	error = posix_memalign(&ptr, real_align, size);
+	// x86Sim: a mapping of its own, with its length before the buffer. After the first free of such a block glibc takes the next
+	// ones from the thread's heap (its mmap threshold grows), and that keeps them.
+	assert(real_align <= 64);
+	ptr = mmap(nullptr, size + 64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	error = ptr == MAP_FAILED;
+	if (!error)
+	{
+		*static_cast<size_t*>(ptr) = size + 64;
+		ptr = static_cast<char*>(ptr) + 64;
+	}
 #endif
 
 	if (error || (!ptr))
@@ -2214,7 +2224,11 @@ void aligned_free(T* ptr)
 #if defined(_WIN32)
 	_aligned_free(ptr);
 #else
-	free(ptr);
+	if (ptr)
+	{
+		void* base = reinterpret_cast<char*>(ptr) - 64;
+		munmap(base, *static_cast<size_t*>(base));
+	}
 #endif
 }
 
