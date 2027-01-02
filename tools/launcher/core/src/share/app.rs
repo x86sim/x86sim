@@ -80,6 +80,7 @@ fn detach(c: &mut std::process::Command) -> std::io::Result<()> {
     Ok(())
 }
 
-fn data_dir() -> PathBuf {
+/// The user's own data folder
+pub(crate) fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share")).join("x86sim")
 }

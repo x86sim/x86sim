@@ -66,9 +66,15 @@ pub fn run(inst: &Instance, mut args: Vec<String>) -> Result<()> {
                     if q.since_ts.is_none() {
                         print(net::log(inst, &q, None));
                     }
+                    let mut read = net::state(inst);
                     let mut seen: std::collections::HashSet<String> = net::log(inst, &q, None).into_iter().filter(|e| !e.pending).map(|e| e.id).collect();
                     while std::time::Instant::now() < end {
                         std::thread::sleep(Duration::from_millis(300));
+                        let now = net::state(inst);
+                        if now == read {
+                            continue;
+                        }
+                        read = now;
                         let new: Vec<net::Entry> = net::log(inst, &q, None).into_iter().filter(|e| !e.pending && !seen.contains(&e.id)).collect();
                         for e in &new {
                             seen.insert(e.id.clone());

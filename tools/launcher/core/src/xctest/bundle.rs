@@ -283,11 +283,16 @@ impl Store {
         let mut h = blake2::Blake2b512::new();
         ents.iter().for_each(|e| h.update(e));
         h.update(stored);
+        self.keep(h, &ents, |to| std::fs::write(to, stored))
+    }
+
+    /// Writes the object whose entries and stored bytes `h` has hashed, unless it is there already; its id
+    fn keep(&mut self, h: blake2::Blake2b512, ents: &[Vec<u8>], data: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<String> {
         let id = format!("0~{}", B64.encode(h.finalize()));
         if self.ids.insert(id.clone()) {
-            std::fs::write(self.dir.join(format!("data.{id}")), stored)?;
+            data(&self.dir.join(format!("data.{id}")))?;
             let mut r = derlen(ents.len());
-            for e in &ents {
+            for e in ents {
                 r.extend(derlen(e.len()));
                 r.extend(e);
             }
@@ -307,10 +312,17 @@ impl Store {
 
     /// A file's payload: (id, size); media and archives stored as they are
     pub fn file(&mut self, path: &Path) -> Result<(String, usize)> {
-        let raw = std::fs::read(path).with_context(|| path.display().to_string())?;
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let squeeze = !["mp4", "mov", "jpg", "jpeg", "png", "heic", "gz", "zip"].contains(&ext.as_str());
-        Ok((self.put(&raw, &[], squeeze)?, raw.len()))
+        if !["mp4", "mov", "jpg", "jpeg", "png", "heic", "gz", "zip"].contains(&ext.as_str()) {
+            let raw = std::fs::read(path).with_context(|| path.display().to_string())?;
+            return Ok((self.put(&raw, &[], true)?, raw.len()));
+        }
+        // (never whole in memory: a long test's screen recording is large)
+        let open = || std::fs::File::open(path);
+        let mut h = blake2::Blake2b512::new();
+        let size = open().and_then(|mut f| std::io::copy(&mut f, &mut h)).with_context(|| path.display().to_string())?;
+        let id = self.keep(h, &[], |to| std::io::copy(&mut open()?, &mut std::fs::File::create(to)?).map(drop))?;
+        Ok((id, size as usize))
     }
 
     /// A directory listing (entries: (name, is_dir, id)), sorted by name, as Xcode's JSON
@@ -423,6 +435,20 @@ fn merge_objects(objs: Vec<&Val>) -> Val {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture or a recording is streamed into the bundle: the same object as its bytes put there as they are
+    #[test]
+    fn media_is_stored_as_it_is() {
+        let d = crate::dev::testutil::tmp("xcmedia");
+        let (bytes, path) = (vec![7u8; 100_000], d.join("a.MP4"));
+        std::fs::write(&path, &bytes).unwrap();
+        let (mut a, mut b) = (Store::new(&d.join("a")).unwrap(), Store::new(&d.join("b")).unwrap());
+        let (id, size) = a.file(&path).unwrap();
+        assert_eq!((&id, size), (&b.put(&bytes, &[], false).unwrap(), bytes.len()));
+        for f in ["data", "refs"].map(|k| format!("Data/{k}.{id}")) {
+            assert_eq!(std::fs::read(d.join("a").join(&f)).unwrap(), std::fs::read(d.join("b").join(&f)).unwrap());
+        }
+    }
 
     #[test]
     fn typed_encoding() {

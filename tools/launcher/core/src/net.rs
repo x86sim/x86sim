@@ -4,7 +4,7 @@
 //! net_mock (bin/mcp_parts/net.rs), `x86sim net`, the browser page (share/device.rs) and the launcher.
 use crate::instance::Instance;
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -268,9 +268,49 @@ fn log_files(inst: &Instance) -> Vec<(PathBuf, String, u32, bool)> {
         .collect()
 }
 
-fn read_lines(p: &Path) -> Vec<Value> {
-    let Ok(b) = std::fs::read(p) else { return vec![] };
-    b.split(|c| *c == b'\n').filter(|l| !l.is_empty()).filter_map(|l| serde_json::from_slice(l).ok()).collect()
+/// A log's records, one in memory at a time
+fn read_lines<T: serde::de::DeserializeOwned>(p: &Path) -> impl Iterator<Item = T> {
+    use std::io::BufRead;
+    let (mut f, mut line) = (std::fs::File::open(p).ok().map(std::io::BufReader::new), vec![]);
+    std::iter::from_fn(move || {
+        line.clear();
+        f.as_mut()?.read_until(b'\n', &mut line).ok().filter(|n| *n > 0)?;
+        Some(serde_json::from_slice(&line).ok())
+    })
+    .flatten()
+}
+
+/// A record without its bodies and headers, which are nearly all of it (up to half a megabyte a request) and which only
+/// [`request`] shows
+struct Short(Value);
+
+impl<'de> Deserialize<'de> for Short {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Short, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = Short;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a record")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Short, A::Error> {
+                let mut o = serde_json::Map::new();
+                while let Some(k) = m.next_key::<String>()? {
+                    if matches!(k.as_str(), "req_body" | "resp_body" | "req_headers" | "resp_headers") {
+                        m.next_value::<serde::de::IgnoredAny>()?;
+                    } else {
+                        o.insert(k, m.next_value()?);
+                    }
+                }
+                Ok(Short(Value::Object(o)))
+            }
+        }
+        d.deserialize_map(Fields)
+    }
+}
+
+/// The logs as they are on disk: the same as at an earlier look, and nothing was recorded since
+pub fn state(inst: &Instance) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    log_files(inst).into_iter().filter_map(|f| std::fs::metadata(&f.0).ok().map(|m| (f.0, m.len(), m.modified().ok()))).collect()
 }
 
 /// Processes whose hook started (one per launch with capture on)
@@ -296,13 +336,14 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-/// Every request and connection recorded on the device, oldest first (the newest MAX_ENTRIES)
+/// Every request and connection recorded on the device, oldest first (the newest MAX_ENTRIES); `raw` has no bodies and
+/// no headers
 pub fn entries(inst: &Instance) -> Vec<Entry> {
     let mut out = vec![];
     for (p, app, pid, conn) in log_files(inst) {
-        let lines = read_lines(&p);
+        let lines = read_lines(&p).map(|Short(r)| r);
         if conn {
-            for r in lines.into_iter().filter(|r| r["k"] == "conn") {
+            for r in lines.filter(|r| r["k"] == "conn") {
                 let host = r["host"].as_str().filter(|h| !h.is_empty()).unwrap_or(r["addr"].as_str().unwrap_or("?"));
                 out.push(Entry {
                     id: format!("{pid}.c{}", r["n"].as_u64().unwrap_or(0)),
@@ -460,8 +501,11 @@ impl Query {
 /// then be set, else everything already there answers at once)
 pub fn log(inst: &Instance, q: &Query, follow: Option<Duration>) -> Vec<Entry> {
     let until = follow.map(|d| Instant::now() + d);
+    let mut read = None;
     loop {
-        let v: Vec<Entry> = entries(inst).into_iter().filter(|e| q.matches(e)).collect();
+        let now = Some(state(inst));
+        let v: Vec<Entry> = if now == read { vec![] } else { entries(inst).into_iter().filter(|e| q.matches(e)).collect() };
+        read = now;
         match until {
             Some(t) if v.is_empty() && Instant::now() < t => std::thread::sleep(Duration::from_millis(250)),
             _ => return v,
@@ -469,9 +513,16 @@ pub fn log(inst: &Instance, q: &Query, follow: Option<Duration>) -> Vec<Entry> {
     }
 }
 
+/// One entry with its whole record
 pub fn request(inst: &Instance, id: &str) -> Result<Entry> {
     let id = id.trim().trim_start_matches('#');
-    entries(inst).into_iter().find(|e| e.id == id).ok_or_else(|| anyhow::anyhow!("no request {id} (net_log lists them)"))
+    let mut e = entries(inst).into_iter().find(|e| e.id == id).ok_or_else(|| anyhow::anyhow!("no request {id} (net_log lists them)"))?;
+    let its_log = |(_, app, pid, conn): &(PathBuf, String, u32, bool)| *app == e.app && *pid == e.pid && *conn == (e.kind == "conn");
+    let same = |r: &Value| ["k", "n", "ts"].iter().all(|k| r[k] == e.raw[k]);
+    if let Some(r) = log_files(inst).into_iter().filter(its_log).flat_map(|f| read_lines::<Value>(&f.0)).find(same) {
+        e.raw = r;
+    }
+    Ok(e)
 }
 
 /// Removes the recorded requests (of one app, or all)
@@ -670,6 +721,29 @@ mod tests {
             pending: false,
             raw: json!({}),
         }
+    }
+
+    /// The lists hold no bodies (a feed's pictures were hundreds of MB, read again four times a second); `net show` has them
+    #[test]
+    fn bodies_only_in_the_request_asked_for() {
+        let d = crate::dev::testutil::tmp("netlog");
+        let log = d.join("data/x86sim-net/log");
+        std::fs::create_dir_all(&log).unwrap();
+        let lines = [
+            r#"{"k": "hello", "ts": 1, "pid": 7}"#,
+            r#"{"k": "start", "n": 1, "ts": 2, "method": "GET", "url": "https://a/1"}"#,
+            r#"{"k": "req", "n": 1, "ts": 2, "method": "GET", "url": "https://a/1", "status": 200, "req_headers": {"A": "b"}, "resp_body": "text", "resp_body_size": 4}"#,
+            r#"{"k": "start", "n": 2, "ts": 3, "method": "PUT", "url": "https://a/2"}"#,
+            r#"{"k": "req", "n": 2, "ts"#, // being written
+        ];
+        std::fs::write(log.join("com.a-7.jsonl"), lines.join("\n")).unwrap();
+        let inst = crate::instance::load(&d);
+        let v = entries(&inst);
+        assert_eq!(v.iter().map(Entry::line).collect::<Vec<_>>(), ["#7.1 GET 200 https://a/1 4 B", "#7.2 PUT … https://a/2"]);
+        assert!(v.iter().all(|e| e.raw.get("resp_body").is_none() && e.raw.get("req_headers").is_none()));
+        let r = request(&inst, "#7.1").unwrap().full().record;
+        assert_eq!((&r["resp_body"], &r["req_headers"]["A"]), (&json!("text"), &json!("b")));
+        assert!(request(&inst, "7.2").unwrap().pending && request(&inst, "7.3").is_err());
     }
 
     #[test]

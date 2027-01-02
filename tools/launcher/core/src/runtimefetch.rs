@@ -191,15 +191,20 @@ fn run(c: &mut Command) -> Result<()> {
 
 /// The image's symbolic links (path, target), from 7-Zip's listing
 fn image_links(dmg: &Path) -> Result<Vec<(String, String)>> {
-    let out = Command::new("7z").args(["l", "-slt"]).arg(dmg).output()?.stdout;
+    use std::io::BufRead;
+    let mut c = Command::new("7z").args(["l", "-slt"]).arg(dmg).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let (mut v, mut path) = (vec![], None);
-    for l in String::from_utf8_lossy(&out).lines() {
+    // (read as it comes: 174 MB of text for tvOS 27.2's 240,000 files, of which 198 are links)
+    for l in std::io::BufReader::new(c.stdout.take().context("7z's output")?).split(b'\n') {
+        let l = l?;
+        let l = String::from_utf8_lossy(&l);
         if let Some(p) = l.strip_prefix("Path = ") {
             path = Some(p.to_string());
         } else if let (Some(t), Some(p)) = (l.strip_prefix("Symbolic Link = ").filter(|t| !t.is_empty()), &path) {
             v.push((p.clone(), t.to_string()));
         }
     }
+    c.wait()?;
     Ok(v)
 }
 

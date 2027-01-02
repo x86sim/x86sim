@@ -100,8 +100,13 @@ impl Query {
 /// What happened, as `q` asks; `wait`: up to that long until there is something
 pub fn events(inst: &Instance, q: &Query, wait: Duration) -> Events {
     let t0 = Instant::now();
+    let mut read = None;
     loop {
-        let mut v: Vec<Event> = screen(inst).into_iter().chain(apps(&crate::appstate::launchd_log(inst))).chain(requests(inst)).filter(|e| q.takes(e)).collect();
+        // (the request log can be big: read again only when it has grown)
+        let now = Some(crate::net::state(inst));
+        let requests = if now == read { vec![] } else { requests(inst) };
+        read = now;
+        let mut v: Vec<Event> = screen(inst).into_iter().chain(apps(&crate::appstate::launchd_log(inst))).chain(requests).filter(|e| q.takes(e)).collect();
         if v.is_empty() && t0.elapsed() < wait {
             std::thread::sleep(Duration::from_millis(250));
             continue;

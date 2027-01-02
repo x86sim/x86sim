@@ -5,7 +5,7 @@ which must have keyboard focus), records the frame ring's field crop meanwhile (
 each changed frame.
 Per key: send time -> first frame whose field text is at least that long. Prints p50/p90/max and the final text.
     kblat.py RATE TEXT [--crop x0,y0,x1,y1] [--wtype] [--clear N]
-Env: SIMHID_SOCKET, SIMFB_RING_LINUX."""
+Env: SIMHID_SOCKET, SIMFB_RING_LINUX (default: the configured device's ring)."""
 import hashlib, os, signal, socket, struct, subprocess, sys, tempfile, time
 X86SIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../tools/launcher/target/release/x86sim")
 
@@ -30,8 +30,7 @@ def main(a):
     # the field crop of every published frame, as RGB (t_ns, w, h, rows), until stopped
     cap = tempfile.NamedTemporaryFile(prefix="kblat-", suffix=".frames", delete=False).name
     rec = subprocess.Popen([X86SIM, "ctl", "fbring", "capture", cap, "3600", "1", "--crop", "%d,%d,%d,%d" % crop],
-                           stdout=subprocess.DEVNULL, env=dict(os.environ, SIMFB_RING_LINUX=os.environ.get(
-                               "SIMFB_RING_LINUX", "/dev/shm/x86sim-a64-simfb.ring")))
+                           stdout=subprocess.DEVNULL)
     sk = None
     if not wt:
         sk = socket.socket(socket.AF_UNIX); sk.connect(os.environ["SIMHID_SOCKET"]); sk.sendall(b"kbidle 300\n" + (b"kbsettle %d\n" % int(os.environ["KBSETTLE"]) if os.environ.get("KBSETTLE") else b""))

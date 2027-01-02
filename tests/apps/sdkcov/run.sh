@@ -13,8 +13,7 @@
 set -u
 X86SIM_ROOT=${X86SIM_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}
 dev=${1:?usage: tests/apps/sdkcov/run.sh <device> [--no-build] [--fresh]}; shift
-# the device before config.sh, which takes its frame ring (SIMFB_RING_LINUX: the screenshot) from X86SIM_DEVICE: after it,
-# the screenshot was the configured phone's
+# the device before config.sh, which else takes the configured one: the screenshot was that phone's
 X86SIM_DEVICE=$("$X86SIM_ROOT/cli/x86sim" device path "$dev") || exit 2
 export X86SIM_DEVICE
 . "$X86SIM_ROOT/cli/lib/config.sh"

@@ -7,6 +7,8 @@ use crate::dev::sdk_bundle;
 use crate::macho;
 use anyhow::{bail, ensure, Context, Result};
 use plist::Value;
+use std::io::Read;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 /// The iPhoneOS SDK: $DARWIN_SDK's (default: the registered Swift SDK), xtool's layout first; anything at that path,
@@ -154,9 +156,9 @@ pub fn stamp_sdk(app: &Path) -> Result<String> {
 fn set_sdk_all(app: &Path, raw: u32) -> Result<usize> {
     let mut n = 0;
     for f in files(app) {
-        let mut data = std::fs::read(&f)?;
-        if set_macho_sdk(&mut data, raw) {
-            std::fs::write(&f, data)?;
+        let Some(mut d) = header(&f).with_context(|| f.display().to_string())? else { continue };
+        if set_macho_sdk(&mut d, raw) {
+            std::fs::OpenOptions::new().write(true).open(&f)?.write_all_at(&d, 0)?;
             n += 1;
         }
     }
@@ -165,6 +167,19 @@ fn set_sdk_all(app: &Path, raw: u32) -> Result<usize> {
 
 fn u32le(d: &[u8], o: usize) -> u32 {
     macho::le32(d, o).unwrap_or(0)
+}
+
+/// A thin 64-bit Mach-O's header and load commands, without the rest of the file (an app's resources can be large);
+/// None for any other file
+pub fn header(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let f = std::fs::File::open(p)?;
+    let mut d = vec![];
+    (&f).take(32).read_to_end(&mut d)?;
+    if d.len() < 32 || macho::le32(&d, 0) != Some(macho::MH_MAGIC_64) {
+        return Ok(None);
+    }
+    (&f).take(u32le(&d, 20).into()).read_to_end(&mut d)?;
+    Ok(Some(d))
 }
 
 /// The load commands of a thin 64-bit little-endian Mach-O: (offset, cmd, size)
@@ -237,6 +252,9 @@ pub fn frameworks(app: &Path) -> Result<Vec<String>> {
     }
     if !renames.is_empty() {
         for f in files(app) {
+            if header(&f)?.is_none() {
+                continue;
+            }
             let d = std::fs::read(&f)?;
             if let Some(n) = rename_dylibs(&d, &renames).with_context(|| f.display().to_string())? {
                 std::fs::write(&f, n)?;

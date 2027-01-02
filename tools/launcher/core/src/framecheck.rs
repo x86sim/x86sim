@@ -222,7 +222,7 @@ impl Source {
 pub fn device_of_ring(ring: &Path) -> Option<PathBuf> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let want = real(ring);
-    crate::instance::list().into_iter().find(|i| real(&i.ring) == want || real(&crate::instance::ring_for(&i.id)) == want).map(|i| i.dir)
+    crate::instance::list().into_iter().find(|i| real(&i.ring) == want || real(&crate::instance::ring_for(&i.dir)) == want).map(|i| i.dir)
 }
 
 #[cfg(test)]

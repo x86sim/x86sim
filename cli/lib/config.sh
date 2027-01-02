@@ -89,13 +89,6 @@ for _k in $_x86sim_lim_keys; do
 	eval "if [ -n \"\${$_k+x}\" ]; then X86SIM_LIMITS_FROM_FILE=\"\$X86SIM_LIMITS_FROM_FILE $_k=\$$_k\"; fi"
 done
 export X86SIM_LIMITS_FROM_FILE
-# the chosen device's frame ring unless the caller chose one: the /dev/shm link a boot makes for that device
-# (var/device-a64 -> x86sim-a64-simfb.ring, var/device-a64-<name> -> x86sim-a64-<name>-simfb.ring, as mksimdevice and
-# the launcher's ring_for). A fixed default made screenshot / wait / fps read the main phone's ring for every device.
-if [ -z "${SIMFB_RING_LINUX+x}" ]; then
-	_v=$(basename "${A64_DEVICE:-$X86SIM_DEVICE}")
-	export SIMFB_RING_LINUX=/dev/shm/x86sim-${_v#device-}-simfb.ring
-fi
 # derived
 X86SIM_DARLING="$X86SIM_PREFIX/bin/darling"
 X86SIM_DVIEW=/Volumes/SystemRoot   # Linux / as seen inside Darling

@@ -400,6 +400,7 @@ fn time_zone(root: &Path, mac: bool) -> Result<()> {
 
 pub fn run(dir: &Path) -> Result<i32> {
     let dir = &crate::devlife::realpath(dir);
+    super::copies::renew_ring(dir)?;
     let inst = crate::instance::load(dir);
     // a scope of its own (x86sim-retail-<pid>.scope in x86sim.slice, as a simulator boot's x86sim-<pid>.scope): the
     // device's processes as one cgroup, for its memory (memory.stat), the host's limits and stop. Re-executed through

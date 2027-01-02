@@ -5,7 +5,6 @@
 X=${X86SIM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}
 SCR=${X86SIM_SCRATCH:-$HOME/scratch/x86sim}
 DEV=${A64_DEVICE:-$X/var/device-a64}
-export SIMFB_RING_LINUX=${SIMFB_RING_LINUX:-/dev/shm/x86sim-a64-simfb.ring}
 export SIMHID_SOCKET=${SIMHID_SOCKET:-$DEV/data/simhid.sock} X86SIM_DEVICE=$DEV
 export TESSDATA_PREFIX=${TESSDATA_PREFIX:-$SCR/tessdata}
 LOGB=${A64_DPREFIX:-$SCR/a64prefix}/private/var/tmp/x86sim-a64
@@ -13,7 +12,7 @@ AOT=$X/tools/launcher/target/release/x86sim
 cd "$X"
 say() { echo "$*" | tee -a "$O/gate.log"; }
 # shot PNG: the ring's newest frame; its frame number goes to $O/.frame
-shot() { timeout 12 tools/launcher/target/release/x86sim ctl fb2png "$SIMFB_RING_LINUX" "$1" 2>/dev/null | sed -n 's/^frame \([0-9]*\):.*/\1/p' > "$O/.frame"; }
+shot() { timeout 12 tools/launcher/target/release/x86sim ctl fb2png ring "$1" 2>/dev/null | sed -n 's/^frame \([0-9]*\):.*/\1/p' > "$O/.frame"; }
 ocr() { shot "$O/now.png"; timeout 20 tesseract "$O/now.png" stdout --psm 11 2>/dev/null | tr '\n' ' ' | tr -s ' '; }
 touch_() { timeout 8 tools/launcher/target/release/x86sim ctl simtouch "$@" >/dev/null 2>&1; }
 home() { touch_ home; sleep "${1:-5}"; }

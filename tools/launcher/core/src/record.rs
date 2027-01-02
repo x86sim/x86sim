@@ -155,8 +155,8 @@ fn spawn(inst: &Instance, kind: Kind, path: &Path, max_secs: f64, args: &[&str])
     };
     let mut cmd = crate::aot::tool(args[0]);
     cmd.args(&args[1..]).args(["--secs", &max_secs.to_string()]).arg(&path);
-    // this device, and its frame ring whatever the caller's environment says: an MCP server started from a shell that
-    // sourced cli/lib/config.sh inherits the configured device's SIMFB_RING_LINUX
+    // this device, and its frame ring whatever the caller's environment says: an MCP server started for
+    // another device has that one's SIMFB_RING_LINUX
     cmd.env("X86SIM_DEVICE", &inst.dir).env("SIMFB_RING_LINUX", crate::ax::screen_ring(inst));
     cmd.current_dir(repo_root()).stdin(Stdio::null()).stdout(stdout).stderr(err);
     // its own session: an MCP server that exits does not take it along (it ends at max_secs, or at stop)

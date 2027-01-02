@@ -222,34 +222,40 @@ Cache::~Cache() {
     if (next) next->prev = prev;
 }
 
-// Gives back the pages of class c's global free blocks that lie wholly inside runs of adjacent free blocks.
+// Gives back the pages of class c's global free blocks that lie wholly inside runs of adjacent free blocks. Blocks whose pages went
+// before count as free neighbours, and so does what was never carved and what is left at a chunk's end: a run that ended there kept
+// the page in between, 7 MB in a phone at rest.
 // `all`: however little was freed since the last time.
 void scavenge(int c, bool all = false) {
     Global &g = g_global[c];
     const u64 sz = g_class_size[c];
     std::lock_guard l(g.mu);
     if (g.nfree * sz < 4096 || (!all && g.nfree < g.scavenged_at + g.scavenged_at / 4)) return;
-    std::vector<u64> v; v.reserve(g.nfree);
+    constexpr u64 kBefore = 1;  // (blocks are 16-byte aligned) given back before
+    std::vector<u64> v; v.reserve(g.nfree + g.released.size());
     for (FreeBlock *b = g.free; b; b = b->next) v.push_back((u64)b);
     for (const Batch &batch : g.batches) for (FreeBlock *b = batch.head; b; b = b->next) v.push_back((u64)b);
     std::vector<Batch>().swap(g.batches);
     std::sort(v.begin(), v.end());
+    const auto before = (ptrdiff_t)v.size();
+    for (u64 a : g.released) v.push_back(a | kBefore);  // (in order already: made here, and refill takes them from the end)
+    std::inplace_merge(v.begin(), v.begin() + before, v.end());
+    g.released.clear();
     FreeBlock *keep = nullptr; u64 nkeep = 0;
     auto put = [&](u64 a) { auto *b = (FreeBlock *)a; b->next = keep; keep = b; nkeep++; };
     for (size_t i = 0; i < v.size();) {
         size_t j = i + 1;
-        while (j < v.size() && v[j] == v[j - 1] + sz) j++;
-        const u64 s = v[i], e = v[j - 1] + sz, ps = (s + 0xfff) & ~0xfffull, pe = e & ~0xfffull;
-        if (pe > ps) {
-            madvise((void *)ps, pe - ps, MADV_DONTNEED);
-            for (size_t k = i; k < j; k++) {
-                if (v[k] + sz > ps && v[k] < pe) { g.released.push_back(v[k]); g_released_bytes += sz; }
-                else put(v[k]);  // its header page stays: rewrite the list link below
-            }
-        } else {
-            for (size_t k = i; k < j; k++) put(v[k]);
+        bool more = !(v[i] & kBefore);
+        for (; j < v.size() && (v[j] & ~kBefore) == (v[j - 1] & ~kBefore) + sz && (v[j] & ~(kChunk - 1)) == (v[i] & ~(kChunk - 1)); j++) more |= !(v[j] & kBefore);
+        const u64 s = v[i] & ~kBefore, last = (v[j - 1] & ~kBefore) + sz, end = (s & ~(kChunk - 1)) + kChunk;
+        const u64 e = last == g.carve || last + sz > end ? (last + 0xfff) & ~0xfffull : last, ps = (s + 0xfff) & ~0xfffull, pe = e & ~0xfffull;
+        if (more && pe > ps) madvise((void *)ps, pe - ps, MADV_DONTNEED);
+        for (; i < j; i++) {
+            const u64 a = v[i] & ~kBefore;
+            if (v[i] & kBefore) g.released.push_back(a);
+            else if (pe > ps && a + sz > ps && a < pe) { g.released.push_back(a); g_released_bytes += sz; }
+            else put(a);  // its header page stays: rewrite the list link below
         }
-        i = j;
     }
     // put() relinked in reverse address order: magic words are untouched, the links are rewritten
     g.free = keep; g.nfree = nkeep; g.scavenged_at = nkeep;

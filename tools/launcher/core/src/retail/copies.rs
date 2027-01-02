@@ -68,16 +68,31 @@ pub fn renew(dev: &Path) -> Result<()> {
 
 /// `sim.env`: the screen and model as the hub and screenshots read them, the device's UDID, its frame ring
 pub(super) fn write_env(dev: &Path, fw: &Firmware, udid: &str) -> Result<()> {
-    let id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let env = [
         ("SIMULATOR_MODEL_IDENTIFIER", fw.model_id.to_string()),
         ("SIMULATOR_MAINSCREEN_WIDTH", fw.screen.0.to_string()),
         ("SIMULATOR_MAINSCREEN_HEIGHT", fw.screen.1.to_string()),
         ("SIMULATOR_MAINSCREEN_SCALE", fw.scale.to_string()),
         ("SIMULATOR_UDID", udid.to_string()),
-        ("SIMFB_RING", format!("{}{}", crate::rundir::DARLING_VIEW, crate::instance::ring_for(&id).display())),
+        ("SIMFB_RING", ring_value(dev)),
     ];
     std::fs::write(dev.join("sim.env"), env.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
+    Ok(())
+}
+
+fn ring_value(dev: &Path) -> String {
+    format!("{}{}", crate::rundir::DARLING_VIEW, crate::instance::ring_for(dev).display())
+}
+
+/// The ring of a start from here, as a simulator's boot writes it at every start: `sim.env` may be from an older version,
+/// which named it without the data folder, or from a login with another run dir
+pub(super) fn renew_ring(dev: &Path) -> Result<()> {
+    let p = dev.join("sim.env");
+    let was = std::fs::read_to_string(&p).with_context(|| p.display().to_string())?;
+    let now: String = was.lines().map(|l| if l.starts_with("SIMFB_RING=") { format!("SIMFB_RING={}\n", ring_value(dev)) } else { format!("{l}\n") }).collect();
+    if now != was {
+        std::fs::write(p, now)?;
+    }
     Ok(())
 }
 
@@ -125,4 +140,19 @@ pub fn remove(p: &Path) -> Result<()> {
     }
     let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(p).status();
     std::fs::remove_dir_all(p).with_context(|| p.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_start_names_the_ring_anew() {
+        let dev = std::env::temp_dir().join(format!("x86sim-retail-ring-{}/var/device-a64-r", std::process::id()));
+        std::fs::create_dir_all(&dev).unwrap();
+        let env = dev.join("sim.env");
+        std::fs::write(&env, "SIMULATOR_UDID=U\nSIMFB_RING=/Volumes/SystemRoot/run/user/1/x86sim-a64-r-simfb.ring\nX86SIM_NFC_DIR=/n\n").unwrap();
+        super::renew_ring(&dev).unwrap();
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), format!("SIMULATOR_UDID=U\nSIMFB_RING={}\nX86SIM_NFC_DIR=/n\n", super::ring_value(&dev)));
+        assert!(!super::ring_value(&dev).ends_with("/x86sim-a64-r-simfb.ring"));
+        std::fs::remove_dir_all(dev.ancestors().nth(2).unwrap()).unwrap();
+    }
 }

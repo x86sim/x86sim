@@ -44,10 +44,11 @@ On a retail device ikernel writes the ring (`external/idroid` kernel/hostlink.cp
 its file (core retail/panel.rs); of the statistics it keeps submits and copied.
 
 One ring per display, written in the user's runtime directory: `sim.env`'s `SIMFB_RING` is
-`/Volumes/SystemRoot/run/user/<uid>/x86sim-a64[-<name>]-simfb.ring` for device `device-a64[-<name>]`
+`/Volumes/SystemRoot/run/user/<uid>/x86sim-a64[-<name>]-simfb.ring` for device `device-a64[-<name>]`, with the data
+folder's hash after the name when that is not the user's own one (`X86SIM_DATA`, a checkout)
 (core `rundir.rs`: `$XDG_RUNTIME_DIR`, else `/run/user/<uid>`, else a private `/tmp/x86sim-<uid>`).
-The boot links it from `/dev/shm/<same name>`, and `$SIMFB_RING_LINUX` (default
-`/dev/shm/x86sim-a64-simfb.ring`, the default device's) names the ring for the command-line readers. The reader is
+The boot links it from `/dev/shm/<same name>`, and `$SIMFB_RING_LINUX` (default:
+the configured device's, from its `sim.env`) names the ring for the command-line readers. The reader is
 `tools/launcher/core/src/ring.rs`: the hub and the launcher (which read a booted device's ring path from its
 `sim.env`), and `x86sim ctl` `fb2png` (`x86sim screenshot`), `framecheck` (`x86sim wait`), `fpsmeter` (`x86sim fps`)
 and `fbring` (the ring's state; `size`, `follow` and `capture` for the measuring tools in tests/: `tests/perf.py`,

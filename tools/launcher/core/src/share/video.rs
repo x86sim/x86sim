@@ -246,10 +246,29 @@ fn bgrx_into(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32, out: &mut Vec<u8>
     });
 }
 
+/// A row's BT.601 limited-range luma, at its own size (written so that the compiler makes vector code of it: every sum
+/// fits 16 bits)
+fn luma(bgra: &[u8], y: &mut [u8]) {
+    for (p, y) in bgra.chunks_exact(4).zip(y) {
+        *y = ((66 * p[2] as u16 + 129 * p[1] as u16 + 25 * p[0] as u16 + 128) >> 8) as u8 + 16;
+    }
+}
+
+/// Two rows' chroma, as [`luma`]
+fn chroma(rows: [&[u8]; 2], u: &mut [u8], v: &mut [u8]) {
+    for (((a, b), u), v) in rows[0].chunks_exact(8).zip(rows[1].chunks_exact(8)).zip(u).zip(v) {
+        let mean = |c: usize| ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16) >> 2) as i16;
+        let (r, g, b) = (mean(2), mean(1), mean(0));
+        *u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+        *v = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    }
+}
+
 /// Reusable BGRA -> I420 scaler with cached sample LUTs and parallel row-band conversion.
 /// Avoids allocating an intermediate RGB24 frame and fresh Y/U/V planes on every encoded frame,
 /// while producing byte-for-byte identical output to `scale(...).i420()`.
-struct I420Scaler {
+#[derive(Default)]
+pub(crate) struct I420Scaler {
     key: (u32, u32, u32, u32, u32, u32),
     kx: usize,
     ky: usize,
@@ -258,12 +277,6 @@ struct I420Scaler {
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
-}
-
-impl Default for I420Scaler {
-    fn default() -> Self {
-        Self { key: (0, 0, 0, 0, 0, 0), kx: 0, ky: 0, col: Vec::new(), row: Vec::new(), y: Vec::new(), u: Vec::new(), v: Vec::new() }
-    }
 }
 
 impl I420Scaler {
@@ -311,8 +324,9 @@ impl I420Scaler {
         }
     }
 
-    fn convert(&mut self, f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) {
+    pub(crate) fn convert(&mut self, f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) {
         self.prepare(f, rot, ow, oh);
+        let as_is = rot.is_multiple_of(360) && (ow, oh) == (f.w, f.h);
         let (ow_, oh_) = (ow as usize, oh as usize);
         let (kx, ky) = (self.kx, self.ky);
         let n = (kx * ky) as u32;
@@ -333,6 +347,13 @@ impl I420Scaler {
                 let (y_row0, y_row1) = y_band[lcy * 2 * ow_..(lcy * 2 + 2) * ow_].split_at_mut(ow_);
                 let u_row = &mut u_band[lcy * cw..(lcy + 1) * cw];
                 let v_row = &mut v_band[lcy * cw..(lcy + 1) * cw];
+                if as_is {
+                    let rows = [rows0[0], rows1[0]].map(|o| &px[o..o + cw * 8]);
+                    luma(rows[0], y_row0);
+                    luma(rows[1], y_row1);
+                    chroma(rows, u_row, v_row);
+                    continue;
+                }
                 for cx in 0..cw {
                     let x0 = cx * 2;
                     let x1 = x0 + 1;
@@ -380,6 +401,11 @@ impl I420Scaler {
                 }
             });
         }
+    }
+
+    /// The last picture's Y, U and V planes, one after the other
+    pub(crate) fn planes(&self) -> Vec<u8> {
+        [&self.y[..], &self.u, &self.v].concat()
     }
 
     fn yuv_slices(&self, ow: u32, oh: u32) -> openh264::formats::YUVSlices<'_> {

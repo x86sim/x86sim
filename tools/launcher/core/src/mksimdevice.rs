@@ -437,7 +437,7 @@ impl Ctx<'_> {
 fn frame_ring(env: &Env, dev: &Path) -> String {
     match env.val("SIMFB_RING") {
         Some(r) => r.into(),
-        None => dv(crate::rundir::run_dir().join(crate::rundir::ring_name(&dev.file_name().unwrap_or_default().to_string_lossy()))),
+        None => dv(crate::rundir::run_dir().join(crate::rundir::ring_name(dev))),
     }
 }
 

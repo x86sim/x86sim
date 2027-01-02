@@ -176,8 +176,8 @@ fn env_of(dir: &Path) -> HashMap<String, String> {
 
 /// The ring path a phone started from here publishes frames to (unique per phone, in rundir::run_dir()); a booted
 /// phone's actual ring is its Instance::ring (sim.env)
-pub fn ring_for(id: &str) -> PathBuf {
-    crate::rundir::run_dir().join(crate::rundir::ring_name(id))
+pub fn ring_for(dev: &Path) -> PathBuf {
+    crate::rundir::run_dir().join(crate::rundir::ring_name(dev))
 }
 
 /// A name for a phone made without one: "" -> "Main device", "-probe" -> "Probe", "b" -> "Device B"
@@ -398,7 +398,7 @@ pub fn load(dir: &Path) -> Instance {
     // the ring the last boot wrote (sim.env), wherever the CLI, the MCP server or this launcher put it (rundir.rs), but
     // only this phone's own: sim.env may hold a ring copied from another phone (passing it on at start kept that phone
     // drawing into the other one's ring)
-    let ring = crate::rundir::ring_from_env(&id, &env, ring_for(&id));
+    let ring = crate::rundir::ring_from_env(dir, &env, ring_for(dir));
     let inner = inner_display(&model_id, &ring);
     let corner = corner_of(&model_id, &platform);
     Instance {
@@ -1628,7 +1628,7 @@ fn start_one(inst: &Instance, others: &[Status]) -> Result<u32> {
     }
     cmd.envs(s.caps());
     if !inst.is_default {
-        let ring = ring_for(&inst.id);
+        let ring = ring_for(&inst.dir);
         cmd.env("SIMFB_RING", format!("/Volumes/SystemRoot{}", ring.display()));
         cmd.env("SIMFB_RING_LINUX", format!("/dev/shm/{}", ring.file_name().unwrap_or_default().to_string_lossy()));
     }
@@ -1800,12 +1800,12 @@ pub fn delete_plan(inst: &Instance) -> Vec<PathBuf> {
     if sockets.exists() && !crate::boot::mtlvk::serves_others(&sockets, Some(&inst.prefix)) {
         v.push(sockets);
     }
-    for ring in [inst.ring.clone(), ring_for(&inst.id)] {
+    for ring in [inst.ring.clone(), ring_for(&inst.dir)] {
         if ring.exists() && !v.contains(&ring) {
             v.push(ring);
         }
     }
-    let link = PathBuf::from("/dev/shm").join(crate::rundir::ring_name(&inst.id));
+    let link = PathBuf::from("/dev/shm").join(crate::rundir::ring_name(&inst.dir));
     if link.symlink_metadata().is_ok() {
         v.push(link);
     }

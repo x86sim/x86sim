@@ -24,7 +24,7 @@ check() { if eval "$2"; then echo "ok: $1"; else echo "FAIL: $1"; fail=1; fi; }
 dev=$(x device create --retail "QA Retail" 2>&1)
 check "create prints the folder" '[ "$dev" = "$W/var/device-a64-qa-retail" ]'
 check "retail.json names the firmware" 'grep -q "\"firmware\": \"iPhone14-7_27.3.1_24C101\"" "$dev/retail.json"'
-check "sim.env has the screen and ring" 'grep -q "^SIMULATOR_MAINSCREEN_WIDTH=1170$" "$dev/sim.env" && grep -q "^SIMFB_RING=/Volumes/SystemRoot.*x86sim-a64-qa-retail-simfb.ring$" "$dev/sim.env"'
+check "sim.env has the screen and ring" 'grep -q "^SIMULATOR_MAINSCREEN_WIDTH=1170$" "$dev/sim.env" && grep -qE "^SIMFB_RING=/Volumes/SystemRoot.*x86sim-a64-qa-retail-[0-9a-f]{8}-simfb[.]ring$" "$dev/sim.env"'
 check "its own sparse disk image" '[ "$(stat -c %s "$dev/disks/disk0s1")" = 1073741824 ]'
 check "a second one by the same name is refused" '! x device create --retail "QA Retail" >/dev/null 2>&1'
 check "the model name device models lists works too" 'x device create --model "iPhone 14 (retail)" qa2 >/dev/null 2>&1 && [ -f "$W/var/device-a64-qa2/retail.json" ]'

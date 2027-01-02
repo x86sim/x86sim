@@ -528,10 +528,11 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
         mtlvk::stop_all(&st, Some(prefix));
     }
     let env = sim_env(&dev);
-    let ring = sim_var(&env, "SIMFB_RING");
-    if let Some(r) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) {
+    // (this phone's own: sim.env may still name one that is another phone's by now)
+    let ring = crate::simctl::own_ring(&crate::simctl::Dev::new(&dev));
+    if let Some(r) = ring.to_str() {
         let _ = std::fs::remove_file(r);
-        if let Some(d) = Path::new(r).parent() {
+        if let Some(d) = ring.parent() {
             crate::mksimdevice::remove_sockets(d, &sim_var(&env, "SIMULATOR_UDID"));
         }
         let base = r.strip_suffix(".ring").unwrap_or(r);

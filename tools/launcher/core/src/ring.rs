@@ -521,10 +521,10 @@ impl Ring {
     }
 }
 
-/// The ring a tool reads when not given one: $SIMFB_RING_LINUX, which cli/lib/config.sh
-/// and `x86sim --phone` set to the device's ring, else the main phone's old fixed path
+/// The ring a tool reads when not given one: $SIMFB_RING_LINUX, which
+/// `x86sim --phone` sets to the device's ring, else the configured device's
 pub fn default_path() -> PathBuf {
-    std::env::var_os("SIMFB_RING_LINUX").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/dev/shm/x86sim-a64-simfb.ring"))
+    crate::simctl::device_ring(&crate::simctl::Dev::new(crate::devlife::configured_device()))
 }
 
 /// The ring's newest frame, else the framebuffer.bgra dump ({w, h, stride, seq} u32 + BGRA rows, which simfb writes

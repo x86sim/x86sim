@@ -8,7 +8,7 @@ use crate::dev::home;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -34,18 +34,21 @@ pub fn profile_content(p: &Value) -> Result<Vec<u8>> {
     Ok(base64::engine::general_purpose::STANDARD.decode(s)?)
 }
 
-/// Runs curl with its options on stdin (the token never shows in the process list), BODY from a private file
+/// Runs curl with BODY from a private file
 fn curl(cfg: &str, body: Option<&[u8]>) -> Result<(u16, Vec<u8>)> {
+    let Some(b) = body else { return run_curl(cfg) };
     let tmp = std::env::temp_dir().join(format!("x86sim-asc.{}.{}", std::process::id(), sign::uuid4()));
-    let mut cfg = cfg.to_string();
-    if let Some(b) = body {
-        sign::write_private(&tmp, b)?;
-        cfg += &format!("data-binary = \"@{}\"\n", tmp.display());
-    }
+    sign::write_private(&tmp, b)?;
+    let r = run_curl(&format!("{cfg}data-binary = \"@{}\"\n", tmp.display()));
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+/// Runs curl with its options on stdin (the token never shows in the process list)
+fn run_curl(cfg: &str) -> Result<(u16, Vec<u8>)> {
     let mut c = Command::new("curl").args(["-sS", "--globoff", "-K", "-", "-w", "\n%{http_code}"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context("curl")?;
     c.stdin.take().unwrap().write_all(cfg.as_bytes())?;
     let o = c.wait_with_output()?;
-    let _ = std::fs::remove_file(&tmp);
     ensure!(o.status.success(), "curl failed ({})", o.status);
     let split = o.stdout.iter().rposition(|&b| b == b'\n').context("curl gave no status")?;
     Ok((String::from_utf8_lossy(&o.stdout[split + 1..]).trim().parse()?, o.stdout[..split].to_vec()))
@@ -268,25 +271,42 @@ pub fn upload(ipa: &Path) -> Result<()> {
             "relationships": {"app": rel("apps", app["id"].as_str().unwrap_or_default())}}}),
     )?;
     let upload_id = up["id"].as_str().unwrap_or_default().to_string();
-    let data = std::fs::read(ipa)?;
+    let data = std::fs::File::open(ipa)?;
+    let size = data.metadata()?.len();
     let file = api.post(
         "/v1/buildUploadFiles",
-        json!({"data": {"type": "buildUploadFiles", "attributes": {"assetType": "ASSET", "fileName": ipa.file_name().unwrap().to_string_lossy(), "fileSize": data.len(), "uti": "com.apple.ipa"},
+        json!({"data": {"type": "buildUploadFiles", "attributes": {"assetType": "ASSET", "fileName": ipa.file_name().unwrap().to_string_lossy(), "fileSize": size, "uti": "com.apple.ipa"},
             "relationships": {"buildUpload": rel("buildUploads", &upload_id)}}}),
     )?;
     let ops = file["attributes"]["uploadOperations"].as_array().cloned().unwrap_or_default();
     for op in &ops {
-        let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
+        let (off, len) = (op["offset"].as_u64().unwrap_or(0), op["length"].as_u64().unwrap_or(0));
+        ensure!(off.checked_add(len).is_some_and(|end| end <= size), "an upload operation past the file's end");
         let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
         for h in op["requestHeaders"].as_array().into_iter().flatten() {
             cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
         }
-        let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
+        // a part is as large as Apple says (the whole .ipa, maybe): copied on disk, and read from there by curl as it is
+        // sent (its data-binary holds a file in memory)
+        std::fs::create_dir_all(crate::aot::scratch())?;
+        let part = crate::aot::scratch().join(format!("x86sim-asc.{}.{}", std::process::id(), sign::uuid4()));
+        sign::write_private(&part, b"")?;
+        let copy = || -> Result<_> {
+            (&data).seek(SeekFrom::Start(off))?;
+            std::io::copy(&mut (&data).take(len), &mut std::fs::OpenOptions::new().append(true).open(&part)?)?;
+            run_curl(&format!("{cfg}upload-file = {}\n", q(&part.to_string_lossy())))
+        };
+        let sent = copy();
+        let _ = std::fs::remove_file(&part);
+        let (code, out) = sent?;
         ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
     }
-    println!("uploaded {} bytes in {} part(s)", data.len(), ops.len());
+    println!("uploaded {size} bytes in {} part(s)", ops.len());
     let fid = file["id"].as_str().unwrap_or_default();
-    let md5 = format!("{:x}", <md5::Md5 as md5::Digest>::digest(&data));
+    let mut md5 = <md5::Md5 as md5::Digest>::new();
+    (&data).rewind()?;
+    std::io::copy(&mut &data, &mut md5)?;
+    let md5 = format!("{:x}", md5::Digest::finalize(md5));
     api.call(
         "PATCH",
         &format!("/v1/buildUploadFiles/{fid}"),

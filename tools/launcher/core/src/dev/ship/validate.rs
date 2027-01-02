@@ -141,7 +141,12 @@ fn seals(c: &mut Checks, g: &Signed) -> Result<()> {
             v => v.as_data(),
         };
         let f = g.root.join(p);
-        if !f.is_file() || want != std::fs::read(&f).ok().map(|b| Sha256::digest(&b).to_vec()).as_deref() {
+        let sum = || {
+            let mut h = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(&f).ok()?, &mut h).ok()?;
+            Some(h.finalize().to_vec())
+        };
+        if !f.is_file() || want != sum().as_deref() {
             changed.push(p.clone());
         }
     }
@@ -274,10 +279,9 @@ fn check_app(c: &mut Checks, app: &Path, rc: &Path) -> Result<()> {
 
     // the executable
     let exe = app.join(s(&info, "CFBundleExecutable"));
-    let d = std::fs::read(&exe).ok().filter(|_| exe.is_file());
-    let header = d.as_deref().filter(|d| d.starts_with(b"\xcf\xfa\xed\xfe") && d.len() >= 32);
-    if c.check(header.is_some(), format!("executable {} is a thin 64-bit Mach-O", exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())) {
-        let d = header.unwrap();
+    let d = super::stamp::header(&exe).ok().flatten();
+    if c.check(d.is_some(), format!("executable {} is a thin 64-bit Mach-O", exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())) {
+        let d = d.as_deref().unwrap();
         let w = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
         c.check(w(4) == 0x0100000C && w(12) == 2, "arm64 MH_EXECUTE");
         c.check(w(24) & 0x200000 != 0, "position independent (MH_PIE)");

@@ -6,7 +6,7 @@
 # SIGKILLs Spotlight before each open (PRE s before it).
 D=$(cd "$(dirname "$0")/../../.." && pwd); cd "$D"
 P=${PHONE:+-$PHONE}
-export SIMFB_RING_LINUX=/run/user/$(id -u)/x86sim-a64$P-simfb.ring SIMHID_SOCKET=$D/var/device-a64$P/data/simhid.sock A64_DEVICE=$D/var/device-a64$P
+unset SIMFB_RING_LINUX; export SIMHID_SOCKET=$D/var/device-a64$P/data/simhid.sock A64_DEVICE=$D/var/device-a64$P
 . tests/arm64/gate/lib.sh 2>/dev/null; DEV=$A64_DEVICE
 fr() { tools/launcher/target/release/x86sim ctl fbring | sed -n 's/.*frame \([0-9]*\).*/\1/p'; }
 apps=(Preferences:com.apple.Preferences MobileSafari:com.apple.mobilesafari Maps:com.apple.Maps MobileCal:com.apple.mobilecal News:com.apple.news)

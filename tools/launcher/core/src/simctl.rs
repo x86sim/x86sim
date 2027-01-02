@@ -892,15 +892,18 @@ pub fn sleep_unless(d: Duration, stop: &dyn Fn() -> bool) {
 }
 
 /// The frame ring of this device: $SIMFB_RING_LINUX when set (cli/x86sim sets the named device's), else its sim.env
-/// SIMFB_RING, else the main device's
+/// SIMFB_RING, else the one its first boot will give it
 pub fn device_ring(dev: &Dev) -> PathBuf {
     if let Some(r) = std::env::var_os("SIMFB_RING_LINUX").filter(|r| !r.is_empty()) {
         return PathBuf::from(r);
     }
-    match dev.sim_env("SIMFB_RING") {
-        Some(p) => PathBuf::from(p.trim().strip_prefix(DVIEW).filter(|r| r.starts_with('/')).unwrap_or(p.trim())),
-        None => PathBuf::from("/dev/shm/x86sim-a64-simfb.ring"),
-    }
+    own_ring(dev)
+}
+
+/// The frame ring of this device, whatever the environment says
+pub fn own_ring(dev: &Dev) -> PathBuf {
+    let env = dev.sim_env("SIMFB_RING").map(|r| ("SIMFB_RING".to_string(), r.trim().to_string())).into_iter().collect();
+    crate::rundir::ring_from_env(&dev.dir, &env, crate::instance::ring_for(&dev.dir))
 }
 
 /// The newest frame as an RGB PNG at `out` (simctl io screenshot)
@@ -978,7 +981,7 @@ pub fn record(ring: &Path, dir: &Path, out: &Path, o: &Record, stop: &dyn Fn() -
     let enc = forced.unwrap_or_else(|| pick_encoder(&String::from_utf8_lossy(&encoders.stdout), hw, sw, &works));
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "matroska", "-i", "-"])
-        .args(["-vf", &format!("crop={cw}:{ch}:0:0,setparams=color_primaries=bt709:color_trc=bt709:colorspace=smpte170m:range=tv"), "-c:v", enc])
+        .args(["-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=smpte170m:range=tv", "-c:v", enc])
         .args(encoder_opts(enc, crate::limits::nproc(), o.crf))
         // each frame once (an MP4's default is a constant rate) and its time not rounded to the rate. No B-frames: with
         // frames reordered, ffmpeg's MP4 ends before a last frame that comes after a pause (and without them a scroll
@@ -1018,26 +1021,34 @@ pub fn record(ring: &Path, dir: &Path, out: &Path, o: &Record, stop: &dyn Fn() -
     Ok(rec)
 }
 
-/// How many frames wait for ffmpeg at most (12 MB each on an iPhone 17 Pro). When it is behind by more, the ring moves on
+/// How many frames wait for ffmpeg at most (4.7 MB each on an iPhone 17 Pro). When it is behind by more, the ring moves on
 /// and the frames that fall out of it are counted as lost.
 const RECORD_AHEAD: usize = 32;
 
 /// `record`'s frames: what is on screen now, then each frame of `first`'s size the ring publishes, until `done()`.
 /// `now_ns`: the clock of the ring's times. The ring keeps a frame for two more, about 33 ms, so a thread of its own
-/// writes them to ffmpeg. An error: ffmpeg gave up.
+/// writes them to ffmpeg, as the I420 it encodes: a BGRA frame is 2.7 times the size in each queue from here to the
+/// encoder (ffmpeg has queues of its own). An error: ffmpeg gave up.
 fn feed(r: &mut crate::ring::Ring, first: crate::ring::Frame, pipe: &mut (impl std::io::Write + Send), now_ns: &dyn Fn() -> u64, done: &mut dyn FnMut() -> bool) -> Result<Recorded> {
     use crate::mkv::FRAME_US;
     let size = (first.h, first.stride);
+    let (w, h) = (first.w - first.w % 2, first.h - first.h % 2);
+    let mut scaler = crate::share::video::I420Scaler::default();
+    let mut i420 = |f: crate::ring::Frame| {
+        // (cut to the even size, not scaled to it)
+        scaler.convert(&crate::ring::Frame { w, h, bgra: vec![], ..f }, &f.bgra, 0, w, h);
+        Arc::new(scaler.planes())
+    };
     let asked = now_ns();
     let first = r.latest().filter(|f| (f.h, f.stride) == size).unwrap_or(first);
     // (shown while it was read: the file starts with it, so that the next one is not before the start)
     let start = asked.max(first.t_ns);
     let us = |t_ns: u64| t_ns.saturating_sub(start) / 1000;
-    crate::mkv::header(pipe, size.1 / 4, size.0)?;
+    crate::mkv::header(pipe, w, h)?;
     std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Arc<Vec<u8>>)>(RECORD_AHEAD);
         let writer = s.spawn(move || rx.into_iter().try_for_each(|(t, px)| crate::mkv::frame(pipe, t, &px)));
-        let (mut seq, mut at, mut px, mut end) = (first.seq, 0, Arc::new(first.bgra), None);
+        let (mut seq, mut at, mut px, mut end) = (first.seq, 0, i420(first), None);
         let mut out = Recorded { frames: 1, secs: 0.0, lost: 0 };
         let mut taken = tx.send((at, px.clone())).is_ok();
         while taken {
@@ -1053,7 +1064,7 @@ fn feed(r: &mut crate::ring::Ring, first: crate::ring::Frame, pipe: &mut (impl s
                         continue;
                     }
                     // (never back: the ring's times are the wall clock's)
-                    (at, px) = (us(f.t_ns).max(at + 1), Arc::new(f.bgra));
+                    (at, px) = (us(f.t_ns).max(at + 1), i420(f));
                     taken = tx.send((at, px.clone())).is_ok();
                     out.frames += 1;
                 }
@@ -1461,10 +1472,10 @@ mod tests {
         let mut out = vec![];
         let r = feed(&mut crate::ring::Ring::new(&path), first, &mut out, &now, &mut done).unwrap();
         assert_eq!((r.frames, r.lost), (6, 1));
-        // the clusters, 58 bytes each: the time at 21, the 16 bytes of pixels last
-        let c: Vec<(u8, u64)> = out[out.len() - 6 * 58..].chunks(58).map(|c| (c[57], u64::from_be_bytes(c[21..29].try_into().unwrap()))).collect();
-        assert_eq!(c[..5], [(2, 0), (3, 3000), (5, 5000), (6, 6000), (7, 7000)]);
-        assert_eq!(c[5], (7, (r.secs * 1e6).round() as u64 - crate::mkv::FRAME_US));
+        // the clusters, 48 bytes each: the time at 21, the 6 bytes of pixels last (frame n's grey as limited-range luma: 16 + n * 220 / 256)
+        let c: Vec<(u8, u64)> = out[out.len() - 6 * 48..].chunks(48).map(|c| (c[42], u64::from_be_bytes(c[21..29].try_into().unwrap()))).collect();
+        assert_eq!(c[..5], [(18, 0), (19, 3000), (20, 5000), (21, 6000), (22, 7000)]);
+        assert_eq!(c[5], (22, (r.secs * 1e6).round() as u64 - crate::mkv::FRAME_US));
         std::fs::remove_dir_all(d).unwrap();
     }
 
