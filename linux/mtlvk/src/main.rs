@@ -171,6 +171,14 @@ fn start_trim(device: Device) {
                     }
                 }
             }
+            // an app's start makes its pipelines at once; until the next one the parts are only in the way (up to 256 MB)
+            let cached = device.forget_idle_pipeline_cache(std::time::Duration::from_secs(60));
+            if cached > 0 {
+                quiet = true;
+                if log {
+                    eprintln!("mtlvk trim: {} MB of the pipeline cache out of memory", cached >> 20);
+                }
+            }
             // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
             // the whole free pages after a quiet trim and at least every minute.
             if quiet || last_malloc_trim.elapsed().as_secs() >= 60 {
