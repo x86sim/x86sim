@@ -170,13 +170,13 @@ struct watch { char* path; int wd; };
 static struct watch* watches; // indexed by wd
 static int nwatches;
 
-// history: a ring of the last HISTORY_MAX events, with the time of each (FSEventsGetLastEventIdForDeviceBeforeTime)
-struct hist { uint64_t id, t; uint32_t flags; char* path; };
-static struct hist* hist;
-static int hhead, hcount;
+// history: a file with a line for each event, ids ascending: "id flags time path" (the time for FSEventsGetLastEventIdForDeviceBeforeTime).
+// It is read when somebody asks for the past: in memory the events of an older device took 10 MB, and hardly anybody asks.
+struct hist { uint64_t id, t; uint32_t flags; const char* path; };
 static uint64_t hist_floor; // events with ids up to this were dropped from the history
 static FILE* histf;
 static int hist_lines;
+static struct { char* path; uint32_t flags; } last_event;
 
 // per-path accumulated flags (fseventsd's in-memory buffer)
 struct accum { char* path; uint32_t flags; uint64_t t; uint64_t ino; uint32_t docid; };
@@ -198,30 +198,48 @@ static void save_state(void)
 	rename(q, p);
 }
 
-static void hist_add(uint64_t id, uint32_t flags, const char* path, uint64_t t, int persist)
+static FILE* hist_open(void)
 {
-	struct hist* h;
-	if (hcount == HISTORY_MAX) {
-		h = &hist[hhead];
-		if (h->id > hist_floor)
-			hist_floor = h->id;
-		free(h->path);
-		hhead = (hhead + 1) % HISTORY_MAX;
-		hcount--;
+	char p[1024];
+	snprintf(p, sizeof p, "%s/history", statedir);
+	if (histf)
+		fflush(histf);
+	return fopen(p, "r");
+}
+
+// the next event (its path is good until the next call); 0: no more, and the file is closed
+static int hist_next(FILE* f, struct hist* h)
+{
+	static char line[2048];
+	while (f && fgets(line, sizeof line, f)) {
+		unsigned long long id, t;
+		int n = 0;
+		if (sscanf(line, "%llu %x %llu %n", &id, &h->flags, &t, &n) < 3 || !n || id <= hist_floor)
+			continue;
+		line[strcspn(line, "\n")] = 0;
+		h->id = id;
+		h->t = t;
+		h->path = line + n;
+		return 1;
 	}
-	h = &hist[(hhead + hcount++) % HISTORY_MAX];
-	h->id = id;
-	h->flags = flags;
-	h->path = strdup(path);
-	h->t = t;
-	if (persist && histf) {
+	if (f)
+		fclose(f);
+	return 0;
+}
+
+static void hist_add(uint64_t id, uint32_t flags, const char* path, uint64_t t)
+{
+	free(last_event.path);
+	last_event.path = strdup(path);
+	last_event.flags = flags;
+	if (histf) {
 		fprintf(histf, "%llu %x %llu %s\n", (unsigned long long)id, flags, (unsigned long long)t, path);
 		hist_lines++;
 	}
 }
 
-// rewrite the history file with what the ring holds (when it grew to twice that)
-static void hist_compact(void)
+// the file anew, without the events with ids up to this
+static void hist_drop(uint64_t upto)
 {
 	char p[1024], q[1040];
 	snprintf(p, sizeof p, "%s/history", statedir);
@@ -229,17 +247,42 @@ static void hist_compact(void)
 	FILE* f = fopen(q, "w");
 	if (!f)
 		return;
-	for (int i = 0; i < hcount; i++) {
-		struct hist* h = &hist[(hhead + i) % HISTORY_MAX];
-		fprintf(f, "%llu %x %llu %s\n", (unsigned long long)h->id, h->flags, (unsigned long long)h->t, h->path);
+	struct hist h;
+	uint64_t dropped = hist_floor;
+	int lines = 0;
+	for (FILE* r = hist_open(); hist_next(r, &h);) {
+		if (h.id <= upto) {
+			dropped = h.id;
+			continue;
+		}
+		fprintf(f, "%llu %x %llu %s\n", (unsigned long long)h.id, h.flags, (unsigned long long)h.t, h.path);
+		lines++;
 	}
-	fclose(f);
+	if (fclose(f) != 0)
+		return;
+	hist_floor = dropped;
 	rename(q, p);
 	if (histf)
 		fclose(histf);
 	histf = fopen(p, "a");
-	hist_lines = hcount;
+	hist_lines = lines;
 	save_state();
+}
+
+// no more than HISTORY_MAX events, once there are twice as many
+static void hist_trim(void)
+{
+	if (hist_lines <= 2 * HISTORY_MAX)
+		return;
+	struct hist h = { 0 };
+	FILE* f = hist_open();
+	int drop = hist_lines - HISTORY_MAX;
+	while (drop > 0 && hist_next(f, &h))
+		drop--;
+	if (drop > 0)
+		return; // (fewer than counted: the file is at its end, and closed)
+	fclose(f);
+	hist_drop(h.id);
 }
 
 static void load_state(void)
@@ -270,29 +313,13 @@ static void load_state(void)
 	// the root volume: another UUID, derived from this one (stable across boots)
 	strcpy(root_uuid, home_uuid);
 	root_uuid[35] = root_uuid[35] == 'F' ? '0' : (root_uuid[35] == '9' ? 'A' : root_uuid[35] + 1);
-	hist = calloc(HISTORY_MAX, sizeof *hist);
+	struct hist h;
+	for (f = hist_open(); hist_next(f, &h); hist_lines++)
+		if (h.id > cur_id)
+			cur_id = h.id;
 	snprintf(p, sizeof p, "%s/history", statedir);
-	f = fopen(p, "r");
-	if (f) {
-		char line[2048];
-		while (fgets(line, sizeof line, f)) {
-			unsigned long long id, t;
-			unsigned flags;
-			int n = 0;
-			if (sscanf(line, "%llu %x %llu %n", &id, &flags, &t, &n) < 3 || !n)
-				continue;
-			char* path = line + n;
-			path[strcspn(path, "\n")] = 0;
-			hist_add(id, flags, path, t, 0);
-			hist_lines++;
-			if (id > cur_id)
-				cur_id = id;
-		}
-		fclose(f);
-	}
 	histf = fopen(p, "a");
-	if (hist_lines > 2 * HISTORY_MAX)
-		hist_compact();
+	hist_trim();
 	save_state();
 	struct stat st;
 	if (stat(home && *home ? home : "/", &st) == 0)
@@ -654,8 +681,7 @@ static void raw_event(const char* path, uint32_t flags)
 	if (typ) // a path that became another kind of item: only that kind
 		acc[k].flags &= ~(FS_ISFILE | FS_ISDIR | FS_ISSYMLINK);
 	// a repeat of the last change to this path (writes): nothing new
-	if ((acc[k].flags | flags) == acc[k].flags && hcount && hist[(hhead + hcount - 1) % HISTORY_MAX].flags == acc[k].flags &&
-		strcmp(hist[(hhead + hcount - 1) % HISTORY_MAX].path, path) == 0)
+	if ((acc[k].flags | flags) == acc[k].flags && last_event.path && last_event.flags == acc[k].flags && strcmp(last_event.path, path) == 0)
 		return;
 	acc[k].flags |= flags;
 	// the item's ids now; a removed one keeps those it had when last seen
@@ -667,9 +693,8 @@ static void raw_event(const char* path, uint32_t flags)
 		acc[k].docid = docid;
 	}
 	uint64_t id = ++cur_id;
-	hist_add(id, acc[k].flags, path, t / 1000000, 1);
-	if (hist_lines > 2 * HISTORY_MAX)
-		hist_compact();
+	hist_add(id, acc[k].flags, path, t / 1000000);
+	hist_trim();
 	DBG("event %llu %08x %s", (unsigned long long)id, acc[k].flags, path);
 	deliver_to_streams(id, acc[k].flags, path, acc[k].ino, acc[k].docid);
 }
@@ -1050,11 +1075,11 @@ static void replay(struct stream* s)
 			if (n == cap)
 				ev = realloc(ev, (cap *= 2) * sizeof *ev);
 		}
-	for (int i = 0; i < hcount; i++) {
-		struct hist* h = &hist[(hhead + i) % HISTORY_MAX];
-		if (h->id <= s->since)
+	struct hist h;
+	for (FILE* f = hist_open(); hist_next(f, &h);) {
+		if (h.id <= s->since)
 			continue;
-		const char* p = stream_path(s, h->path, file, buf, sizeof buf);
+		const char* p = stream_path(s, h.path, file, buf, sizeof buf);
 		if (!p)
 			continue;
 		int k;
@@ -1066,13 +1091,13 @@ static void replay(struct stream* s)
 				ev = realloc(ev, (cap *= 2) * sizeof *ev);
 			ev[n++] = (struct ev){ 0, 0, strdup(p), 0, 0 };
 			if (file)
-				item_ids(h->path, &ev[n - 1].ino, &ev[n - 1].docid);
+				item_ids(h.path, &ev[n - 1].ino, &ev[n - 1].docid);
 		}
-		ev[k].flags |= file ? h->flags : 0;
-		if (h->id > ev[k].id)
-			ev[k].id = h->id;
-		if (h->id > maxid)
-			maxid = h->id;
+		ev[k].flags |= file ? h.flags : 0;
+		if (h.id > ev[k].id)
+			ev[k].id = h.id;
+		if (h.id > maxid)
+			maxid = h.id;
 	}
 	qsort(ev, n, sizeof *ev, evcmp_path);
 	int ok = !n || send_events(s, ev, n);
@@ -1255,11 +1280,10 @@ static void handle(mach_msg_header_t* h)
 		dev_req* q = (dev_req*)h;
 		u64_rep r = { .ndr = NDR_record };
 		uint64_t t = q->v + 978307200; // CFAbsoluteTime -> Unix time
-		for (int i = 0; i < hcount; i++) {
-			struct hist* e = &hist[(hhead + i) % HISTORY_MAX];
-			if (e->t < t)
-				r.v = e->id;
-		}
+		struct hist e;
+		for (FILE* f = hist_open(); hist_next(f, &e);)
+			if (e.t < t)
+				r.v = e.id;
 		if (t >= (uint64_t)time(NULL) && cur_id > r.v)
 			r.v = cur_id;
 		reply(h, &r.h, sizeof r);
@@ -1268,14 +1292,7 @@ static void handle(mach_msg_header_t* h)
 	case 66005: { // purge up to an id
 		dev_req* q = (dev_req*)h;
 		u32_rep r = { .ndr = NDR_record };
-		while (hcount && hist[hhead].id <= q->v) {
-			if (hist[hhead].id > hist_floor)
-				hist_floor = hist[hhead].id;
-			free(hist[hhead].path);
-			hhead = (hhead + 1) % HISTORY_MAX;
-			hcount--;
-		}
-		hist_compact();
+		hist_drop(q->v);
 		reply(h, &r.h, sizeof r);
 		break;
 	}
@@ -1321,7 +1338,7 @@ int main(void)
 	mach_port_move_member(mach_task_self(), wake, pset);
 	pthread_t th;
 	pthread_create(&th, NULL, inotify_thread, NULL);
-	LOG("serving %s; event id %llu, %d events of history, volume %s", SERVICE, (unsigned long long)cur_id, hcount, home_uuid);
+	LOG("serving %s; event id %llu, %d events of history, volume %s", SERVICE, (unsigned long long)cur_id, hist_lines, home_uuid);
 	size_t bufsize = 16384;
 	mach_msg_header_t* buf = malloc(bufsize);
 	uint64_t saved_id = cur_id, saved_at = 0;
